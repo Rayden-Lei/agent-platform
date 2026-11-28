@@ -8,7 +8,7 @@
 4. 新增降级路径三件事：打 WARN、接进 `system_service.get_system_status`、把降级信息写进数据本身（见 `docs/06` 第 13 节）。
 5. 运行记录只走 `run_service.create_run / finalize_run`。
 6. 路由不写业务，业务在 `services/`，服务层抛 `BizError(status, detail)`。
-7. 表结构变更必落 `scripts/migrations/` 幂等脚本并更新 `docs/03`。
+7. 表结构变更一律走 Alembic（`alembic revision --autogenerate`，产物在 `alembic/versions/`，revision id ≤ 32 字符），并更新 `docs/03`；`scripts/migrations/` 自 2026-11-18 起冻结，不再新增（见 `docs/03` 第 7 节）。
 8. 接口变更同批改 `docs/04` 与 `frontend/src/api/<域>.ts`。
 9. 密钥不进仓库、不进日志；共享库上的破坏性操作先确认。
 10. 测试脚本写成 `.py` 文件，不用 shell 内联 JSON。

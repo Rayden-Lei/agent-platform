@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-1.x-1C3C3C)
-![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 可私有化部署的大模型智能体中台。把模型接入、智能体配置与发布、流式对话、RAG 知识库、可视化工作流编排、运行监控与审计、API Key 与定时调度放在一个控制台里，让团队用一套底座搭建自己的 AI 应用。
@@ -203,7 +203,7 @@ agent-platform/
 
 ## 已知局限
 
-当前定位是单团队使用的 MVP，尚未做多租户隔离；代码执行节点无沙箱、HTTP 工具可访问内网地址，仅限可信内部用户使用。已知问题与改进优先级见 [docs/09-演进路线.md](docs/09-演进路线.md)，与企业级中台的差距盘点见 [docs/10-差距分析.md](docs/10-差距分析.md)。
+当前定位是单团队使用的 MVP，尚未做多租户隔离。代码执行节点跑在子进程沙箱里：Linux 上有 bubblewrap 时做命名空间全隔离（含断网）；其他环境降级为"清空环境变量 + 资源限额 + 超时强杀"，挡不住读宿主文件，降级会在 `/system/status` 里报出来，此时仅限可信内部用户使用。出站请求（HTTP 工具、工作流 HTTP 节点）统一拦截内网与云元数据地址，并按白名单逐跳复核重定向。已知问题与改进优先级见 [docs/09-演进路线.md](docs/09-演进路线.md)，与企业级中台的差距盘点见 [docs/10-差距分析.md](docs/10-差距分析.md)。
 
 ## License
 

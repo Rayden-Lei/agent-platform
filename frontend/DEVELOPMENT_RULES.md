@@ -8,7 +8,7 @@
 4. 请求只在 `src/api/<域>.ts` 封装一次（`index.ts` 只 re-export），组件里不写 `axios / fetch`；错误提示用 `errorText(e, '操作失败')`。
 5. 加载 / 空 / 错误三态互斥，不留静默 `catch {}`；列表用 `usePagedList`，详情 / 抽屉用 `useAsyncData`，筛选用 `useQueryState` 同步 URL。
 6. 状态上屏只走 `StatusTag` + `constants/status.ts`，关联跳转只走 `ResourceLink`；抽屉里不再叠抽屉，要编辑用弹窗。
-7. 主色 `#1e40af`、侧边栏 `#1f2937`、背景 `#f5f6f8`；禁止紫色渐变；品牌文案"智枢·智能体平台"不得改。
+7. 颜色只用语义令牌（`var(--accent)`、`--bg`、`--fg-muted` 等，定义在 `src/styles/theme.css`，共 8 套主题），页面里不写死色值；禁止紫色渐变；品牌文案"智枢·智能体平台"不得改。
 8. 新代码不新增 `any`；单文件超过 300 行就拆（页面编排 ≤ 150、列定义 ≤ 100、表单 / 抽屉 ≤ 150）。
 9. 轮询必须有界：只在有未完成对象时轮询、页面不可见时暂停、卸载时清理；系统状态只从 `useSystemStatus()` 取。
-10. 移动端用 `Grid.useBreakpoint()` 判断，侧边栏收 Drawer。
+10. 移动端断点用 Tailwind 的 `sm:` / `max-sm:` 变体，需要 JS 判断时用 `matchMedia`（范例 `SharePage`）；antd 已移除，不要再引 `useBreakpoint`。侧边栏收进抽屉（`Sheet`）。

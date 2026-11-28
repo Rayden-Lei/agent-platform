@@ -12,15 +12,16 @@ app/
   schemas/           多路由共享的 Pydantic 模型
   services/          业务规则与事务边界
   core/              security / deps / exceptions / audit / scheduler
-  db/                base / session / models（17 张表）
+  db/                base / session / models（26 张表）
   model_gateway/     数据库模型配置 → LangChain ChatModel
   rag/               parser / pipeline / embeddings / retriever / rerank / minio_client
-  workflow/engine.py 工作流 JSON → LangGraph 图，10 类节点
+  workflow/engine.py 工作流 JSON → LangGraph 图，12 类节点
   tools/             executor（内置 + HTTP）、langchain_tools
+alembic/versions/    结构迁移（2026-11-18 起的唯一通道）
 scripts/
   setup_db.py        建库 + vector 扩展
   init_db.py         建表 + 管理员（应用启动也会做）
-  migrations/        幂等迁移脚本，按文件名顺序执行
+  migrations/        接入 Alembic 之前的幂等脚本，已冻结，仅作记录与存量补跑
   test_*.py          手工联调脚本
 tests/               pytest
 ```
