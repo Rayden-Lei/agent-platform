@@ -10,14 +10,14 @@
 - 只认 GitHub（github.com / raw.githubusercontent.com / codeload），其余域名直接拒。
   不是"顺手也支持任意 URL" —— 那等于把任意 URL 抓取能力暴露给 admin/developer，
   一个 SSRF 就能读云厂商元数据（169.254.169.254）或内网服务。
-- 解析出来的 IP 仍要过内网段检查（DNS 重绑定攻击：域名解析结果可以变）。
+- 解析出来的 IP 仍要过内网段检查（DNS 重绑定攻击：域名解析结果可以变），每一跳都查，
+  网段清单只用 `app/core/outbound.py` 那一份。
 - 不跟随重定向到非 GitHub 域名（httpx 的 follow_redirects 会跟到任意地方）。
 - 体积与文件数都有上限（一个恶意仓库不能拿来撑爆内存/磁盘）。
 - 超时、连接错误都翻译成使用者看得懂的话，不吐 traceback。
 """
 from __future__ import annotations
 
-import ipaddress
 import logging
 import re
 import socket
@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import httpx
+
+from app.core import outbound
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +51,6 @@ TEXT_SUFFIXES = (
 
 # 这些文件名是元信息，不作为资源（它们已经进了技能字段）
 META_FILES = {"skill.md", "license", "license.txt", "license.md", ".gitignore", "readme.md"}
-
-_PRIVATE_NETS = [
-    ipaddress.ip_network(n)
-    for n in ("0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-              "192.168.0.0/16", "100.64.0.0/10", "::1/128", "fc00::/7", "fe80::/10")
-]
 
 
 class SkillFetchError(ValueError):
@@ -144,15 +140,20 @@ def _assert_public_host(host: str) -> None:
     GitHub 的域名不会解析到内网，这一层是防 DNS 重绑定：攻击者控制一个域名、
     先解析到公网让校验通过、再解析到 169.254.169.254。虽然上面已经限定只认 GitHub 域名、
     理论上走不到这里，但"只靠域名白名单"是不该有的单点，多校验一次成本几乎为零。
+
+    网段判定只用 outbound 那一份（2026-11-28 收口）：这里原先自己维护一份 _PRIVATE_NETS，
+    与 outbound 的清单已经出现分叉（这里拦 100.64.0.0/10、那边不拦）。
+    域名白名单仍由本模块的 ALLOWED_HOSTS 做**精确**比对 —— outbound 的白名单是后缀匹配，
+    对"只认这五个 GitHub 主机"来说偏宽，所以这里只借它的内网判定（allowed=None）。
     """
     try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as e:
-        raise SkillFetchError(f"解析不了 {host}，检查网络或地址是否正确") from e
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if any(ip in net for net in _PRIVATE_NETS):
-            raise SkillFetchError(f"{host} 解析到内网地址 {ip}，已拒绝")
+        outbound.check_host(host, None)
+    except outbound.OutboundBlocked as e:
+        # outbound 的解析失败以 gaierror / UnicodeError 为 __cause__ 抛出；
+        # 解析失败多半是网络问题，要给"检查网络"的提示，而不是当成安全拦截
+        if isinstance(e.__cause__, (socket.gaierror, UnicodeError)):
+            raise SkillFetchError(f"解析不了 {host}，检查网络或地址是否正确") from e
+        raise SkillFetchError(f"{e}，已拒绝") from e
 
 
 def _client() -> httpx.Client:
@@ -170,10 +171,14 @@ def _client() -> httpx.Client:
 
 
 def _get(url: str, *, accept: str | None = None) -> httpx.Response:
-    """GET 一次，手工处理最多 3 次重定向，每次校验目标主机仍在白名单内。"""
-    _assert_public_host(urlparse(url).hostname or "")
+    """GET 一次，手工处理最多 3 次重定向，每一跳都校验：主机在白名单内、且解析结果不落内网。
+
+    内网判定放在循环里、每次发请求前做：原先只在首跳做，重定向目标只比对域名集合，
+    白名单内的域名被重绑定到内网时第二跳就绕过了解析检查。
+    """
     with _client() as client:
         for _ in range(4):
+            _assert_public_host(urlparse(url).hostname or "")
             headers = {"Accept": accept} if accept else None
             try:
                 resp = client.get(url, headers=headers)

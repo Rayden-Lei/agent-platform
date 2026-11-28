@@ -68,6 +68,20 @@ def test_private_addresses_are_blocked():
             outbound.check_host(host, None)
 
 
+def test_aliyun_metadata_and_cgnat_are_blocked():
+    """阿里云 ECS 元数据服务在 100.100.100.200（不在 169.254 段），线上就跑在阿里云上。
+
+    2026-11-28 之前 PRIVATE_NETS 没有 100.64.0.0/10，HTTP 工具与工作流 HTTP 节点都能打到它；
+    只有 skill_github 自己那份清单拦了 —— 两份规则不一致，正是收口要消灭的问题。
+    """
+    for host in ("100.100.100.200", "100.64.0.1", "100.127.255.254"):
+        with pytest.raises(outbound.OutboundBlocked, match="内网"):
+            outbound.check_host(host, None)
+    # 段边界外的公网地址不受影响：100.63.x 与 100.128.x 不属于 CGNAT
+    for host in ("100.63.255.255", "100.128.0.1"):
+        outbound.check_host(host, None)
+
+
 def test_public_host_passes_in_permissive_mode():
     """内置工具那种「公网可达但碰不到内网」的模式。"""
     outbound.check_host("example.com", None)  # 不抛错即通过

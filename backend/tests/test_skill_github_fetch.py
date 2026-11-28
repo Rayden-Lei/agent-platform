@@ -77,6 +77,40 @@ def test_get_refuses_redirect_to_foreign_host(monkeypatch):
     assert "不在允许范围内" in str(ei.value)
 
 
+def test_get_rechecks_resolution_on_every_redirect_hop(monkeypatch):
+    """每一跳都要重新过内网判定，不只第一跳。
+
+    原实现只在首跳解析 DNS，重定向目标只比对域名集合 —— 白名单内的域名被重绑定到内网时，
+    第二跳就绕过了解析检查。
+    """
+    calls = _routes(monkeypatch, {
+        "https://api.github.com/old": httpx.Response(301, headers={"location": "https://codeload.github.com/new"}),
+        "https://codeload.github.com/new": httpx.Response(200, json={"ok": True}),
+    })
+    checked: list[str] = []
+    monkeypatch.setattr(skill_github, "_assert_public_host", checked.append)
+    skill_github._get("https://api.github.com/old")
+    assert checked == ["api.github.com", "codeload.github.com"]
+    assert calls == ["https://api.github.com/old", "https://codeload.github.com/new"]
+
+
+def test_get_stops_before_requesting_a_hop_that_resolves_private(monkeypatch):
+    """第二跳解析到内网：报错，且**不发出**那一跳的请求。"""
+    calls = _routes(monkeypatch, {
+        "https://api.github.com/old": httpx.Response(301, headers={"location": "https://codeload.github.com/new"}),
+        "https://codeload.github.com/new": httpx.Response(200, json={"ok": True}),
+    })
+
+    def _check(host: str) -> None:
+        if host == "codeload.github.com":
+            raise SkillFetchError(f"{host} 解析到内网地址 100.100.100.200，已拒绝")
+
+    monkeypatch.setattr(skill_github, "_assert_public_host", _check)
+    with pytest.raises(SkillFetchError, match="内网"):
+        skill_github._get("https://api.github.com/old")
+    assert calls == ["https://api.github.com/old"]
+
+
 def test_get_gives_up_after_too_many_redirects(monkeypatch):
     """一直 302 同一个地址：必须停下并报错，不能无限跟（否则就是一个打不完的循环）。"""
     _routes(monkeypatch, {

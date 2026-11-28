@@ -61,6 +61,53 @@ def test_private_host_is_rejected_even_if_name_resolves():
     assert "内网" in str(ei.value) or "解析不了" in str(ei.value)
 
 
+def _fake_dns(monkeypatch, mapping: dict[str, str]):
+    """把 outbound 的解析器换成查表：skill_github 的内网判定走 outbound，打桩也打在那里。"""
+    import socket as _socket
+
+    from app.core import outbound
+
+    def _resolve(host, port, *args, **kwargs):
+        ip = mapping.get(host)
+        if ip is None:
+            raise _socket.gaierror("mocked: unknown host")
+        family = _socket.AF_INET6 if ":" in ip else _socket.AF_INET
+        return [(family, _socket.SOCK_STREAM, 6, "", (ip, 0))]
+
+    monkeypatch.setattr(outbound, "_resolver", _resolve)
+
+
+@pytest.mark.parametrize("ip", ["169.254.169.254", "100.100.100.200", "10.0.0.5", "fd00::1"])
+def test_private_resolution_is_rejected_via_outbound(monkeypatch, ip):
+    """GitHub 域名被重绑定到内网 / 云元数据地址时拒绝，网段判定用的是 outbound 那一份。
+
+    100.100.100.200 是阿里云元数据服务：skill_github 原先自己的清单拦它、outbound 不拦，
+    两份规则不一致；收口后由 outbound 统一拦。
+    """
+    _fake_dns(monkeypatch, {"api.github.com": ip})
+    with pytest.raises(SkillFetchError) as ei:
+        skill_github._assert_public_host("api.github.com")
+    assert "内网" in str(ei.value)
+    assert ip in str(ei.value)
+
+
+def test_unresolvable_host_speaks_human(monkeypatch):
+    """解析失败翻译成使用者看得懂的话，而不是把 OutboundBlocked 原样抛出去。"""
+    _fake_dns(monkeypatch, {})
+    with pytest.raises(SkillFetchError, match="解析不了 api.github.com"):
+        skill_github._assert_public_host("api.github.com")
+
+
+def test_public_resolution_passes(monkeypatch):
+    _fake_dns(monkeypatch, {"api.github.com": "140.82.112.6"})
+    skill_github._assert_public_host("api.github.com")  # 不抛错即通过
+
+
+def test_no_private_copy_of_network_rules():
+    """不许再长出第二份内网网段清单：漏改一处就是一个洞（app/core/outbound.py 模块说明）。"""
+    assert not hasattr(skill_github, "_PRIVATE_NETS")
+
+
 def test_allowed_hosts_does_not_include_lookalikes():
     """白名单是精确集合，不做后缀匹配：`evilgithub.com` 不能过。"""
     assert "github.com" in skill_github.ALLOWED_HOSTS
