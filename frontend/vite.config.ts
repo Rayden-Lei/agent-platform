@@ -22,6 +22,59 @@ function frameAncestors(): Plugin {
   }
 }
 
+// ===== 分块判据（2026-11-29，build.rollupOptions.output.manualChunks 用）=====
+// Rollup 的规则：手工块里模块的「未分配依赖」会被并进该块，多个手工块共用的未分配依赖进先处理的那个。
+// 所以第三方模块与虚拟模块（\0 开头，如 Vite 的预加载辅助函数）一个都不能留给 Rollup 去猜，否则会出现
+// "入口为了一个几十字节的辅助函数静态 import 了 1.4 MB 的图表块"（本次第一版就踩了）。
+type ModuleInfo = { isEntry: boolean; importedIds: readonly string[]; importers: readonly string[]; dynamicImporters: readonly string[] }
+type ModuleGraph = { getModuleIds: () => IterableIterator<string>; getModuleInfo: (id: string) => ModuleInfo | null }
+
+const isAppModule = (id: string) => !id.startsWith('\0') && !id.includes('node_modules')
+const libGroup = (id: string): 'charts' | 'flow' | 'react' | null => {
+  if (id.includes('@ant-design/plots') || id.includes('@antv')) return 'charts'
+  if (id.includes('@xyflow')) return 'flow'
+  // 只认 react / react-dom / scheduler 本身 —— 把 rc-*、@radix-ui 这类「依赖 React 的库」也塞进来就会与 vendor 互依成环（2026-09-06 白屏）
+  if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react'
+  return null
+}
+
+// 入口经静态 import 可达的全部模块（首屏必然要下载的）。只走 importedIds，不走动态 import（那是按路由懒加载的页面）。
+let eagerModules: Set<string> | null = null
+function eagerSet(graph: ModuleGraph): Set<string> {
+  if (eagerModules) return eagerModules
+  const seen = new Set<string>()
+  const stack = [...graph.getModuleIds()].filter((id) => graph.getModuleInfo(id)?.isEntry)
+  while (stack.length) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    stack.push(...(graph.getModuleInfo(id)?.importedIds ?? []))
+  }
+  eagerModules = seen
+  return seen
+}
+
+// 一个懒加载的第三方 / 虚拟模块被谁用：向上沿 importer 找，碰到图表库记 charts、画布库记 flow、业务代码记 app，
+// 中间隔着的其它第三方包继续往上找。结果决定它跟哪个块走（见 manualChunks）。
+const owners = new Map<string, Set<string>>()
+function ownersOf(id: string, graph: ModuleGraph, visiting = new Set<string>()): Set<string> {
+  const cached = owners.get(id)
+  if (cached) return cached
+  const out = new Set<string>()
+  if (visiting.has(id)) return out // node_modules 内部的循环引用：这条路不再往上走
+  visiting.add(id)
+  const info = graph.getModuleInfo(id)
+  for (const by of [...(info?.importers ?? []), ...(info?.dynamicImporters ?? [])]) {
+    const group = libGroup(by)
+    if (group === 'charts' || group === 'flow') out.add(group)
+    else if (isAppModule(by)) out.add('app')
+    else ownersOf(by, graph, visiting).forEach((o) => out.add(o))
+  }
+  visiting.delete(id)
+  owners.set(id, out)
+  return out
+}
+
 // 用域名从外网访问时（反向代理、临时隧道等），Vite 的 DNS rebinding 防护会拒绝外部域名
 // （"Blocked request. This host ... is not allowed"）。用 VITE_ALLOWED_HOSTS 逗号分隔放行；
 // 不配则完全不设该项，保持 Vite 默认（只放行本机与 IP）。
@@ -74,21 +127,33 @@ export default defineConfig({
     // 把 markdown 块提升成入口的静态依赖 —— 未登录页也会先下那 165 KB。
     // 这正是 2026-09-06 白屏事故的同型结构（当时是 react 与 antd 互依）。
     //
-    // 结论：markdown 那一族退回 vendor，由 Rollup 按真实依赖图自行切分；markdown 只在对话/分享页用到，
+    // 结论：markdown 那一族不手工命名，由 Rollup 按真实依赖图自行切分；markdown 只在对话/分享页用到，
     // 页面已按路由懒加载，跟着页面走即可。
+    //
+    // 2026-11-29 起 vendor 只收「入口静态可达」的第三方 / 虚拟模块（首屏真要用的）。此前是"其余第三方包一律进 vendor"，
+    // 图表库自己的依赖（html2canvas、lodash、d3 一族、gl-matrix）与 markdown / 公式（katex、micromark 一族）
+    // 都因为包名不带 @antv 而进了 vendor，未登录页也要先下 1.39 MB。其余懒加载才用到的按"被谁用"分：
+    // 只被图表库用 → charts；只被画布库用 → flow；只被业务页面用 → 交给 Rollup 跟着页面切（没有手工块依赖它，不会被并走）；
+    // 图表 / 画布与页面混用 → lazy-shared（不给它命名的话会被并进 charts 或 flow，用到它的页面就得连带下整个图表块）。
+    // 不会成环：vendor 只含入口静态可达的模块，它们静态 import 的也必然入口可达，指不到任何懒加载块；
+    // 每次改完仍要按 08 第 2.2 节用生产包跑冒烟，并核对入口的静态依赖只有 react / vendor。
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined
-          if (id.includes('@ant-design/plots') || id.includes('@antv')) return 'charts'
-          if (id.includes('@xyflow')) return 'flow'
-          // React 运行时单独一块：它是所有页面的公共底座，体积稳定、升级频率低，
-          // 单独成块后浏览器能长期缓存，改业务代码不必让它失效重下。
-          // 注意只认 react / react-dom / scheduler 本身 —— 把 rc-*、@radix-ui 这类
-          // 「依赖 React 的库」也塞进来就会与 vendor 互依成环（2026-09-06 白屏的成因）。
-          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react'
-          return 'vendor'
+        manualChunks(id, graph) {
+          // React 运行时单独一块：所有页面的公共底座，体积稳定、升级频率低，单独成块能长期缓存
+          const group = libGroup(id)
+          if (group) return group
+          if (isAppModule(id)) return undefined
+          // 构建期生成、不属于任何包的辅助模块（\0commonjsHelpers.js、\0vite/preload-helper.js 等）也放进 react 块：
+          // react 块自己就依赖 commonjs 辅助函数，放进 vendor 会让两块互相 import（实测 Rollup 报
+          // "Circular chunk: react -> vendor -> react"），那正是 2026-09-06 白屏的结构。它们不 import 任何东西，放这里不会反向成环
+          if (id.startsWith('\0') && !id.includes('node_modules')) return 'react'
+          if (eagerSet(graph).has(id)) return 'vendor'
+          const by = ownersOf(id, graph)
+          if (!by.has('charts') && !by.has('flow')) return undefined
+          if (by.size === 1) return by.has('charts') ? 'charts' : 'flow'
+          return 'lazy-shared'
         },
       },
     },
