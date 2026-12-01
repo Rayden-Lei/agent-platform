@@ -4,7 +4,8 @@ import { toast } from 'sonner'
 import { FileText, Play, RotateCw, Settings, Upload } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/tooltip'
-import { batchDocs, deleteDoc, listDocs, reprocessDoc, resumeDoc, uploadDoc, type DocumentRow, type UploadPolicy } from '../../api'
+import { batchDocs, deleteDoc, getKbRebuildStatus, listDocs, reprocessDoc, resumeDoc, uploadDoc, type DocumentRow, type UploadPolicy } from '../../api'
+import { useAsyncData } from '../../hooks/useAsyncData'
 import { usePagedList } from '../../hooks/usePagedList'
 import { useQueryState } from '../../hooks/useQueryState'
 import { useBatchAction } from '../../hooks/useBatchAction'
@@ -13,6 +14,7 @@ import FilterBar from '../layout/FilterBar'
 import BatchActionBar from '../common/BatchActionBar'
 import BatchResultModal from '../common/BatchResultModal'
 import EmptyState from '../common/EmptyState'
+import ErrorState from '../common/ErrorState'
 import SearchInput from '../common/SearchInput'
 import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
@@ -21,6 +23,7 @@ import Button from '../ui/Button'
 import Badge from '../ui/Badge'
 import InlineConfirm from '../ui/InlineConfirm'
 import ChunkDrawer from './ChunkDrawer'
+import RebuildNotice from './RebuildNotice'
 import { PROCESSING_STATUSES, docProgress, humanSeconds } from './docProgress'
 import { errorText } from '../../utils/errors'
 
@@ -30,8 +33,9 @@ interface Props { kbId: number; uploadPolicy?: UploadPolicy | null; onChanged?: 
 
 // 状态 / 文件名筛选进 URL：与全站其它列表同一口径（刷新不丢、能分享、能落深链）。
 // 原来这两个值是本地 useState，是唯一没接 useQueryState 的列表筛选。
-type DocFilters = { status?: string; q?: string }
-const DOC_FILTER_DEFAULTS: DocFilters = { status: undefined, q: undefined }
+// needs_rebuild='true' 只看含需要重建切片的文档（RebuildNotice 里切换）
+type DocFilters = { status?: string; q?: string; needs_rebuild?: string }
+const DOC_FILTER_DEFAULTS: DocFilters = { status: undefined, q: undefined, needs_rebuild: undefined }
 
 // 上传前预检（服务端仍会再校验，不合规 400 / 413）：挡掉明显传不上去的文件，省得几十 MB 传完才被拒
 function precheck(file: File, policy?: UploadPolicy | null): string | null {
@@ -109,17 +113,28 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
   const [uploading, setUploading] = useState<{ name: string; percent: number } | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const list = usePagedList<DocumentRow>((params) => listDocs(kbId, params), { filters, pageSize: 10, selectable: true, syncUrl: true })
-  const batch = useBatchAction(() => { list.clearSelection(); list.reload(); onChanged?.() })
+  // 需要重建的切片统计：大库要扫一遍切片，不跟着 3 秒轮询走 —— 进来（含换了知识库，先清掉上一个库的）、
+  // 处理告一段落、手动操作之后各取一次
+  const rebuild = useAsyncData(() => getKbRebuildStatus(kbId), [kbId], { errorText: '加载重建状态失败' })
+  const wasProcessing = useRef(false)
+  const batch = useBatchAction(() => { list.clearSelection(); list.reload(); rebuild.reload(true); onChanged?.() })
   const processing = list.items.some((d) => PROCESSING.has(d.status))
+  const reloadList = list.reload
+  const reloadRebuild = rebuild.reload
 
   useEffect(() => {
     if (!processing) return
-    const timer = setInterval(() => { if (document.visibilityState === 'visible') { list.reload(); onChanged?.() } }, 3000)
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') { reloadList(); onChanged?.() } }, 3000)
     return () => clearInterval(timer)
-  }, [processing, list.reload, onChanged])
+  }, [processing, reloadList, onChanged])
+  // processing 由真变假（重新解析跑完）时重新统计
+  useEffect(() => {
+    if (wasProcessing.current && !processing) reloadRebuild(true)
+    wasProcessing.current = processing
+  }, [processing, reloadRebuild])
 
   const act = async (fn: () => Promise<unknown>, okText: string, fallback: string) => {
-    try { await fn(); toast.success(okText); list.reload(); onChanged?.() } catch (e) { toast.error(errorText(e, fallback)) }
+    try { await fn(); toast.success(okText); list.reload(); rebuild.reload(true); onChanged?.() } catch (e) { toast.error(errorText(e, fallback)) }
   }
 
   // 一次选多个文件时按顺序传：并发上传几个大文件会互相抢带宽，进度也没法读
@@ -139,7 +154,7 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
     list.reload(); onChanged?.()
   }
 
-  const empty = <EmptyState description={filters.status || filters.q ? '没有匹配的文档' : '还没有文档，点右上角上传（PDF / Word / Markdown / TXT）'} />
+  const empty = <EmptyState description={filters.status || filters.q || filters.needs_rebuild ? '没有匹配的文档' : '还没有文档，点右上角上传（PDF / Word / Markdown / TXT）'} />
 
   const columns: DataColumn<DocumentRow>[] = [
     { key: 'name', header: '文件名', primary: true, sortable: true, width: 220, cell: (d) => <span className="block truncate font-medium">{d.name}</span> },
@@ -230,6 +245,9 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
           <TooltipContent>调整并发向量化请求数、每批切片数等导入参数（管理员可改）</TooltipContent>
         </Tooltip>
       </FilterBar>
+
+      {rebuild.error && <ErrorState compact message={rebuild.error} onRetry={() => rebuild.reload()} />}
+      <RebuildNotice status={rebuild.data} filtering={!!filters.needs_rebuild} onFilter={(on) => setFilters({ needs_rebuild: on ? 'true' : undefined })} />
 
       <BatchActionBar count={list.selectedKeys.length} onClear={list.clearSelection} running={batch.running} actions={[
         { key: 'reprocess', label: '批量重新解析', confirm: `重新解析选中的 ${list.selectedKeys.length} 个文档？旧切片会被清掉`, run: () => batch.run(() => batchDocs(kbId, list.selectedKeys, 'reprocess'), '已排队重新解析') },

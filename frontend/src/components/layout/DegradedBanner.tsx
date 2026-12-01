@@ -37,9 +37,12 @@ const TITLE: Record<string, string> = {
   kb_unsearchable: '有知识库无法检索',
 }
 
+// 状态还没取到时的空清单：放模块级，保证引用稳定，否则每次渲染一个新 [] 会让下面的 useMemo 次次重算
+const NO_ITEMS: DegradedItem[] = []
+
 export default function DegradedBanner() {
   const { status } = useSystemStatus()
-  const items = status?.degraded ?? []
+  const items = status?.degraded ?? NO_ITEMS
   const signature = useMemo(() => items.map((i) => i.item + ':' + i.message).join('|'), [items])
   const [dismissed, setDismissed] = useState<string | null>(() => sessionStorage.getItem('degraded-dismissed'))
   const [open, setOpen] = useState(false)

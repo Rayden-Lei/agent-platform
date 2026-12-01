@@ -24,7 +24,7 @@ export const post = <T = any>(url: string, data?: unknown, config?: object) =>
 export const put = <T = any>(url: string, data?: unknown) => client.put(url, data) as unknown as Promise<T>
 export const del = <T = any>(url: string) => client.delete(url) as unknown as Promise<T>
 
-// 下拉选项用：取第一页最多 100 条。超过 100 条时应改为带 q 的服务端搜索，见 docs/09
+// 下拉选项用：取第一页最多 100 条。可能超过 100 条的下拉用 hooks/useOptionSearch（超过一页自动改带 q 的服务端搜索），见 docs/04 2.3 节
 export const OPTIONS_PAGE: PageQuery = { page: 1, page_size: 100 }
 
 // ===== 批量操作契约（docs/04 2.3）：逐条独立执行，永远 200，失败进清单 =====

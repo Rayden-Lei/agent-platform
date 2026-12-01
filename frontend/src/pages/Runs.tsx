@@ -28,7 +28,7 @@ export default function Runs() {
   const summaryFilters = useMemo(() => ({ ...filters, status: undefined }), [filters])
   const summary = useAsyncData(() => getRunsSummary(summaryFilters), [JSON.stringify(summaryFilters)], { errorText: '加载统计失败' })
   const { reviewing, review } = useReview(() => { list.reload(); summary.reload(true) })
-  const columns = useMemo(() => buildRunColumns({ onReview: review, reviewing }), [review, reviewing]) // eslint-disable-line react-hooks/exhaustive-deps
+  const columns = useMemo(() => buildRunColumns({ onReview: review, reviewing }), [review, reviewing])
 
   const exportPage = () => exportCsv('运行记录', [
     { title: 'ID', value: (r: RunRow) => r.id },

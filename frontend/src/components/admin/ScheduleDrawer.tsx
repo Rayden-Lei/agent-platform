@@ -68,9 +68,10 @@ export default function ScheduleDrawer({ schedule: s, schedulerRunning, onClose,
           <section className="flex flex-col gap-2">
             <h3 className="m-0 text-[13px] font-semibold text-foreground">
               定时触发的运行记录
-              <span className="ml-2 text-[12px] font-normal text-muted-foreground">该工作流所有来源为"定时任务"的运行</span>
+              <span className="ml-2 text-[12px] font-normal text-muted-foreground">只列本任务触发的运行</span>
             </h3>
-            <RunsTable filters={{ workflow_id: s.workflow_id, source: 'schedule' }} pageSize={5} />
+            {/* 按 schedule_id 过滤：同一工作流挂多个任务时，按 workflow_id + source=schedule 会把它们混在一起 */}
+            <RunsTable filters={{ schedule_id: s.id }} pageSize={5} />
           </section>
         </div>
       )}

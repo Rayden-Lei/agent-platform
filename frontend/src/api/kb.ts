@@ -118,6 +118,15 @@ export const deleteDoc = (kbId: number, docId: number) => del(`/knowledge-bases/
 export const resumeDoc = (kbId: number, docId: number) => post<{ id: number; status: string; chunk_count: number; chunk_total: number | null }>(`/knowledge-bases/${kbId}/documents/${docId}/resume`)
 export const reprocessDoc = (kbId: number, docId: number) => post<{ id: number; status: string }>(`/knowledge-bases/${kbId}/documents/${docId}/reprocess`)
 export const batchDocs = (kbId: number, ids: number[], action: 'delete' | 'reprocess') => batchAction(`/knowledge-bases/${kbId}/documents`, ids, action)
+// 需要重建的切片（docs/04 知识库一节）：degraded 入库时降级成 hash 向量；other_dim 不在本库当前维度的列里（检索被排除）；
+// other_model 入库时的模型名与当前绑定的不同。文档列表带 needs_rebuild=true 列出涉及的文档，重建 = 批量重新解析
+export interface KbRebuildStatus {
+  kb_id: number
+  stale_documents: number
+  stale_chunks: number
+  by_reason: { degraded: number; other_dim: number; other_model: number }
+}
+export const getKbRebuildStatus = (kbId: number) => get<KbRebuildStatus>(`/knowledge-bases/${kbId}/rebuild-status`)
 export const searchKB = (kbId: number, data: { query: string; top_k?: number; debug?: boolean }) => post<{ items: SearchHit[]; stats?: SearchStats }>(`/knowledge-bases/${kbId}/search`, data)
 // 切片列表：在分页结构上额外带文档维度信息，方便页面直接展示所属文档
 export const listDocChunks = (kbId: number, docId: number, params?: PageQuery) =>

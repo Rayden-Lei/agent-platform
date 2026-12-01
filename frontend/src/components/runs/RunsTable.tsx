@@ -20,7 +20,6 @@ export default function RunsTable({ filters, hideOwner = true, pageSize = 10 }: 
   const { reviewing, review } = useReview(list.reload)
   const columns = useMemo(
     () => buildRunColumns({ onReview: review, reviewing, hideOwner }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [review, reviewing, hideOwner],
   )
   return (
