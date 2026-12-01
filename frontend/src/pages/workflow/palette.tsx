@@ -2,7 +2,7 @@ import type { DragEvent, ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import { CirclePlay, CircleStop, Bot, Wrench, GitBranch, BookOpen, Code, Globe, Repeat, UserCheck, Split, Merge } from 'lucide-react'
 import type { NodeFormValues } from './NodeConfigForm'
-import type { WorkflowGraph } from '../../api'
+import type { WorkflowGraph, WorkflowVariableDecl } from '../../api'
 
 // 工作流编辑器的节点库常量、节点摘要、画布 ↔ 后端 graph 的序列化。
 // 画布数据与后端契约的映射：节点 {id, type, config, position}，连线 {from, to, when}。
@@ -65,7 +65,12 @@ export interface NodeDegree { inbound: number; outbound: number }
 // 让画布上不开配置面板也能看出每个节点在干什么；并行 / 汇聚的摘要来自连线数量
 // tools 形参保留：调用方按同一签名传参（agent 摘要用 agents 查名，工具摘要直接读 config.tool_name）
 export function buildDetail(nodeType: string, config: any, agents: any[], _tools: any[], degree?: NodeDegree): string {
-  if (nodeType === 'agent') { const a = agents.find((x: any) => x.id === config.agent_id); return a ? a.name : '未选择智能体' }
+  if (nodeType === 'agent') {
+    if (!config.agent_id) return '未选择智能体'
+    // 选了但查不到名称（已删除，或不在已加载的选项里）：显示编号，别说成"未选择"
+    const a = agents.find((x: any) => x.id === config.agent_id)
+    return a ? a.name : `智能体 #${config.agent_id}`
+  }
   if (nodeType === 'tool') return config.tool_name || '未选择工具'
   if (nodeType === 'condition') return config.expression || '未设表达式'
   if (nodeType === 'kb_retrieval') return config.kb_id ? '知识库检索' : '未选择知识库'
@@ -88,6 +93,18 @@ export function toGraph(nodes: FlowNodeType[], edges: FlowEdgeType[]): WorkflowG
     nodes: nodes.map((n) => ({ id: n.id, type: n.data.nodeType, config: n.data.config, position: n.position })),
     edges: edges.map((e) => ({ from: e.source, to: e.target, when: typeof e.label === 'string' ? e.label || undefined : undefined })),
   }
+}
+
+// 开始节点声明的输入变量：测试运行区按它生成输入框（画布上改了声明，测试区立刻跟着变）。
+// 多个开始节点时取第一个"有声明"的：画布上多拖了一个空开始节点不该让已声明的表单突然变空
+export function startVariablesOf(nodes: FlowNodeType[]): WorkflowVariableDecl[] {
+  const starts = nodes.filter((n) => n.data.nodeType === 'start')
+  const start = starts.find((n) => Array.isArray(n.data.config?.variables) && n.data.config.variables.length) ?? starts[0]
+  const rows = start?.data.config?.variables
+  if (!Array.isArray(rows)) return []
+  return rows
+    .filter((v: any) => (v?.name || '').trim())
+    .map((v: any) => ({ name: String(v.name).trim(), type: v.type || 'text', description: v.description || '', default: v.default ?? null, required: v.default === undefined || v.default === '' || v.default === null }))
 }
 
 // 节点库列表：一行一个、扁平排列（2026-11-05 改版）。

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { PanelRight } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { deleteAgent, getAgent, listKBs, listModels, listPromptTemplates, listTools, offlineAgent, publishAgent, renderPromptTemplate, updateAgent, OPTIONS_PAGE } from '../api'
+import { deleteAgent, getAgent, offlineAgent, publishAgent, renderPromptTemplate, updateAgent } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { useAvailableSkills } from '../hooks/useAvailableSkills'
 import { useAgentDebug } from '../hooks/useAgentDebug'
@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/shadcn/skeleton'
 import ErrorState from '../components/common/ErrorState'
 import EditorHeader from '../components/agents/editor/EditorHeader'
 import ConfigSections, { EDITOR_SECTIONS, sectionId, toFormValues, toPayload, validateAgentConfig, type AgentConfigValues } from '../components/agents/editor/ConfigSections'
+import { useAgentOptions } from '../components/agents/editor/useAgentOptions'
 import PublishModal from '../components/agents/PublishModal'
 import DebugPanel from '../components/agents/debug/DebugPanel'
 import Modal from '../components/ui/Modal'
@@ -41,9 +42,9 @@ export default function AgentEditor() {
   const getConfig = useCallback(() => toPayload((values ?? {}) as Record<string, unknown>), [values])
   const debug = useAgentDebug(agentId, getConfig)
   const detail = useAsyncData(() => getAgent(agentId), [agentId], { errorText: '加载智能体失败' })
-  const options = useAsyncData(() => Promise.all([listModels(OPTIONS_PAGE), listKBs(OPTIONS_PAGE), listTools(OPTIONS_PAGE), listPromptTemplates(OPTIONS_PAGE)]), [], { errorText: '加载下拉选项失败' })
   const agent = detail.data
-  const [models, kbs, tools, templates] = options.data ?? []
+  // 模型 / 知识库 / 工具下拉：超过一页改服务端搜索，已选中的项始终在选项里（docs/09 第 3 节）
+  const options = useAgentOptions(agent, values)
   // 技能只列启用的；已绑定的停用技能由 mergeSkillOptions 补回来，否则触发器只显示一个数字
   const { items: skills } = useAvailableSkills()
 
@@ -77,14 +78,6 @@ export default function AgentEditor() {
   }, [setDirty])
 
   const errors = useMemo(() => (values ? validateAgentConfig(values) : {}), [values])
-
-  const names = useMemo(() => ({
-    model: Object.fromEntries((models?.items ?? []).map((m) => [m.id, m.name])),
-    kb: Object.fromEntries((kbs?.items ?? []).map((k) => [k.id, k.name])),
-    tool: Object.fromEntries((tools?.items ?? []).map((t) => [t.id, t.name])),
-    // 快照里只存 skill_ids，名称取详情附带的已绑定技能（显示名比 name 好认）
-    skill: Object.fromEntries((agent?.skills ?? []).map((s) => [s.id, s.display_name])),
-  }), [models, kbs, tools, agent])
 
   const onSave = async () => {
     if (!agent?.updated_at || !values) return
@@ -218,14 +211,12 @@ export default function AgentEditor() {
           <ConfigSections
             values={values}
             onChange={onChange}
-            models={models?.items ?? []}
-            templates={templates?.items ?? []}
-            kbOptions={mergeOptions(kbs?.items ?? [], agent?.knowledge_bases ?? [])}
-            toolOptions={(tools?.items ?? []).map((t) => ({
-              value: t.id,
-              // MCP 工具要标出来源服务器：名字是 {server}_{remote} 拼的，光看名字认不出来
-              label: (t.is_enabled ? t.name : `${t.name}（已停用）`) + (t.type === 'mcp' && t.mcp_server_name ? ` · MCP ${t.mcp_server_name}` : ''),
-            }))}
+            modelOptions={options.modelOptions}
+            modelDefaults={options.modelDefaults}
+            templates={options.templates}
+            kbOptions={options.kbOptions}
+            toolOptions={options.toolOptions}
+            search={options.search}
             skillOptions={mergeSkillOptions(skills, agent?.skills ?? [])}
             onRenderTemplate={renderPromptTemplate}
           />
@@ -249,7 +240,7 @@ export default function AgentEditor() {
         ) : null}
       </div>
 
-      <PublishModal agent={publishOpen ? agent : null} names={names} onClose={() => setPublishOpen(false)} onPublish={onPublish} />
+      <PublishModal agent={publishOpen ? agent : null} names={options.names} onClose={() => setPublishOpen(false)} onPublish={onPublish} />
 
       <Modal
         open={confirm === 'offline'}
@@ -274,13 +265,6 @@ export default function AgentEditor() {
       </Modal>
     </div>
   )
-}
-
-// 知识库下拉 = 当前角色可见的前 100 个 + 本智能体已绑定的（详情里带名称）：管理员绑上的受限库对开发者不在列表里（docs/15 KB-01），
-// 超过 100 个时靠后的也不在，不补上就只显示一个数字
-function mergeOptions(listed: { id: number; name: string }[], bound: { id: number; name: string }[]) {
-  const seen = new Set(listed.map((k) => k.id))
-  return [...listed, ...bound.filter((k) => !seen.has(k.id))].map((k) => ({ value: k.id, label: k.name }))
 }
 
 // 技能下拉 = 启用中的前 100 个 + 本智能体已绑定的（详情里带名称）：停用的技能不在下拉列表里，

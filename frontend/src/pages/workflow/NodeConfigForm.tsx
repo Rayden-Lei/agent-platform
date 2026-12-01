@@ -1,6 +1,8 @@
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
+import type { OptionSource } from '../../hooks/useOptionSearch'
 import { REF_CONFIGURABLE } from './palette'
+import { Choices, DeclarationList, Field, NumberInput, TextArea } from './formControls'
 
 // 节点配置表单：按节点类型渲染控件；config ↔ 表单值的双向转换也放在这里，
 // 编辑器只负责"点击节点回填、改动时收集写回"。
@@ -93,14 +95,14 @@ interface Props {
   values: NodeFormValues
   onChange: (patch: Partial<NodeFormValues>) => void
   errorField?: string | null
-  agents: any[]
-  tools: any[]
-  kbs: any[]
+  // 下拉数据源：items 是当前列出的（第一页或搜索结果），find 在拿到过的全部条目里查已选中项的名称
+  agents: OptionSource<any>
+  tools: OptionSource<any>
+  kbs: OptionSource<any>
   // 当前选中工具的参数声明（tools.config.parameters）：有声明时按字段渲染，没有才退回 JSON 文本框
   toolParams?: any
 }
 
-// 字段壳：标签 + 控件 + 错误（错误时标红边框）
 /** 逗号/换行分隔的白名单文本 → 数组。空项丢掉，避免 ["", ""] 这种脏数据进 config。 */
 function splitHosts(text?: string): string[] {
   return (text ?? '')
@@ -109,137 +111,6 @@ function splitHosts(text?: string): string[] {
     .filter(Boolean)
 }
 
-function Field({ label, children, error }: { label: string; children: React.ReactNode; error?: boolean }) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label className="text-[12.5px]">{label}</Label>
-      <div className={error ? 'text-destructive [&_input]:border-destructive [&_textarea]:border-destructive' : undefined}>{children}</div>
-    </div>
-  )
-}
-
-function TextArea({ value, onChange, rows = 2, placeholder }: { value?: string; onChange: (v: string) => void; rows?: number; placeholder?: string }) {
-  return (
-    <textarea
-      rows={rows}
-      value={value ?? ''}
-      placeholder={placeholder}
-      onChange={(e) => onChange(e.target.value)}
-      className="w-full resize-y rounded-md border border-border-strong bg-transparent px-2.5 py-1.5 font-mono text-[12.5px] leading-relaxed text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-    />
-  )
-}
-
-function NumberInput({ value, onChange, min, max }: { value?: number; onChange: (v: number) => void; min: number; max: number }) {
-  return (
-    <Input
-      type="number"
-      min={min}
-      max={max}
-      value={value ?? ''}
-      onChange={(e) => onChange(Number(e.target.value))}
-      onBlur={(e) => {
-        const n = Number(e.target.value)
-        // 与 antd InputNumber 一致：失焦时钳到范围内
-        if (!Number.isFinite(n)) { onChange(min); return }
-        if (n < min) onChange(min)
-        else if (n > max) onChange(max)
-      }}
-      className="h-8 text-[12.5px]"
-    />
-  )
-}
-
-function Choices({ value, options, onChange, placeholder }: { value?: string | number; options: { value: any; label: string }[]; onChange: (v: any) => void; placeholder: string }) {
-  return (
-    <select
-      value={value ?? ''}
-      onChange={(e) => {
-        const raw = e.target.value
-        const hit = options.find((o) => String(o.value) === raw)
-        onChange(hit ? hit.value : raw)
-      }}
-      className="h-8 w-full rounded-md border border-border-strong bg-transparent px-2 text-[12.5px] text-foreground outline-none focus-visible:border-ring"
-    >
-      <option value="">{placeholder}</option>
-      {options.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
-    </select>
-  )
-}
-
-// 声明列表编辑器（开始节点的输入变量、结束节点的输出共用）：
-// 就是一个小型表格，新增 / 删除 / 逐字段编辑；空行的 name 在保存时被过滤掉，不会写进图里。
-interface DeclField { key: string; placeholder?: string; width?: string; kind?: 'type' }
-
-function DeclarationList({ label, hint, rows, fields, onChange }: {
-  label: string
-  hint: string
-  rows: any[]
-  fields: DeclField[]
-  onChange: (rows: any[]) => void
-}) {
-  const set = (i: number, key: string, value: string) => onChange(rows.map((r, idx) => (idx === i ? { ...r, [key]: value } : r)))
-  const remove = (i: number) => onChange(rows.filter((_, idx) => idx !== i))
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between">
-        <Label className="text-[12.5px]">{label}</Label>
-        <button
-          type="button"
-          className="text-[12px] text-primary hover:underline"
-          onClick={() => onChange([...rows, {}])}
-        >
-          + 添加
-        </button>
-      </div>
-      {!rows.length && <p className="m-0 text-[12px] leading-relaxed text-muted-foreground">{hint}</p>}
-      {rows.map((row, i) => {
-        // 面板只有 320px 宽，四个控件排一行会把每个输入框压到 30px 以下（实测只剩"黑""讷"两个残字）。
-        // 拆两行：第一行是标识（名字 + 类型 + 删），第二行是补充（默认值 + 说明），都保持可读宽度。
-        const [primary, typeField, ...rest] = fields
-        return (
-          <div key={i} className="flex flex-col gap-1.5 rounded-md border border-border bg-secondary/40 p-2">
-            <div className="flex items-center gap-1.5">
-              <Input
-                value={row[primary.key] ?? ''}
-                placeholder={primary.placeholder}
-                onChange={(e) => set(i, primary.key, e.target.value)}
-                className="h-7 min-w-0 flex-1 text-[12.5px]"
-              />
-              {typeField?.kind === 'type' && (
-                <select
-                  value={row[typeField.key] || 'text'}
-                  onChange={(e) => set(i, typeField.key, e.target.value)}
-                  className="h-7 shrink-0 rounded-md border border-border-strong bg-transparent px-1 text-[12px] text-foreground outline-none focus-visible:border-ring"
-                >
-                  <option value="text">文本</option>
-                  <option value="number">数字</option>
-                  <option value="integer">整数</option>
-                  <option value="boolean">布尔</option>
-                </select>
-              )}
-              <button type="button" aria-label="删除这一行" className="shrink-0 rounded px-1 text-[12px] text-muted-foreground hover:text-destructive" onClick={() => remove(i)}>×</button>
-            </div>
-            {rest.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                {rest.map((f) => (
-                  <Input
-                    key={f.key}
-                    value={row[f.key] ?? ''}
-                    placeholder={f.placeholder}
-                    onChange={(e) => set(i, f.key, e.target.value)}
-                    className="h-7 min-w-0 flex-1 text-[12px]"
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        )
-      })}
-      {rows.length > 0 && <p className="m-0 text-[11.5px] leading-relaxed text-muted-foreground">{hint}</p>}
-    </div>
-  )
-}
 const HINT = 'text-[12px] leading-relaxed text-muted-foreground'
 
 export default function NodeConfigForm({ nodeType, values, onChange, errorField, agents, tools, kbs, toolParams }: Props) {
@@ -250,7 +121,7 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
     <div className="flex flex-col gap-3">
       {nodeType === 'agent' && (<>
         <Field label="选择智能体">
-          <Choices value={values.agent_id} options={agents.map((a: any) => ({ value: a.id, label: a.name }))} placeholder="选择智能体" onChange={(v) => onChange({ agent_id: v })} />
+          <Choices value={values.agent_id} options={agents.items.map((a: any) => ({ value: a.id, label: a.name }))} search={agents} selectedLabel={agents.find(values.agent_id)?.name} placeholder="选择智能体" onChange={(v) => onChange({ agent_id: v })} />
         </Field>
         <Field label="提示词覆盖(可选)">
           <TextArea value={values.prompt} onChange={(v) => onChange({ prompt: v })} placeholder="留空则用默认提示词" />
@@ -258,7 +129,8 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
       </>)}
       {nodeType === 'tool' && (<>
         <Field label="选择工具">
-          <Choices value={values.tool_name} options={tools.map((t: any) => ({ value: t.name, label: t.name }))} placeholder="选择工具" onChange={(v) => onChange({ tool_name: v, argValues: {} })} />
+          {/* 工具按名称引用：没加载到也直接显示名称，不必补取 */}
+          <Choices value={values.tool_name} options={tools.items.map((t: any) => ({ value: t.name, label: t.name }))} search={tools} selectedLabel={values.tool_name} placeholder="选择工具" onChange={(v) => onChange({ tool_name: v, argValues: {} })} />
         </Field>
         {/* 参数按工具的参数声明逐字段填（docs/17 §3）：要填的 key 由声明决定，用户不用再猜 */}
         {Object.keys(properties).length > 0 ? (
@@ -290,7 +162,7 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
       )}
       {nodeType === 'kb_retrieval' && (<>
         <Field label="选择知识库">
-          <Choices value={values.kb_id} options={kbs.map((k: any) => ({ value: k.id, label: k.name }))} placeholder="选择知识库" onChange={(v) => onChange({ kb_id: v })} />
+          <Choices value={values.kb_id} options={kbs.items.map((k: any) => ({ value: k.id, label: k.name }))} search={kbs} selectedLabel={kbs.find(values.kb_id)?.name} placeholder="选择知识库" onChange={(v) => onChange({ kb_id: v })} />
         </Field>
         <Field label="召回数量 Top K"><NumberInput value={values.top_k} min={1} max={20} onChange={(v) => onChange({ top_k: v })} /></Field>
       </>)}

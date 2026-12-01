@@ -4,6 +4,7 @@ import { Label } from '@/components/shadcn/label'
 import NodeConfigForm, { type NodeFormValues } from './NodeConfigForm'
 import VariableFormFields from '../../components/workflows/VariableFormFields'
 import type { WorkflowVariableDecl } from '../../api'
+import type { OptionSource } from '../../hooks/useOptionSearch'
 import Button from '../../components/ui/Button'
 import Badge from '../../components/ui/Badge'
 
@@ -17,9 +18,10 @@ interface Props {
   nodeValues: NodeFormValues
   onNodeChange: (patch: Partial<NodeFormValues>) => void
   nodeErrorField?: string | null
-  agents: any[]
-  tools: any[]
-  kbs: any[]
+  // 下拉数据源：超过一页时下拉里出现搜索框，走服务端按名称搜（useNodeOptions）
+  agents: OptionSource<any>
+  tools: OptionSource<any>
+  kbs: OptionSource<any>
   // 当前选中工具的参数声明：有声明时按字段渲染输入项（docs/17），没有才退回 JSON 文本框
   toolParams?: any
   edgeLabel: string

@@ -1,13 +1,12 @@
 import { useState, type ReactNode } from 'react'
-import { Check, ChevronDown, Search } from 'lucide-react'
-import { Checkbox } from '@/components/shadcn/checkbox'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/shadcn/popover'
 import { Textarea } from '@/components/shadcn/textarea'
-import { compactParams, type AgentDetail, type AgentInput, type ModelRow, type PromptRenderResult, type PromptTemplateRow } from '../../../api'
+import { compactParams, type AgentDetail, type AgentInput, type ModelParams, type PromptRenderResult, type PromptTemplateRow } from '../../../api'
+import type { RemoteSearch } from '../../../hooks/useOptionSearch'
 import AgentTemplateFields from '../../prompt/AgentTemplateFields'
 import ModelParamsFields from '../../models/ModelParamsFields'
+import { MultiSelect, SingleSelect, type Option } from './OptionSelects'
 
 // 装配页左栏：五个分区卡片（锚点导航用 EDITOR_SECTIONS 的 key 定位）。
 // 整页的编辑态由装配页持有（values + onChange），这里只渲染与回传补丁，不发请求。
@@ -16,8 +15,6 @@ export const EDITOR_SECTIONS = [
   { key: 'kb', title: '知识库' }, { key: 'tools', title: '工具' }, { key: 'skills', title: '技能' },
 ]
 export const sectionId = (key: string) => `agent-section-${key}`
-
-export interface Option { value: number; label: string }
 
 // 这三类被引用对象不进发布快照，在各自页面改了立即影响线上（docs/15 3.2"不随发布固化的依赖"）
 const liveHint = (what: string) => `${what}本身在${what}页的修改（含启停、删除）不经发布，立即影响线上。`
@@ -52,103 +49,15 @@ function Field({ label, htmlFor, error, hint, children }: {
   )
 }
 
-// 下拉触发器的统一样式：与 shadcn SelectTrigger 视觉一致
-const TRIGGER = 'flex h-9 w-full items-center justify-between gap-2 rounded-md border border-border-strong bg-transparent px-3 text-[13.5px] text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive'
-
-// 单选：Radix 没有内置搜索，这里用 Popover + 过滤框自绘（模型可能有几十个）
-function SingleSelect({ value, onChange, options, placeholder, searchable, invalid, emptyText = '没有可选项' }: {
-  value?: number
-  onChange: (v: number) => void
-  options: { value: number; label: string; disabled?: boolean }[]
-  placeholder: string
-  searchable?: boolean
-  invalid?: boolean
-  emptyText?: string
-}) {
-  const [open, setOpen] = useState(false)
-  const [keyword, setKeyword] = useState('')
-  const selected = options.find((o) => o.value === value)
-  const shown = searchable && keyword.trim()
-    ? options.filter((o) => o.label.toLowerCase().includes(keyword.trim().toLowerCase()))
-    : options
-  return (
-    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setKeyword('') }}>
-      <PopoverTrigger asChild>
-        <button type="button" className={TRIGGER} aria-label={placeholder} aria-invalid={invalid}>
-          <span className={`truncate ${selected ? '' : 'text-muted-foreground'}`}>{selected?.label ?? placeholder}</span>
-          <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-[300px] p-1.5">
-        {searchable && (
-          <div className="relative mb-1">
-            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input autoFocus value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="搜索" className="h-8 pl-7 text-[13px]" />
-          </div>
-        )}
-        <div className="max-h-[260px] overflow-auto">
-          {shown.length === 0 && <p className="m-0 px-2 py-1.5 text-[12.5px] text-muted-foreground">{emptyText}</p>}
-          {shown.map((o) => (
-            <button
-              key={o.value}
-              type="button"
-              disabled={o.disabled}
-              onClick={() => { onChange(o.value); setOpen(false) }}
-              className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-[13.5px] hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <span className="truncate">{o.label}</span>
-              {o.value === value && <Check className="size-3.5 shrink-0 text-primary" />}
-            </button>
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
-  )
-}
-
-// 多选：Radix 没有多选，用 Popover + Checkbox 列表；触发器显示已选名称（超过两个折叠成"已选 N 个"）
-function MultiSelect({ value = [], onChange, options, placeholder, invalid }: {
-  value?: number[]
-  onChange: (v: number[]) => void
-  options: Option[]
-  placeholder: string
-  invalid?: boolean
-}) {
-  const [open, setOpen] = useState(false)
-  const selected = options.filter((o) => value.includes(o.value))
-  const text = selected.length === 0
-    ? placeholder
-    : selected.length <= 2 ? selected.map((o) => o.label).join('、') : `已选 ${selected.length} 个`
-  const toggle = (id: number) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id])
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button type="button" className={TRIGGER} aria-label={placeholder} aria-invalid={invalid}>
-          <span className={`truncate ${selected.length ? '' : 'text-muted-foreground'}`}>{text}</span>
-          <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-[320px] p-1.5">
-        <div className="max-h-[280px] overflow-auto">
-          {options.length === 0 && <p className="m-0 px-2 py-1.5 text-[12.5px] text-muted-foreground">没有可选项</p>}
-          {options.map((o) => (
-            <label key={o.value} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-[13.5px] hover:bg-accent">
-              <Checkbox checked={value.includes(o.value)} onCheckedChange={() => toggle(o.value)} />
-              <span className="truncate">{o.label}</span>
-            </label>
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
-  )
-}
-
 interface Props {
   values: AgentConfigValues
   onChange: (patch: Partial<AgentConfigValues>) => void
-  models: ModelRow[]
+  // 模型 / 知识库 / 工具的选项已含当前选中的项（useAgentOptions 保证），超过一页时带 search 走服务端搜索
+  modelOptions: Option[]
+  modelDefaults: ModelParams // 当前模型的默认参数：参数区"留空继承"显示的值
   kbOptions: Option[]
   toolOptions: Option[]
+  search: { model: RemoteSearch; kb: RemoteSearch; tool: RemoteSearch }
   skillOptions: Option[]
   templates: PromptTemplateRow[]
   onRenderTemplate: (templateId: number, variables: Record<string, string>) => Promise<PromptRenderResult>
@@ -172,7 +81,7 @@ export function validateAgentConfig(values: AgentConfigValues): Partial<Record<k
   return errors
 }
 
-export default function ConfigSections({ values, onChange, models, kbOptions, toolOptions, skillOptions, templates, onRenderTemplate }: Props) {
+export default function ConfigSections({ values, onChange, modelOptions, modelDefaults, kbOptions, toolOptions, search, skillOptions, templates, onRenderTemplate }: Props) {
   // 一进页面就飘红太吵：只有用户碰过（失焦过）的字段才显示错误
   const [touched, setTouched] = useState<Partial<Record<keyof AgentConfigValues, boolean>>>({})
   const touch = (key: keyof AgentConfigValues) => setTouched((t) => ({ ...t, [key]: true }))
@@ -208,18 +117,19 @@ export default function ConfigSections({ values, onChange, models, kbOptions, to
         <Field label="模型" error={errorOf('model_id')}>
           <SingleSelect
             searchable
+            search={search.model}
             placeholder="选择模型"
             invalid={!!errorOf('model_id')}
             value={values.model_id}
             onChange={(id) => { onChange({ model_id: id }); touch('model_id') }}
-            options={models.map((m) => ({ value: m.id, label: m.is_enabled ? m.name : `${m.name}（已停用）`, disabled: !m.is_enabled }))}
+            options={modelOptions}
           />
         </Field>
         <div className="flex flex-col gap-1.5">
           <ModelParamsFields
             value={values.params}
             onChange={(params) => onChange({ params })}
-            inherited={models.find((m) => m.id === values.model_id)?.default_params ?? {}}
+            inherited={modelDefaults}
           />
           <p className="m-0 text-[12.5px] text-muted-foreground">留空继承模型默认；不同厂商支持的取值范围不同。</p>
         </div>
@@ -235,6 +145,7 @@ export default function ConfigSections({ values, onChange, models, kbOptions, to
             value={values.kb_ids}
             onChange={(ids) => { onChange({ kb_ids: ids }); touch('kb_ids') }}
             options={kbOptions}
+            search={search.kb}
             placeholder="未绑定知识库"
             invalid={!!errorOf('kb_ids')}
           />
@@ -247,6 +158,7 @@ export default function ConfigSections({ values, onChange, models, kbOptions, to
             value={values.tool_ids}
             onChange={(ids) => { onChange({ tool_ids: ids }); touch('tool_ids') }}
             options={toolOptions}
+            search={search.tool}
             placeholder="未绑定 HTTP 工具"
             invalid={!!errorOf('tool_ids')}
           />
