@@ -71,6 +71,26 @@ def apply_sort(query, params: SortParams | None, allowed: dict, default):
     return query.order_by(primary, tie_breaker.desc() if params.desc else tie_breaker.asc()) if tie_breaker is not None else query.order_by(primary)
 
 
+# 按主键批量取的上限与每页上限一致：一次补取的条目不会多于一页
+ID_LIST_MAX = PAGE_SIZE_MAX
+
+
+def id_list_param(
+    ids: str | None = Query(
+        None, max_length=2000, pattern=rf"^\d{{1,18}}(,\d{{1,18}}){{0,{ID_LIST_MAX - 1}}}$",
+        description=f"逗号分隔的主键，最多 {ID_LIST_MAX} 个，如 3,17,42",
+    ),
+) -> list[int] | None:
+    """FastAPI 依赖：解析 ids 筛选（只返回这些主键的行，仍受原有的可见性与其他筛选约束）。
+
+    用途是下拉"已选中、但不在当前这一页"的条目补取名称：下拉只取第一页，超过一页改服务端按名称搜，
+    画布上已有节点引用的对象可能不在第一页里（docs/09 第 3 节）。用逗号分隔的字符串而不是重复的 query 参数，
+    是因为前端 PageQuery 只收标量。格式不对或超过上限 422；18 位以内，不会越过 bigint 上限。"""
+    if ids is None:
+        return None
+    return sorted({int(x) for x in ids.split(",")})
+
+
 def time_range(start, end) -> tuple:
     """时间区间参数的统一校验：两端都必须带时区（naive 值与 timestamptz 比较结果取决于会话时区，静默出错），
     且 start 必须早于 end；区间语义左闭右开 [start, end)。不合法 400。"""

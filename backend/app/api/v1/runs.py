@@ -40,17 +40,18 @@ def list_runs(
     user_id: int | None = Query(None),
     model_id: int | None = Query(None),
     source: RunSource | None = Query(None, description="触发来源"),
+    schedule_id: int | None = Query(None, description="只返回该定时任务触发的运行"),
     stuck: bool | None = Query(None, description="为 true 时只返回超过阈值仍运行中的（卡住的）运行"),
     started_from: datetime | None = Query(None, description="发起时间下界（含），ISO 8601 带时区"),
     started_to: datetime | None = Query(None, description="发起时间上界（不含），ISO 8601 带时区"),
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "developer")),
 ):
-    """运行记录列表（分页），可按类型、状态、智能体、工作流、用户、模型、触发来源、是否卡住、发起时间区间过滤；
+    """运行记录列表（分页），可按类型、状态、智能体、工作流、用户、模型、触发来源、定时任务、是否卡住、发起时间区间过滤；
     sort 可选 id / started_at / finished_at / latency_ms / cost。"""
     started_from, started_to = _time_range(started_from, started_to)
     return run_service.list_runs(db, params, run_type, status, agent_id, workflow_id, user_id, model_id, source,
-                                 started_from, started_to, sort, stuck)
+                                 started_from, started_to, sort, stuck, schedule_id=schedule_id)
 
 
 # 固定路径必须声明在 /{run_id} 之前，否则 "summary" 会被当成 run_id 解析失败

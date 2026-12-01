@@ -52,6 +52,47 @@ def test_agent_status_filter_is_applied_server_side(client, auth_headers):
     assert all(a["status"] == "draft" for a in draft["items"])
 
 
+def test_agents_ids_filter_returns_only_named_rows(client, auth_headers):
+    """ids 只返回点名的主键：下拉补取已选中、但不在第一页的智能体名称（docs/09 第 3 节）。
+    不存在的 id 静默缺席，不报错；与其他筛选叠加时取交集。"""
+    model = client.post("/api/v1/models", headers=auth_headers, json={
+        "name": "pytest-ids-model", "provider": "openai", "api_base": "https://example.com/v1",
+        "api_key": "sk-test", "model_name": "m", "default_params": {},
+    }).json()["id"]
+    aids: list[int] = []
+    try:
+        for i in range(3):
+            r = client.post("/api/v1/agents", headers=auth_headers, json={
+                "name": f"pytest-ids-agent-{i}", "description": "", "system_prompt": "x", "model_id": model,
+                "params": {}, "kb_ids": [], "tool_ids": [],
+            })
+            assert r.status_code == 200, r.text
+            aids.append(r.json()["id"])
+        missing = max(aids) + 10_000_000
+        page = client.get(f"/api/v1/agents?ids={aids[0]},{aids[2]},{missing}", headers=auth_headers).json()
+        assert (page["total"], sorted(a["id"] for a in page["items"])) == (2, sorted([aids[0], aids[2]]))
+        narrowed = client.get(f"/api/v1/agents?ids={aids[0]},{aids[2]}&q=pytest-ids-agent-2", headers=auth_headers).json()
+        assert [a["id"] for a in narrowed["items"]] == [aids[2]]
+    finally:
+        for aid in aids:
+            client.delete(f"/api/v1/agents/{aid}", headers=auth_headers)
+        client.delete(f"/api/v1/models/{model}", headers=auth_headers)
+
+
+@pytest.mark.parametrize("ids", ["abc", "1,,2", "1,", ",1", "-1", "1;2", "1234567890123456789", ",".join(["1"] * 101)])
+def test_ids_filter_rejects_malformed_or_oversized_lists(client, auth_headers, ids):
+    """ids 只收逗号分隔的正整数（18 位以内，不越 bigint），最多 100 个；其余 422，不进 SQL。"""
+    for path in ("/api/v1/agents", "/api/v1/knowledge-bases"):
+        assert client.get(path, params={"ids": ids}, headers=auth_headers).status_code == 422, (path, ids)
+
+
+def test_ids_filter_accepts_exactly_the_upper_limit(client, auth_headers):
+    """上界：正好 100 个合法；重复的 id 去重，不影响结果。"""
+    ids = ",".join(str(i) for i in range(1, 101))
+    assert client.get("/api/v1/agents", params={"ids": ids}, headers=auth_headers).status_code == 200
+    assert client.get("/api/v1/agents", params={"ids": "1,1,1"}, headers=auth_headers).status_code == 200
+
+
 def test_runs_summary_shape_matches_status_counts(client, auth_headers):
     s = client.get("/api/v1/runs/summary", headers=auth_headers)
     assert s.status_code == 200, s.text

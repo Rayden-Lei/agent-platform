@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.batch import BatchIn, run_batch
 from app.core.deps import current_api_key, get_current_user, require_roles
-from app.core.pagination import PageParams, SortParams, page_params, sort_params
+from app.core.pagination import PageParams, SortParams, id_list_param, page_params, sort_params
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas import AgentBriefOut, AgentDetailOut, AgentIn, AgentOut, AgentPublishOut, AgentUpdateIn, Page, PublishIn
@@ -36,12 +36,13 @@ def list_agents(
     kb_id: int | None = Query(None, description="绑定了该知识库的智能体"),
     tool_id: int | None = Query(None, description="绑定了该工具的智能体"),
     prompt_template_id: int | None = Query(None),
+    ids: list[int] | None = Depends(id_list_param),
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "developer")),
 ):
-    """智能体列表。支持名称模糊、状态、模型、知识库、工具、模板筛选；sort 可选 id / name / status / version / updated_at；
+    """智能体列表。支持名称模糊、状态、模型、知识库、工具、模板、主键清单（ids）筛选；sort 可选 id / name / status / version / updated_at；
     附模型名、模板名、创建人、线上版本与"有未发布修改"、最近 7 天运行数（不计调试）与最近运行时间。"""
-    return agent_service.list_agents(db, params, q, status, model_id, kb_id, tool_id, prompt_template_id, sort)
+    return agent_service.list_agents(db, params, q, status, model_id, kb_id, tool_id, prompt_template_id, sort, ids=ids)
 
 
 @router.post("", response_model=AgentOut)

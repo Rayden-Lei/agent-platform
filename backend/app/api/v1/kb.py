@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.core.batch import BatchIn, run_batch
 from app.core.deps import require_roles
-from app.core.pagination import PageParams, SortParams, page_params, sort_params, time_range
+from app.core.pagination import PageParams, SortParams, id_list_param, page_params, sort_params, time_range
 from app.db.models import User
 from app.db.session import get_db
 from app.rag.pipeline import schedule_processing
@@ -90,11 +90,13 @@ def list_kbs(
     sort: SortParams = Depends(sort_params),
     q: str | None = Query(None, max_length=64, description="名称模糊匹配"),
     is_public: bool | None = Query(None),
+    ids: list[int] | None = Depends(id_list_param),
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "developer")),
 ):
-    """知识库列表（分页），支持名称模糊、公开 / 受限过滤；sort 可选 id / name / updated_at；附文档与切片统计。"""
-    return kb_service.list_kbs(db, user, params, q, is_public, sort)
+    """知识库列表（分页），支持名称模糊、公开 / 受限、主键清单（ids）过滤；sort 可选 id / name / updated_at；附文档与切片统计。
+    ids 同样只在当前角色可见的库里取，看不到的库按不存在处理（不出现在结果里，不报错）。"""
+    return kb_service.list_kbs(db, user, params, q, is_public, sort, ids=ids)
 
 
 @router.post("")
@@ -217,12 +219,21 @@ def list_documents(
     file_type: str | None = Query(None, max_length=16),
     created_from: datetime | None = Query(None),
     created_to: datetime | None = Query(None),
+    needs_rebuild: bool | None = Query(None, description="为 true 时只列含需要重建切片的文档（降级入库 / 换过维度 / 换过模型）"),
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "developer")),
 ):
-    """知识库下的文档列表（分页），可按状态、文件名、类型、上传时间区间过滤；sort 可选 id / name / status / chunk_count / created_at。"""
+    """知识库下的文档列表（分页），可按状态、文件名、类型、上传时间区间、是否需要重建过滤；sort 可选 id / name / status / chunk_count / created_at。"""
     created_from, created_to = time_range(created_from, created_to)
-    return kb_service.list_documents(db, kb_id, user, params, status, q, file_type, created_from, created_to, sort)
+    return kb_service.list_documents(db, kb_id, user, params, status, q, file_type, created_from, created_to, sort,
+                                     needs_rebuild=needs_rebuild)
+
+
+@router.get("/{kb_id}/rebuild-status")
+def rebuild_status(kb_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """需要重建的切片：{kb_id, stale_documents, stale_chunks, by_reason: {degraded, other_dim, other_model}}。
+    重建走文档批量的 reprocess；知识库不可见 404。"""
+    return kb_service.get_rebuild_status(db, kb_id, user)
 
 
 # 固定路径必须声明在 /{doc_id} 之前

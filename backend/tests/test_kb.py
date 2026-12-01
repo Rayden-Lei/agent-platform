@@ -171,6 +171,88 @@ def test_restricting_kb_hides_existing_chunks_without_reprocess(client, auth_hea
         client.delete(f"/api/v1/knowledge-bases/{kb['id']}", headers=auth_headers)
 
 
+def test_kb_list_ids_filter_still_honors_visibility(client, auth_headers, developer_headers):
+    """ids 只是在可见的库里再收窄：developer 按 id 点名一个仅 admin 可见的库，结果里没有它（不报错、不泄露名称）。
+    ids 供下拉补取已选中、但不在第一页的库（docs/09 第 3 节）。"""
+    public = _kb_with_one_chunk(client, auth_headers, is_public=True, visible_roles=[])
+    hidden = _kb_with_one_chunk(client, auth_headers, is_public=False, visible_roles=["admin"])
+    try:
+        query = f"/api/v1/knowledge-bases?ids={public['id']},{hidden['id']}"
+        as_admin = client.get(query, headers=auth_headers).json()
+        assert sorted(k["id"] for k in as_admin["items"]) == sorted([public["id"], hidden["id"]])
+        as_dev = client.get(query, headers=developer_headers).json()
+        assert (as_dev["total"], [k["id"] for k in as_dev["items"]]) == (1, [public["id"]])
+    finally:
+        for kb in (public, hidden):
+            client.delete(f"/api/v1/knowledge-bases/{kb['id']}", headers=auth_headers)
+
+
+def test_rebuild_status_and_filter_find_degraded_and_stale_chunks(client, auth_headers, developer_headers):
+    """需要重建的三种切片各占一篇文档，另有两篇不需要的（记了当前模型名的、没记模型名的早期切片）：
+    rebuild-status 按原因计数，文档列表 needs_rebuild=true 只列那三篇；看不到这个库的角色两处都 404（docs/09 第 4 节）。"""
+    model_id = _throwaway_model(client, auth_headers)
+    dim = settings.EMBEDDING_DIM
+    other_dim = next(d for d in embedding_dims.SUPPORTED_DIMS if d != dim)
+    created = client.post("/api/v1/knowledge-bases", headers=auth_headers, json={
+        "name": "pytest-kb-rebuild-" + uuid.uuid4().hex[:6], "embedding_model_id": model_id,
+        "chunk_size": 200, "chunk_overlap": 0, "is_public": False, "visible_roles": ["admin"],
+    })
+    assert created.status_code == 200, created.text
+    kb_id = created.json()["id"]
+    # (文档名, 切片所在的维度列, 切片 meta)；_throwaway_model 的 model_name 是 pytest-embed-model
+    docs = [
+        ("ok", dim, {"embedding_mode": "model", "embedding_model": "pytest-embed-model"}),
+        ("legacy", dim, {}),
+        ("degraded", dim, {"embedding_mode": "hash", "embedding_model": "hash-fallback"}),
+        ("other_dim", other_dim, {"embedding_mode": "model", "embedding_model": "pytest-embed-model"}),
+        ("other_model", dim, {"embedding_mode": "model", "embedding_model": "pytest-old-model"}),
+    ]
+    db = SessionLocal()
+    try:
+        for name, column_dim, meta in docs:
+            doc = Document(kb_id=kb_id, name=name, file_path="pytest/unused.txt", file_type="txt", status="ready", chunk_count=1)
+            db.add(doc)
+            db.flush()
+            db.add(DocumentChunk(doc_id=doc.id, kb_id=kb_id, content="pytest-rebuild",
+                                 **{embedding_dims.column_name(column_dim): [0.1] * column_dim}, meta=meta, token_count=1))
+        db.commit()
+    finally:
+        db.close()
+    try:
+        status = client.get(f"/api/v1/knowledge-bases/{kb_id}/rebuild-status", headers=auth_headers)
+        assert status.status_code == 200, status.text
+        assert status.json() == {"kb_id": kb_id, "stale_documents": 3, "stale_chunks": 3,
+                                 "by_reason": {"degraded": 1, "other_dim": 1, "other_model": 1}}
+
+        stale = client.get(f"/api/v1/knowledge-bases/{kb_id}/documents?needs_rebuild=true", headers=auth_headers).json()
+        assert sorted(d["name"] for d in stale["items"]) == ["degraded", "other_dim", "other_model"]
+        # false 与不传一样不筛
+        assert client.get(f"/api/v1/knowledge-bases/{kb_id}/documents?needs_rebuild=false", headers=auth_headers).json()["total"] == 5
+
+        assert client.get(f"/api/v1/knowledge-bases/{kb_id}/rebuild-status", headers=developer_headers).status_code == 404
+        assert client.get(f"/api/v1/knowledge-bases/{kb_id}/documents?needs_rebuild=true", headers=developer_headers).status_code == 404
+    finally:
+        client.delete(f"/api/v1/knowledge-bases/{kb_id}", headers=auth_headers)
+
+
+def test_rebuild_status_is_zero_for_a_healthy_kb(client, auth_headers):
+    """全部切片都按当前模型入库：没有需要重建的，计数全 0、筛选为空（判据不能把正常切片算进去）。"""
+    kb = _kb_with_one_chunk(client, auth_headers, is_public=True, visible_roles=[])
+    db = SessionLocal()
+    try:
+        chunk = db.query(DocumentChunk).filter(DocumentChunk.kb_id == kb["id"]).one()
+        chunk.meta = {**chunk.meta, "embedding_mode": "model", "embedding_model": "pytest-embed-model"}
+        db.commit()
+    finally:
+        db.close()
+    try:
+        body = client.get(f"/api/v1/knowledge-bases/{kb['id']}/rebuild-status", headers=auth_headers).json()
+        assert (body["stale_documents"], body["stale_chunks"]) == (0, 0)
+        assert client.get(f"/api/v1/knowledge-bases/{kb['id']}/documents?needs_rebuild=true", headers=auth_headers).json()["items"] == []
+    finally:
+        client.delete(f"/api/v1/knowledge-bases/{kb['id']}", headers=auth_headers)
+
+
 def test_opening_kb_shows_chunks_ingested_while_restricted(client, auth_headers, developer_headers, offline_retrieval):
     """入库时仅 admin 可见（切片快照是受限的），改成公开后 developer 不用重新解析就能检索到。"""
     kb = _kb_with_one_chunk(client, auth_headers, is_public=False, visible_roles=["admin"])

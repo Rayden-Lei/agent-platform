@@ -269,7 +269,7 @@ def _run_dict(r: Run) -> dict:
 def _filtered(db: Session, run_type: str | None = None, status: str | None = None, agent_id: int | None = None, workflow_id: int | None = None,
               user_id: int | None = None, model_id: int | None = None, source: str | None = None,
               started_from: datetime | None = None, started_to: datetime | None = None,
-              stuck: bool | None = None):
+              stuck: bool | None = None, schedule_id: int | None = None):
     """列表与汇总共用的过滤条件：精确过滤 + 发起时间左闭右开区间 + 卡住运行筛选。"""
     query = db.query(Run)
     if stuck:
@@ -290,6 +290,9 @@ def _filtered(db: Session, run_type: str | None = None, status: str | None = Non
         query = query.filter(Run.model_id == model_id)
     if source:
         query = query.filter(Run.source == source)
+    if schedule_id:
+        # 定时任务抽屉按任务过滤：同一工作流挂多个任务时，workflow_id + source=schedule 会把它们混在一起
+        query = query.filter(Run.schedule_id == schedule_id)
     if started_from is not None:
         query = query.filter(Run.started_at >= started_from)
     if started_to is not None:
@@ -300,11 +303,12 @@ def _filtered(db: Session, run_type: str | None = None, status: str | None = Non
 def list_runs(db: Session, params: PageParams, run_type: str | None = None, status: str | None = None,
               agent_id: int | None = None, workflow_id: int | None = None, user_id: int | None = None, model_id: int | None = None, source: str | None = None,
               started_from: datetime | None = None, started_to: datetime | None = None, sort: SortParams | None = None,
-              stuck: bool | None = None) -> dict:
+              stuck: bool | None = None, schedule_id: int | None = None) -> dict:
     """分页查询运行记录：精确过滤 + 时间区间 + 白名单排序（默认 id 倒序）；
     返回前为一页数据批量装配关联名称（智能体、模型、工作流、用户各查一次，不在循环内查库）。
-    stuck=True 只返回超过 STUCK_RUN_MINUTES 仍 running 的运行（待人工处置的）。"""
-    query = _filtered(db, run_type, status, agent_id, workflow_id, user_id, model_id, source, started_from, started_to, stuck)
+    stuck=True 只返回超过 STUCK_RUN_MINUTES 仍 running 的运行（待人工处置的）；schedule_id 只返回该定时任务触发的。"""
+    query = _filtered(db, run_type, status, agent_id, workflow_id, user_id, model_id, source, started_from, started_to, stuck,
+                      schedule_id=schedule_id)
     page = paginate(apply_sort(query, sort, SORTABLE, [Run.id.desc()]), params)
     related = _Related(db, page["items"])
     page["items"] = [related.to_dict(r) for r in page["items"]]

@@ -4,7 +4,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import ColumnElement, case, func, or_, true
+from sqlalchemy import ColumnElement, and_, case, exists, false, func, or_, true
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -13,6 +13,8 @@ from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.db.session import rows_to_dict
 from app.db.models import Agent, AgentVersion, AuditLog, Document, DocumentChunk, EmbeddingModel, KnowledgeBase, User
+from app.rag import embedding_dims
+from app.rag.embeddings import MODE_HASH
 from app.rag.minio_client import remove_object, upload_file, upload_path
 from app.rag.retriever import kb_allows, retrieve, retrieve_with_stats
 
@@ -112,9 +114,13 @@ def _serialize(db: Session, rows: list) -> list[dict]:
     return [_kb_dict(k, stats.get(k.id), creators.get(k.created_by), models.get(k.embedding_model_id)) for k in rows]
 
 
-def list_kbs(db: Session, user: User, params: PageParams, q: str | None = None, is_public: bool | None = None, sort: SortParams | None = None) -> dict:
-    """分页列出当前用户可见的知识库：q 名称模糊，可按公开 / 受限过滤，白名单排序；附文档与切片统计。"""
+def list_kbs(db: Session, user: User, params: PageParams, q: str | None = None, is_public: bool | None = None, sort: SortParams | None = None,
+             ids: list[int] | None = None) -> dict:
+    """分页列出当前用户可见的知识库：q 名称模糊，可按公开 / 受限、主键清单（ids，下拉补取已选中的条目）过滤，
+    白名单排序；附文档与切片统计。"""
     query = db.query(KnowledgeBase).filter(visible_kb_filter(user.role))
+    if ids is not None:
+        query = query.filter(KnowledgeBase.id.in_(ids))
     if q:
         query = query.filter(KnowledgeBase.name.ilike(f"%{q}%"))
     if is_public is not None:
@@ -412,11 +418,63 @@ def _doc_dict(d: Document) -> dict:
     }
 
 
+REBUILD_REASONS = ("degraded", "other_dim", "other_model")
+
+
+def _rebuild_reason(db: Session, kb: KnowledgeBase):
+    """切片"需要重建"的原因（CASE 表达式，非空即需要重建；docs/09 第 4 节「降级前入库的切片无法批量重建」）。
+
+    一个切片只归一个原因，按顺序判：
+    - degraded：入库时向量服务失败、降级成了 hash 向量（meta.embedding_mode = hash）—— 向量列有值，但不是语义向量；
+    - other_dim：本库当前维度那一列是空的 —— 切片是用别的维度入的库（绑定的向量模型改过维度，或多列迁移前的存量），
+      检索时整片被排除在外；
+    - other_model：入库时记下的模型名与本库当前绑定的不同（同维度改了模型名）—— 向量空间不同，混进检索就是噪声。
+      meta 里没记模型名的早期切片无从判断，不算。
+    重建就是重新解析（清掉切片、按当前绑定的模型重新入库），复用文档的批量 reprocess，不另做一条只重算向量的管道。
+    绑定的模型行不存在（外键是 RESTRICT，正常不会发生）时返回 None：没有判据，调用方按"没有需要重建的"处理。
+    """
+    model = db.get(EmbeddingModel, kb.embedding_model_id)
+    if model is None or not embedding_dims.is_supported(model.dim):
+        return None
+    column = embedding_dims.orm_column(model.dim)
+    mode = DocumentChunk.meta["embedding_mode"].astext
+    used = DocumentChunk.meta["embedding_model"].astext
+    return case(
+        (mode == MODE_HASH, "degraded"),
+        (column.is_(None), "other_dim"),
+        (and_(used.is_not(None), used != model.model_name), "other_model"),
+        else_=None,
+    )
+
+
+def get_rebuild_status(db: Session, kb_id: int, user: User) -> dict:
+    """知识库里需要重建的切片：按原因计数，另给涉及的文档数（文档列表 needs_rebuild=true 列的就是这些）。
+    按需查询（知识库页打开与批量操作后各一次），不放进文档列表的轮询里：大库要扫一遍该库的切片。两条查询。"""
+    kb = get_kb(db, kb_id, user.role)
+    by_reason = dict.fromkeys(REBUILD_REASONS, 0)
+    reason = _rebuild_reason(db, kb)
+    if reason is None:
+        return {"kb_id": kb.id, "stale_documents": 0, "stale_chunks": 0, "by_reason": by_reason}
+    # 先在子查询里给每片算出原因再分组：直接 GROUP BY 一个带绑定参数的 CASE，换成服务端参数化的驱动时会被判为两个不同的表达式
+    tagged = db.query(DocumentChunk.doc_id.label("doc_id"), reason.label("reason")).filter(DocumentChunk.kb_id == kb.id).subquery()
+    stale = tagged.c.reason.is_not(None)
+    for name, count in db.query(tagged.c.reason, func.count()).filter(stale).group_by(tagged.c.reason).all():
+        by_reason[name] = int(count)
+    documents = db.query(func.count(func.distinct(tagged.c.doc_id))).filter(stale).scalar() or 0
+    return {"kb_id": kb.id, "stale_documents": int(documents), "stale_chunks": sum(by_reason.values()), "by_reason": by_reason}
+
+
 def list_documents(db: Session, kb_id: int, user: User, params: PageParams, status: str | None = None, q: str | None = None, file_type: str | None = None,
-                   created_from: datetime | None = None, created_to: datetime | None = None, sort: SortParams | None = None) -> dict:
-    """分页列出知识库内文档：状态 / 类型精确，名称模糊，上传时间区间，白名单排序（默认新上传在前）。"""
-    get_kb(db, kb_id, user.role)
+                   created_from: datetime | None = None, created_to: datetime | None = None, sort: SortParams | None = None,
+                   needs_rebuild: bool | None = None) -> dict:
+    """分页列出知识库内文档：状态 / 类型精确，名称模糊，上传时间区间，白名单排序（默认新上传在前）。
+    needs_rebuild=True 只列含需要重建切片的文档（判据见 _rebuild_reason）；False 与不传一样不筛。"""
+    kb = get_kb(db, kb_id, user.role)
     query = db.query(Document).filter(Document.kb_id == kb_id)
+    if needs_rebuild:
+        reason = _rebuild_reason(db, kb)
+        query = query.filter(false()) if reason is None else query.filter(
+            exists().where(DocumentChunk.doc_id == Document.id, reason.is_not(None)))
     if status:
         query = query.filter(Document.status == status)
     if q:

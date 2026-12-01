@@ -106,6 +106,33 @@ def test_scheduled_job_run_is_finalized(client, auth_headers):
         client.delete(f"/api/v1/workflows/{wid}", headers=auth_headers)
 
 
+def test_runs_filter_by_schedule_id_separates_jobs_on_same_workflow(client, auth_headers):
+    """同一工作流挂两个定时任务：按 schedule_id 只列本任务触发的运行。
+    此前定时任务抽屉只能按 workflow_id + source=schedule 过滤，两个任务的运行混在一起（docs/09 第 4 节）。"""
+    wid = _create_workflow(client, auth_headers, START_END_GRAPH, "pytest-sched-filter")
+    sids: list[int] = []
+    try:
+        sids = [_create_schedule(client, auth_headers, wid, f"pytest-sched-filter-{i}") for i in range(2)]
+        for sid in sids:
+            _run_scheduled_job(sid)
+
+        mixed = client.get(f"/api/v1/runs?workflow_id={wid}&source=schedule", headers=auth_headers).json()
+        assert mixed["total"] == 2  # 旧口径：两个任务混在一起
+        for sid in sids:
+            page = client.get(f"/api/v1/runs?schedule_id={sid}", headers=auth_headers).json()
+            assert page["total"] == 1
+            assert page["items"][0]["schedule_id"] == sid
+
+        # 没有运行的任务 id：空页而不是报错；非整数 422
+        none = client.get(f"/api/v1/runs?schedule_id={max(sids) + 10_000_000}", headers=auth_headers)
+        assert (none.status_code, none.json()["total"], none.json()["items"]) == (200, 0, [])
+        assert client.get("/api/v1/runs?schedule_id=abc", headers=auth_headers).status_code == 422
+    finally:
+        for sid in sids:
+            client.delete(f"/api/v1/schedules/{sid}", headers=auth_headers)
+        client.delete(f"/api/v1/workflows/{wid}", headers=auth_headers)
+
+
 def test_scheduled_job_failure_marks_run_failed(client, auth_headers):
     wid = _create_workflow(client, auth_headers, FAILING_GRAPH, "pytest-sched-fail")
     sid = None

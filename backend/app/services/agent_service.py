@@ -94,10 +94,13 @@ def inline_snapshot(db: Session, data: AgentIn) -> dict:
 
 
 def list_agents(db: Session, params: PageParams, q: str | None = None, status: str | None = None, model_id: int | None = None,
-                kb_id: int | None = None, tool_id: int | None = None, prompt_template_id: int | None = None, sort: SortParams | None = None) -> dict:
-    """分页列出智能体：q 名称模糊，status / model_id / prompt_template_id 精确，kb_id / tool_id 按 JSONB 数组包含过滤；
-    白名单排序；关联信息批量装配，不逐行查库。"""
+                kb_id: int | None = None, tool_id: int | None = None, prompt_template_id: int | None = None, sort: SortParams | None = None,
+                ids: list[int] | None = None) -> dict:
+    """分页列出智能体：q 名称模糊，status / model_id / prompt_template_id 精确，kb_id / tool_id 按 JSONB 数组包含过滤，
+    ids 只取这些主键（下拉补取已选中的条目）；白名单排序；关联信息批量装配，不逐行查库。"""
     query = db.query(Agent)
+    if ids is not None:
+        query = query.filter(Agent.id.in_(ids))
     if q:
         query = query.filter(Agent.name.ilike(f"%{q}%"))
     if status:
