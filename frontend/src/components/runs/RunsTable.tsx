@@ -5,6 +5,7 @@ import { usePagedList } from '../../hooks/usePagedList'
 import EmptyState from '../common/EmptyState'
 import DataTable from '../table/DataTable'
 import { buildRunColumns } from './runColumns'
+import ReviewDialog from './ReviewDialog'
 import { useReview } from './useReview'
 
 // 详情页里的嵌入运行记录表：固定归属（agent_id / workflow_id）由 filters 传入；行内可审核；普通分页。
@@ -17,12 +18,13 @@ interface Props {
 export default function RunsTable({ filters, hideOwner = true, pageSize = 10 }: Props) {
   const navigate = useNavigate()
   const list = usePagedList<RunRow>(listRuns, { filters, pageSize, defaultSort: { field: 'id', order: 'desc' } })
-  const { reviewing, review } = useReview(list.reload)
+  const { reviewing, review, dialog } = useReview(list.reload)
   const columns = useMemo(
     () => buildRunColumns({ onReview: review, reviewing, hideOwner }),
     [review, reviewing, hideOwner],
   )
   return (
+    <>
     <DataTable
       columns={columns}
       rows={list.items}
@@ -39,5 +41,7 @@ export default function RunsTable({ filters, hideOwner = true, pageSize = 10 }: 
       onSortChange={list.setSort}
       onRowClick={(r) => navigate(`/runs/${r.id}`)}
     />
+    <ReviewDialog {...dialog} />
+    </>
   )
 }

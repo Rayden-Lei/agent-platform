@@ -11,6 +11,7 @@ import RunOwner from '../components/runs/RunOwner'
 import NodeLogTable from '../components/runs/NodeLogTable'
 import RunLlmCalls from '../components/runs/RunLlmCalls'
 import Button from '../components/ui/Button'
+import ReviewDialog from '../components/runs/ReviewDialog'
 import { useReview } from '../components/runs/useReview'
 import { formatDateTime, formatDuration } from '../utils/time'
 import { formatCost } from '../utils/format'
@@ -21,7 +22,7 @@ export default function RunDetail() {
   const navigate = useNavigate()
   const runId = Number(id)
   const { data: run, loading, error, reload } = useAsyncData(() => getRun(runId), [runId], { errorText: '加载运行详情失败' })
-  const { reviewing, review } = useReview(() => reload(true))
+  const { reviewing, review, dialog } = useReview(() => reload(true))
   const live = run?.status === 'running' || run?.status === 'awaiting_review'
 
   useEffect(() => {
@@ -41,6 +42,7 @@ export default function RunDetail() {
   ] : []
 
   return (
+    <>
     <DetailPage
       crumbs={[{ label: '运行记录', to: '/runs' }, { label: `#${runId}` }]}
       title={`运行 #${runId}`}
@@ -83,5 +85,7 @@ export default function RunDetail() {
         },
       ] : []}
     />
+    <ReviewDialog {...dialog} />
+    </>
   )
 }

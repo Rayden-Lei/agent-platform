@@ -12,6 +12,7 @@ import EmptyState from '../components/common/EmptyState'
 import RunFilters, { type RunFilterValues } from '../components/runs/RunFilters'
 import RunStatCards from '../components/runs/RunStatCards'
 import { buildRunColumns } from '../components/runs/runColumns'
+import ReviewDialog from '../components/runs/ReviewDialog'
 import { useReview } from '../components/runs/useReview'
 import DataTable from '../components/table/DataTable'
 import { errorText } from '../utils/errors'
@@ -31,7 +32,7 @@ export default function Runs() {
   // 统计不随 status 变化：状态卡本身就是按状态切分的
   const summaryFilters = useMemo(() => ({ ...effectiveFilters, status: undefined }), [effectiveFilters])
   const summary = useAsyncData(() => getRunsSummary(summaryFilters), [JSON.stringify(summaryFilters)], { errorText: '加载统计失败' })
-  const { reviewing, review } = useReview(() => { list.reload(); summary.reload(true) })
+  const { reviewing, review, dialog } = useReview(() => { list.reload(); summary.reload(true) })
   const columns = useMemo(() => buildRunColumns({ onReview: review, reviewing }), [review, reviewing])
   const [exporting, setExporting] = useState(false)
 
@@ -69,6 +70,7 @@ export default function Runs() {
         onSortChange={list.setSort}
         onRowClick={(r) => navigate(`/runs/${r.id}`)}
       />
+      <ReviewDialog {...dialog} />
     </ListPage>
   )
 }
