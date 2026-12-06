@@ -175,9 +175,26 @@ class Settings(BaseSettings):
     # 开发库是共享的，本机跑着的后端会持有锁，pytest 进程就会变成"非主"，
     # 那样测出来的行为取决于别人有没有开服务，用例不可复现。
     SCHEDULER_LEADER_ELECTION_ENABLED: bool = True
+    # 定时任务 cron 按哪个时区解释（IANA 名，如 Asia/Shanghai）。2026-12-06 前调度器没设时区，
+    # APScheduler 退回服务器系统时区：服务器若是 UTC，"0 9 * * *" 会在北京时间 17 点跑，页面上看不出来。
+    # 改成显式配置后，表单与下次运行时间都按它展示；每日保留期清理（03:10）同样按它。
+    SCHEDULE_TIMEZONE: str = "Asia/Shanghai"
     # 工作流节点日志里输入 / 输出各保留多少字符（docs/15 WF-09）。2026-12-06 前写死 500，
     # 排查时看不到完整的上游输出；超出时截断并在日志里标注原长度，不静默截掉。
     WORKFLOW_NODE_LOG_MAX_CHARS: int = 20000
+
+    @field_validator("SCHEDULE_TIMEZONE")
+    @classmethod
+    def _check_schedule_timezone(cls, value: str) -> str:
+        """必须是本机时区库认识的 IANA 名：配错在启动时报错，而不是让 cron 静默按别的时区触发。"""
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        value = value.strip()
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as e:
+            raise ValueError(f"SCHEDULE_TIMEZONE 不是合法的时区名 {value!r}，应形如 Asia/Shanghai") from e
+        return value
 
     @field_validator("CORS_ORIGINS")
     @classmethod

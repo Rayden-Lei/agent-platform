@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import VariableFormFields from '../workflows/VariableFormFields'
 import Modal from '../ui/Modal'
 import Button from '../ui/Button'
+import CronField from './CronField'
 import { createSchedule, getWorkflowParameters, listWorkflows, OPTIONS_PAGE, updateSchedule, type ScheduleRow, type WorkflowVariableDecl } from '../../api'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { errorText } from '../../utils/errors'
@@ -17,7 +18,6 @@ interface Props { open: boolean; editing: ScheduleRow | null; onClose: () => voi
 // 表单按所选工作流开始节点的声明生成，不再让用户手写 JSON（docs/15 WF-04）
 interface FormValues { name: string; workflow_id: number | null; cron: string; inputs: Record<string, unknown> }
 const EMPTY: FormValues = { name: '', workflow_id: null, cron: '', inputs: {} }
-const CRON_EXAMPLES = [['*/5 * * * *', '每 5 分钟'], ['0 * * * *', '每小时整点'], ['0 9 * * 1-5', '工作日 9:00'], ['30 2 1 * *', '每月 1 日 2:30']]
 const CRON_PATTERN = /^\S+\s+\S+\s+\S+\s+\S+\s+\S+$/
 
 export default function ScheduleForm({ open, editing, onClose, onSaved }: Props) {
@@ -112,28 +112,7 @@ export default function ScheduleForm({ open, editing, onClose, onSaved }: Props)
           {workflows.error && <p className="m-0 text-[12px] text-destructive">{workflows.error}</p>}
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="schedule-cron">Cron 表达式（分 时 日 月 周，服务器时区）</Label>
-          <Input
-            id="schedule-cron"
-            value={values.cron}
-            placeholder="*/5 * * * *"
-            className="font-mono"
-            onChange={(e) => set('cron', e.target.value)}
-          />
-          <div className="flex flex-wrap gap-x-3 gap-y-1">
-            {CRON_EXAMPLES.map(([expr, label]) => (
-              <button
-                key={expr}
-                type="button"
-                className="text-[12px] text-primary hover:underline"
-                onClick={() => set('cron', expr)}
-              >
-                {label} <code className="font-mono">{expr}</code>
-              </button>
-            ))}
-          </div>
-        </div>
+        <CronField id="schedule-cron" value={values.cron} onChange={(v) => set('cron', v)} active={open} />
 
         <div className="flex flex-col gap-1.5">
           <Label>固定输入</Label>

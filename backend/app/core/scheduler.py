@@ -12,11 +12,14 @@
 """
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from apscheduler.events import EVENT_JOB_MISSED
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.base import BaseTrigger
+from apscheduler.triggers.combining import OrTrigger
 from apscheduler.triggers.cron import CronTrigger
 from psycopg import OperationalError as PsycopgOperationalError
 from psycopg import connect as psycopg_connect
@@ -45,6 +48,178 @@ _is_leader: bool | None = None
 SCHEDULER_LOCK_KEY = 0x4147454E54534348  # b"AGENTSC H"
 LOCK_ACQUIRE_ATTEMPTS = 3
 LOCK_RETRY_INTERVAL_SECONDS = 2
+
+# cron 表达式总长上限：正常表达式不到 30 个字符，放宽到 100 只是挡住明显不是 cron 的输入
+CRON_MAX_LENGTH = 100
+# 标准（Vixie）cron 的星期编号：0 与 7 都是周日，1=周一 … 6=周六。
+# 下标就是标准编号，值是要交给 APScheduler 的英文缩写 —— 它自己的编号 0 是周一，直接传数字会整体错一天。
+_WEEKDAY_NAMES = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+_WEEKDAY_ALIASES = {name: num for num, name in enumerate(_WEEKDAY_NAMES)}
+# 各段的标签：报错时告诉用户是哪一段写错了，比只回一句"表达式非法"有用
+_CRON_FIELDS = ("分", "时", "日", "月", "周")
+
+
+def _configured_timezone() -> ZoneInfo:
+    """cron 按哪个时区解释：统一取 settings.SCHEDULE_TIMEZONE（启动时已校验是合法 IANA 名）。"""
+    return ZoneInfo(settings.SCHEDULE_TIMEZONE)
+
+
+def _weekday_number(token: str, field_expr: str) -> int:
+    """把周段里的一个端点转成标准编号：0=周日 … 6=周六，7 也代表周日（仅区间端点用得到，见下）。"""
+    text = token.strip().lower()
+    if text in _WEEKDAY_ALIASES:
+        return _WEEKDAY_ALIASES[text]
+    if text.isdigit():
+        number = int(text)
+        if 0 <= number <= 7:
+            return number
+    raise ValueError(f"cron 表达式非法：第 5 段（周）的 {field_expr!r} 里有无法识别的取值 {token!r}，"
+                     f"只接受 0-7（0 与 7 是周日）、sun-sat 及 *、a-b、*/n 与逗号列表")
+
+
+def _parse_weekday_field(field_expr: str) -> str:
+    """把标准 cron 的周段展开成"周几集合"，再输出 APScheduler 的英文缩写逗号列表。
+
+    为什么必须先展开成集合：APScheduler 3.x 的周编号 0 是周一，与标准 cron 的 0=周日错开一天；
+    而数字区间（如 1-5）交给它会被整体解释成"周二到周六"。转成 mon,tue,... 这样的名字后，
+    编号歧义从根上消失（见 APScheduler 文档里 from_crontab 的 historical mistake 说明）。
+    """
+    days: set[int] = set()
+    for raw_part in field_expr.split(","):
+        part = raw_part.strip()
+        if not part:
+            raise ValueError(f"cron 表达式非法：第 5 段（周）的 {field_expr!r} 里有空的列表项")
+        step = 1
+        if "/" in part:
+            base, _, step_text = part.partition("/")
+            if not step_text.isdigit() or int(step_text) <= 0:
+                raise ValueError(f"cron 表达式非法：第 5 段（周）的步长 {step_text!r} 必须是正整数")
+            step = int(step_text)
+        else:
+            base = part
+        base = base.strip()
+        if base == "*":
+            # 全范围 0-6（周日到周六）；不写 0-7，否则 7 会被重复展开成周日
+            start, end = 0, 6
+        elif "-" in base:
+            first, _, last = base.partition("-")
+            start = _weekday_number(first, field_expr)
+            end = _weekday_number(last, field_expr)
+            if start > end:
+                raise ValueError(f"cron 表达式非法：第 5 段（周）的区间 {base!r} 起点大于终点，"
+                                 f"如要跨周日请拆成两项（如 5-6,0）")
+        else:
+            start = _weekday_number(base, field_expr)
+            end = start
+            if step != 1:
+                raise ValueError(f"cron 表达式非法：第 5 段（周）的 {part!r} 不支持单值带步长的写法，"
+                                 f"请用 *、a、a-b 或 a-b/n")
+        # 区间端点允许写 7（周日）：展开后统一归一成 0，集合天然去重（5-7 就是周五到周日）
+        days.update(0 if day == 7 else day for day in range(start, end + 1, step))
+    if len(days) == 7:
+        return "*"
+    return ",".join(_WEEKDAY_NAMES[day] for day in sorted(days))
+
+
+def _check_field_chars(label: str, value: str, allow_letters: bool) -> None:
+    """先按字符集挡掉 Quartz 扩展语法（?、L、W、#），错误信息才说得清是哪一段。
+
+    为什么不用 APScheduler 自己的报错：它认识 `L`（当月末日），`0 9 L * *` 在它那里是合法表达式；
+    而本项目只承诺标准五段语义，静默接受一个语义不同的写法比直接拒绝更危险。
+    """
+    index = _CRON_FIELDS.index(label) + 1
+    allowed = set("0123456789*,/-")
+    if allow_letters:
+        allowed |= set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    bad = sorted({ch for ch in value if ch not in allowed})
+    if bad:
+        raise ValueError(f"cron 表达式非法：第 {index} 段（{label}）的 {value!r} 含不支持的字符 "
+                         f"{''.join(bad)!r}；只支持 *、*/n、a、a-b、a-b/n 与逗号列表（不支持 ?、L、W、#）")
+
+
+def _validate_with_apscheduler(label: str, value: str) -> None:
+    """把单段交给 APScheduler 校验（范围、步长等），把英文报错包成带段名的中文消息。"""
+    index = _CRON_FIELDS.index(label) + 1
+    field = {"分": "minute", "时": "hour", "日": "day", "月": "month"}[label]
+    try:
+        # 显式传时区：不传时 CronTrigger 会去问 tzlocal 要系统时区，校验结果不该依赖它
+        CronTrigger(timezone=_configured_timezone(), **{field: value})
+    except ValueError as e:
+        raise ValueError(f"cron 表达式非法：第 {index} 段（{label}）的 {value!r} 无法解析（{e}）") from None
+
+
+def build_cron_trigger(expr: str) -> BaseTrigger:
+    """把标准 5 段 cron（分 时 日 月 周）转成 APScheduler 触发器；非法表达式抛 ValueError（消息可直接展示）。
+
+    两条与 APScheduler 默认行为不同的规则：
+
+    1. **星期按标准 cron 解释**（2026-12-06 起）：数字 0 与 7 都是周日、1 是周一 … 6 是周六，
+       英文缩写 sun..sat 大小写不敏感。APScheduler 3.x 的周编号 0 是周一，直接把数字交给它
+       会让 `0 9 * * 1-5` 在周二到周六触发（错一天），所以这里先展开成"周几集合"再输出英文缩写。
+
+    2. **日 / 周两段都受限时是"任一满足即触发"（OR）**，与 Vixie cron 一致：
+       `0 9 1 * 1` = 每月 1 号 以及 每个周一。APScheduler 单条 CronTrigger 是"都满足"（AND），
+       所以要拆成两条（日一条、周一条）用 OrTrigger 合并。任一段以 `*` 开头（含 `*/n`）时
+       仍是单条 CronTrigger 的 AND —— 这与 Vixie 的规则一致：只有两段都受限才改成 OR。
+
+    时区统一取 settings.SCHEDULE_TIMEZONE：不显式传时，APScheduler 退回服务器系统时区，
+    服务器是 UTC 时 "0 9 * * *" 会在北京时间 17 点跑，而页面上完全看不出来。
+    """
+    raw = (expr or "").strip()
+    if not raw:
+        raise ValueError("cron 表达式非法：不能为空，格式为「分 时 日 月 周」，如 */5 * * * *")
+    if len(raw) > CRON_MAX_LENGTH:
+        raise ValueError(f"cron 表达式非法：长度 {len(raw)} 超过上限 {CRON_MAX_LENGTH} 个字符")
+    parts = raw.split()
+    if len(parts) != 5:
+        raise ValueError(f"cron 表达式非法：需要 5 段（分 时 日 月 周），实际 {len(parts)} 段：{raw!r}")
+
+    minute, hour, day, month, weekday = parts
+    _check_field_chars("分", minute, allow_letters=False)
+    _check_field_chars("时", hour, allow_letters=False)
+    _check_field_chars("日", day, allow_letters=False)
+    # 月段允许英文缩写（jan、feb …），因此字母放行；周段由 _parse_weekday_field 自己校验
+    _check_field_chars("月", month, allow_letters=True)
+    _check_field_chars("周", weekday, allow_letters=True)
+    for label, value in (("分", minute), ("时", hour), ("日", day), ("月", month)):
+        _validate_with_apscheduler(label, value)
+    day_of_week = _parse_weekday_field(weekday)
+
+    tz = _configured_timezone()
+    # day_of_week 为 * 时不传：让 APScheduler 按默认值处理，str(trigger) 里也不会多出一段
+    weekday_kwargs = {} if day_of_week == "*" else {"day_of_week": day_of_week}
+    # Vixie cron：日段与周段**都不以 * 开头**时，"任一满足"即触发；否则是 AND
+    if not day.startswith("*") and not weekday.startswith("*"):
+        return OrTrigger([
+            CronTrigger(minute=minute, hour=hour, day=day, month=month, timezone=tz),
+            CronTrigger(minute=minute, hour=hour, month=month, timezone=tz, **weekday_kwargs),
+        ])
+    return CronTrigger(minute=minute, hour=hour, day=day, month=month, timezone=tz, **weekday_kwargs)
+
+
+def preview_fire_times(expr: str, count: int = 5, now: datetime | None = None) -> list[datetime]:
+    """预览接下来 count 次触发时间（带时区偏移），不依赖调度器是否启动。
+
+    count 上限 10：表单只需要 5 次，放开更大的值只会让一次点击多算很多。
+    非法表达式抛 ValueError（与 build_cron_trigger 同一套消息），由调用方决定怎么展示。
+    """
+    trigger = build_cron_trigger(expr)
+    limit = max(1, min(count, 10))
+    start = now or datetime.now(_configured_timezone())
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=_configured_timezone())
+    result: list[datetime] = []
+    previous: datetime | None = None
+    while len(result) < limit:
+        # 传 prev + 1µs 作为 now：APScheduler 的 get_next_fire_time 只在 now 已经越过 prev 时才前进，
+        # now 停着不动会反复返回同一个时刻（真实调度器里 now 是墙上时间，天然会前进）
+        current = start if previous is None else previous + timedelta(microseconds=1)
+        nxt = trigger.get_next_fire_time(previous, current)
+        if nxt is None:
+            break
+        result.append(nxt)
+        previous = nxt
+    return result
 
 
 def _run_scheduled_job(job_id: int, force: bool = False) -> None:
@@ -197,10 +372,11 @@ _JOB_DEFAULTS = {
 
 def _add_job(sched: BackgroundScheduler, sj: ScheduledJob) -> None:
     try:
-        trigger = CronTrigger.from_crontab(sj.cron)
-    except ValueError:
-        # cron 表达式非法的任务不注册；只记日志不抛，避免一条坏数据拖垮调度器启动
-        logger.warning("定时任务 %s 的 cron 表达式非法，未注册: %r", sj.id, sj.cron)
+        trigger = build_cron_trigger(sj.cron)
+    except ValueError as e:
+        # cron 表达式非法的任务不注册；只记日志不抛，避免一条坏数据拖垮调度器启动。
+        # 记下具体原因：库里存量数据是旧语义存进去的，排查时要能看出是哪一段写错了
+        logger.warning("定时任务 %s 的 cron 表达式非法，未注册: %r（%s）", sj.id, sj.cron, e)
         return
     sched.add_job(_run_scheduled_job, trigger, args=[sj.id], id=str(sj.id), replace_existing=True, **_JOB_DEFAULTS)
 
@@ -333,7 +509,8 @@ def get_scheduler() -> BackgroundScheduler:
     """
     global _scheduler, _leader_conn, _is_leader
     if _scheduler is None:
-        _scheduler = BackgroundScheduler(job_defaults=_JOB_DEFAULTS)
+        # 显式传时区：不传就退回服务器系统时区（服务器是 UTC 时，cron 全按 UTC 解释）
+        _scheduler = BackgroundScheduler(job_defaults=_JOB_DEFAULTS, timezone=_configured_timezone())
         # 监听"错过触发"事件：这是漏跑唯一能被程序捕获的时机（见 _on_job_missed）
         _scheduler.add_listener(_on_job_missed, EVENT_JOB_MISSED)
         _scheduler.start()
@@ -377,8 +554,10 @@ def _register_retention_job(sched: BackgroundScheduler) -> None:
             # 清理失败必须留痕：静默失败会让 llm_calls 悄悄涨到撑爆磁盘
             logger.exception("数据保留清理失败")
 
-    # 同样显式传 misfire/coalesce/max_instances：清理任务漏跑一天，llm_calls 就多积一天的数据
-    sched.add_job(_run, CronTrigger(hour=3, minute=10), id=RETENTION_JOB_ID, replace_existing=True, **_JOB_DEFAULTS)
+    # 同样显式传 misfire/coalesce/max_instances：清理任务漏跑一天，llm_calls 就多积一天的数据。
+    # 时区也显式传：03:10 是**配置时区**的凌晨 3:10，不是服务器系统时区的
+    sched.add_job(_run, CronTrigger(hour=3, minute=10, timezone=_configured_timezone()),
+                  id=RETENTION_JOB_ID, replace_existing=True, **_JOB_DEFAULTS)
 
 
 def add_schedule_job(sj: ScheduledJob) -> None:
@@ -396,9 +575,9 @@ def add_schedule_job(sj: ScheduledJob) -> None:
 
 
 def is_valid_cron(expr: str) -> bool:
-    """cron 表达式是否可被调度器解析（五段 crontab 语法）。"""
+    """cron 表达式是否合法（标准五段语义，判据与 build_cron_trigger 完全一致）。"""
     try:
-        CronTrigger.from_crontab(expr)
+        build_cron_trigger(expr)
         return True
     except ValueError:
         return False

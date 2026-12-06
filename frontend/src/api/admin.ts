@@ -101,6 +101,15 @@ export interface ScheduleRow {
   created_at: string | null
 }
 export interface ScheduleInput { name: string; workflow_id: number; cron: string; input: Record<string, unknown> }
+// cron 预览（2026-12-06）：语法非法也是 200，valid=false + error；next_runs 为带时区偏移的 ISO 8601 串，
+// timezone 是服务端解释 cron 用的时区（settings.SCHEDULE_TIMEZONE）
+export interface CronPreview {
+  valid: boolean
+  error: string | null
+  timezone: string
+  next_runs: string[]
+}
+export const previewScheduleCron = (cron: string) => post<CronPreview>('/schedules/preview', { cron })
 export const listSchedules = (params?: PageQuery) => get<Page<ScheduleRow>>('/schedules', params)
 export const getSchedule = (id: number) => get<ScheduleRow>(`/schedules/${id}`)
 export const createSchedule = (data: ScheduleInput) => post<ScheduleRow>('/schedules', data)

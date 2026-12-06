@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.batch import BatchIn, run_batch
 from app.core.deps import require_roles
 from app.core.pagination import PageParams, SortParams, page_params, sort_params
-from app.core.scheduler import is_valid_cron
+from app.core.scheduler import build_cron_trigger
 from app.db.models import User
 from app.db.session import get_db
 from app.services import schedule_service
@@ -25,16 +25,30 @@ class ScheduleIn(BaseModel):
 
     name: str = Field(min_length=1, max_length=128)
     workflow_id: int
-    cron: str = Field(min_length=1, max_length=64)
+    cron: str = Field(min_length=1, max_length=100)
     input: dict = Field(default_factory=dict)
 
     @field_validator("cron")
     @classmethod
     def _check_cron(cls, value: str) -> str:
+        """cron 合法性判定走 build_cron_trigger：与调度器注册、预览接口是同一套规则与文案。
+
+        2026-12-06 前这里用 is_valid_cron（内部 from_crontab），星期按 APScheduler 的 0=周一解释，
+        与标准 cron 错一天且不报错；现在非法时直接把"哪一段错了"给用户看。
+        """
         value = value.strip()
-        if not is_valid_cron(value):
-            raise ValueError(f"cron 表达式非法：{value!r}，格式为「分 时 日 月 周」，如 */5 * * * *")
+        try:
+            build_cron_trigger(value)
+        except ValueError as e:
+            # build_cron_trigger 的消息已带"cron 表达式非法：…（第 N 段）"前缀，直接透出，不再套一层
+            raise ValueError(str(e)) from None
         return value
+
+
+class CronPreviewIn(BaseModel):
+    """cron 预览请求体：只校验长度，语法合法性由服务层判定并以 200 + valid=false 返回。"""
+
+    cron: str = Field(min_length=1, max_length=100)
 
 
 class ScheduleBatchIn(BatchIn[Literal["enable", "disable", "delete"]]):
@@ -67,6 +81,17 @@ def create_schedule(data: ScheduleIn, db: Session = Depends(get_db), user: User 
 def batch_schedules(data: ScheduleBatchIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """批量启用 / 停用 / 删除：逐条独立执行并返回成功与失败清单。"""
     return run_batch(db, data.unique_ids(), lambda schedule_id: schedule_service.apply_batch_action(db, schedule_id, data.action, user))
+
+
+# 固定路径必须声明在 /{schedule_id} 之前：否则 "preview" 会被当成路径参数 schedule_id 去转 int，直接 422
+@router.post("/preview")
+def preview_cron(data: CronPreviewIn, user: User = Depends(require_roles("admin", "developer"))):
+    """预览 cron 接下来 5 次触发时间。
+
+    语法非法也返回 200（valid=false + error）：表单是边输入边预览，用户还没打完就发请求，
+    把"表达式不完整"当成请求错误会让输入框一路飘红。
+    """
+    return schedule_service.preview_cron(data.cron)
 
 
 @router.get("/{schedule_id}")

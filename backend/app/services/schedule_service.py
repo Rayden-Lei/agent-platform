@@ -3,10 +3,13 @@ from datetime import datetime, timezone
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.core.audit import record_audit
 from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
-from app.core.scheduler import add_schedule_job, is_valid_cron, next_run_times, remove_schedule_job, trigger_now
+from app.core.scheduler import (
+    add_schedule_job, is_valid_cron, next_run_times, preview_fire_times, remove_schedule_job, trigger_now,
+)
 from app.db.session import rows_to_dict
 from app.db.models import Run, ScheduledJob, User, Workflow
 from app.runtime.workflow_config import resolve_live_config
@@ -49,6 +52,21 @@ def _serialize_page(db: Session, rows: list) -> list[dict]:
     next_runs = next_run_times([s.id for s in rows]) if rows else {}
     last_runs = _last_runs(db, {s.id for s in rows})
     return [_to_dict(s, workflows.get(s.workflow_id), users.get(s.user_id), next_runs.get(s.id), last_runs.get(s.id)) for s in rows]
+
+
+def preview_cron(cron: str) -> dict:
+    """cron 预览：合法返回接下来 5 次触发时间，非法返回 200 + valid=false + 原因（不抛 BizError）。
+
+    为什么非法不抛 4xx：表单边输入边预览，用户打到一半的表达式一定是不完整的；
+    每次输入都弹红框等于把"还没打完"当成"填错了"。真正的拦截仍在新建 / 更新的 422 上。
+    时间一律带时区偏移（配置时区），前端据此换算成浏览器本地时间展示。
+    """
+    timezone = settings.SCHEDULE_TIMEZONE
+    try:
+        runs = preview_fire_times(cron, 5)
+    except ValueError as e:
+        return {"valid": False, "error": str(e), "timezone": timezone, "next_runs": []}
+    return {"valid": True, "error": None, "timezone": timezone, "next_runs": [r.isoformat() for r in runs]}
 
 
 def list_schedules(db: Session, params: PageParams, q: str | None = None, workflow_id: int | None = None, is_enabled: bool | None = None, sort: SortParams | None = None) -> dict:
