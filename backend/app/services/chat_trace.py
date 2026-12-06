@@ -9,7 +9,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 # 命中切片的定位信息：解析时写进切片 meta 的这几个键（rag/parser.py：pdf 的页码、docx 的标题、表格的行号）
-HIT_LOCATION_KEYS = ("type", "page", "row", "heading")
+# sheet（xlsx 第几张表）与 table（docx 第几个表格）是 2026-12-06 解析补齐后才有的：没有它们，
+# 多工作表的 "第 5 行" 与 Word 表格的 "第 5 行" 都说不清是哪一张表
+HIT_LOCATION_KEYS = ("type", "page", "row", "heading", "sheet", "table")
 
 
 class Clock:

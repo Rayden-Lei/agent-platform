@@ -5,7 +5,8 @@ import Button from '../ui/Button'
 
 // 检索命中卡片：知识库"检索评测"与装配页调试的"召回"共用（docs/15 3.4）。
 // 正文可选：调试的检索步骤不重复带正文，由调用方按 chunk_id 从引用里补；定位信息来自切片 meta（页码 / 行号 / 标题）。
-export interface HitLocation { type?: string; page?: number; row?: number; heading?: string }
+// sheet：xlsx 的工作表名；table：Word 文档里第几个表格（都只在表格类切片上出现）
+export interface HitLocation { type?: string; page?: number; row?: number; heading?: string; sheet?: string; table?: number }
 interface Props {
   rank: number
   docName?: string | null
@@ -22,6 +23,8 @@ interface Props {
 export function locationText(loc?: HitLocation): string {
   if (!loc) return ''
   if (loc.page != null) return `第 ${loc.page} 页`
+  if (loc.row != null && loc.sheet) return `${loc.sheet} 第 ${loc.row} 行`
+  if (loc.row != null && loc.table != null) return `表格 ${loc.table} 第 ${loc.row} 行`
   if (loc.row != null) return `第 ${loc.row} 行`
   return loc.heading ? `标题：${loc.heading}` : ''
 }

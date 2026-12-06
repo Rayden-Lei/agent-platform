@@ -67,7 +67,14 @@ def chunk_segments(segments: list, file_type: str, chunk_size: int, chunk_overla
         for seg in segments:
             try:
                 for mc in splitter.split_text(seg["content"]):
-                    chunks.append({"content": mc.page_content, "meta": {**seg["meta"], "headings": mc.metadata}})
+                    meta = {**seg["meta"], "headings": mc.metadata}
+                    if len(mc.page_content) <= chunk_size:
+                        chunks.append({"content": mc.page_content, "meta": meta})
+                        continue
+                    # 单个标题小节超过 chunk_size（如一个 6000 字的长节）：再用与纯文本相同的长度切分，
+                    # 否则整节会变成一个远超 chunk_size 的切片，检索命中后塞爆上下文。
+                    for sc in _text_splitter(chunk_size, chunk_overlap).split_text(mc.page_content):
+                        chunks.append({"content": sc, "meta": meta})
             except Exception as e:
                 # 标题结构异常（如代码块里的 # 导致解析失败）时退回通用切片，不影响整篇入库
                 logger.warning("Markdown 按标题分片失败，退回通用切片：%s", e)
@@ -140,6 +147,16 @@ def split_table_row(seg: dict, chunk_size: int, chunk_overlap: int) -> list:
     if not pieces:
         return [{"content": content, "meta": seg["meta"]}]
     return [{"content": piece, "meta": {**seg["meta"], "part": n}} for n, piece in enumerate(pieces, start=1)]
+
+
+def _empty_parse_error(file_type: str) -> str:
+    """解析 + 分片后一片都没有时的可读原因：用户看到的不能只是"就绪却检索不到"。"""
+    ext = (file_type or "").lower().lstrip(".")
+    if ext == "pdf":
+        return "未提取到文本：可能是扫描版 PDF（没有文字层），请先 OCR 后再上传"
+    if ext in ("png", "jpg", "jpeg", "webp", "bmp"):
+        return "未识别出文字：OCR 没有结果（服务器可能未安装 tesseract，或图片中没有文字）"
+    return "未提取到文本：文件内容为空"
 
 
 # 文档处理的后台执行器（2026-11-08）。
@@ -383,12 +400,14 @@ def _process_document(doc_id: int, resume: bool = False) -> None:
             doc.heartbeat_at = doc.processing_started_at
             db.commit()
             if not chunks:
-                doc.status = "ready"
+                # 解析成功但一片都没有（扫描版 PDF、空文件、OCR 无结果）：不能标 ready，
+                # 否则列表页显示"就绪"，用户却检索不到任何内容，且不知道原因。
+                doc.status = "failed"
                 doc.chunk_count = 0
-                doc.error = None
+                doc.error = _empty_parse_error(doc.file_type)
                 doc.finished_at = datetime.now(timezone.utc)
                 db.commit()
-                logger.info("文档 %s 解析后无有效切片，标记为 ready", doc_id)
+                logger.warning("文档 %s 解析后无有效切片，标记为 failed：%s", doc_id, doc.error)
                 return
 
             # 向量化与写库流水化：线程池按 embed_concurrency 并发请求向量服务，主线程按批的先后顺序写库提交。
