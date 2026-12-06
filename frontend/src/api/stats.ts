@@ -60,6 +60,9 @@ export const getDailyRunStats = (params?: PageQuery) => get<{ days: number; time
 // getAgentUsage / getWorkflowUsage 的 items[0]（同一份 RunMetrics，还多带会话数、最近运行时间），
 // 运行记录页用 getRunsSummary（随列表筛选联动、多给耗时分位与延迟分布）。再接一条只会多一份重复来源。
 export const getPeriodSummary = (params?: PageQuery) => get<RunMetrics & { days: number }>('/stats/runs/summary', params)
+// 按 Key 的用量（docs/15 PB-13）：时间窗汇总 + 按天趋势；developer 看别人的 Key 返回 404
+export interface ApiKeyUsage { api_key_id: number; days: number; timezone: string; summary: RunMetrics; items: DailyRunStat[] }
+export const getApiKeyUsage = (keyId: number, days: number) => get<ApiKeyUsage>(`/stats/api-keys/${keyId}`, { days })
 export const getModelUsage = (params?: PageQuery) => get<{ days: number; items: ModelUsageRow[] }>('/stats/models', params)
 export const getAgentUsage = (params?: PageQuery) => get<{ days: number; items: AgentUsageRow[] }>('/stats/agents', params)
 export const getWorkflowUsage = (params?: PageQuery) => get<{ days: number; items: WorkflowUsageRow[] }>('/stats/workflows', params)

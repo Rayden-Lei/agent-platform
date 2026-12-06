@@ -10,6 +10,7 @@ import TimeCell from '../common/TimeCell'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
 import { ExpiredBadge, QuotaCell } from './apiKeyCells'
+import ApiKeyUsage from './ApiKeyUsage'
 import { formatDateTime } from '../../utils/time'
 
 // API Key 详情抽屉：授权范围、配额与用量、有效期、来源白名单全文、限速、归属与时间；密钥本身不可再查看。
@@ -97,6 +98,8 @@ export default function ApiKeyDrawer({ apiKey: k, onClose, onEdit, onRotate }: P
             <Field label="最后使用"><TimeCell value={k.last_used_at} /></Field>
             <Field label="创建时间"><TimeCell value={k.created_at} /></Field>
           </dl>
+
+          <ApiKeyUsage keyId={k.id} />
 
           <section className="flex flex-col gap-2">
             <h3 className="m-0 text-[13px] font-semibold text-foreground">

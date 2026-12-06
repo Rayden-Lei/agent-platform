@@ -53,6 +53,12 @@ def runs_period_summary(
     return {"days": days, **stats_service.period_summary(db, days, run_type, agent_id, workflow_id)}
 
 
+@router.get("/api-keys/{key_id}")
+def api_key_usage(key_id: int, days: int = Depends(_days), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """按 Key 的用量：时间窗汇总 + 按天趋势（docs/15 PB-13）。developer 只能看本人创建的 Key，他人的 404。"""
+    return stats_service.api_key_usage(db, key_id, days, user)
+
+
 @router.get("/models")
 def models_usage(days: int = Depends(_days), model_id: int | None = Query(None), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """按模型聚合的用量、成本、成功率、引用智能体数与熔断状态。"""

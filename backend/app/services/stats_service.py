@@ -18,7 +18,7 @@ from app.db.models import (
     Tool, User, Workflow,
 )
 from app.model_gateway import breaker
-from app.services import run_service, system_service
+from app.services import api_key_service, run_service, system_service
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +84,8 @@ def _empty_metrics() -> dict[str, Any]:
     return data
 
 
-def _runs_query(db: Session, since: datetime | None = None, run_type: str | None = None, agent_id: int | None = None, workflow_id: int | None = None):
+def _runs_query(db: Session, since: datetime | None = None, run_type: str | None = None, agent_id: int | None = None,
+                workflow_id: int | None = None, api_key_id: int | None = None):
     """统计基础查询：只扫 runs（成本读快照列 cost，无需 JOIN），带可选过滤；不计装配页调试（运营指标口径，D-05）。"""
     query = db.query().select_from(Run).filter(run_service.operational_only())
     if since is not None:
@@ -95,6 +96,8 @@ def _runs_query(db: Session, since: datetime | None = None, run_type: str | None
         query = query.filter(Run.agent_id == agent_id)
     if workflow_id:
         query = query.filter(Run.workflow_id == workflow_id)
+    if api_key_id:
+        query = query.filter(Run.api_key_id == api_key_id)
     return query
 
 
@@ -102,21 +105,35 @@ def _clamp_days(days: int) -> int:
     return max(1, min(days, settings.STATS_MAX_DAYS))
 
 
-def daily_runs(db: Session, days: int = 30, run_type: str | None = None, agent_id: int | None = None, workflow_id: int | None = None) -> dict:
+def daily_runs(db: Session, days: int = 30, run_type: str | None = None, agent_id: int | None = None, workflow_id: int | None = None,
+               api_key_id: int | None = None) -> dict:
     """按天的运行数（分状态）、token、成本、平均耗时；没有数据的日期补零，前端直接画图。"""
     days = _clamp_days(days)
     since, labels = _window(days)
     day = func.to_char(func.timezone(settings.REPORT_TIMEZONE, Run.started_at), "YYYY-MM-DD").label("day")
-    rows = _runs_query(db, since, run_type, agent_id, workflow_id).add_columns(day, *_metric_columns()).group_by(day).all()
+    rows = _runs_query(db, since, run_type, agent_id, workflow_id, api_key_id).add_columns(day, *_metric_columns()).group_by(day).all()
     by_day = {row.day: _row_to_metrics(row) for row in rows}
     return {"days": days, "timezone": settings.REPORT_TIMEZONE, "items": [{"date": label, **by_day.get(label, _empty_metrics())} for label in labels]}
 
 
-def period_summary(db: Session, days: int, run_type: str | None = None, agent_id: int | None = None, workflow_id: int | None = None) -> dict:
+def period_summary(db: Session, days: int, run_type: str | None = None, agent_id: int | None = None, workflow_id: int | None = None,
+                   api_key_id: int | None = None) -> dict:
     """时间窗内的汇总指标（一行）。"""
     since, _ = _window(_clamp_days(days))
-    row = _runs_query(db, since, run_type, agent_id, workflow_id).add_columns(*_metric_columns()).one()
+    row = _runs_query(db, since, run_type, agent_id, workflow_id, api_key_id).add_columns(*_metric_columns()).one()
     return _row_to_metrics(row)
+
+
+def api_key_usage(db: Session, key_id: int, days: int, user: User) -> dict:
+    """按 Key 的用量（docs/15 PB-13）：时间窗汇总 + 按天趋势，数据来自 runs（api_key_id 列），成本读快照。
+
+    行级口径与 Key 管理接口一致：developer 只能看本人创建的 Key，他人的 404（不暴露存在性）。
+    此前只有累计 used 与 last_used_at，看不出最近是否在用、失败多不多、花了多少。
+    """
+    api_key_service.get_visible_key(db, key_id, user)
+    daily = daily_runs(db, days, api_key_id=key_id)
+    return {"api_key_id": key_id, "days": daily["days"], "timezone": daily["timezone"],
+            "summary": period_summary(db, daily["days"], api_key_id=key_id), "items": daily["items"]}
 
 
 def model_usage(db: Session, days: int = 30, model_id: int | None = None) -> dict:

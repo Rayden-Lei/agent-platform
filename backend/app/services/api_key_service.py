@@ -191,6 +191,11 @@ def _get_owned(db: Session, key_id: int, user: User) -> ApiKey:
     return k
 
 
+def get_visible_key(db: Session, key_id: int, user: User) -> ApiKey:
+    """其他模块（按 Key 的用量统计等）做行级校验用：与 Key 管理接口同一口径，developer 看他人的 Key 404。"""
+    return _get_owned(db, key_id, user)
+
+
 def list_api_keys(db: Session, params: PageParams, user: User, q: str | None = None, is_enabled: bool | None = None,
                   owner_id: int | None = None, sort: SortParams | None = None, agent_id: int | None = None, workflow_id: int | None = None, kb_id: int | None = None) -> dict:
     """分页列出 Key 元信息：admin 看全部（可按创建人过滤），developer 只看本人创建的；名称模糊、启用状态过滤，白名单排序。
