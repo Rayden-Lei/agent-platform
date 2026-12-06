@@ -34,6 +34,8 @@ warnings.filterwarnings("ignore", message=".*create_react_agent.*")
 logger = logging.getLogger(__name__)
 
 DEBUG_TOOL_RESULT_CHARS = 4000  # 调试放宽，便于看完整结果（docs/15 3.4）
+# 检索审计里提问的保留字数（docs/15 OP-18）：够定位是哪一问，又不把整段提问（可能含个人信息）长期存进审计表
+RETRIEVAL_AUDIT_QUERY_CHARS = 200
 PROMPT_EVENT_MAX_CHARS = 20000  # prompt 事件里的系统提示词截断长度（含注入的参考片段）
 
 
@@ -56,8 +58,13 @@ class ChatTurn:
 
 def _audit_retrieval(db, turn, ctx: chat_service.ChatContext, ip: str | None, source: str | None = None) -> None:
     """检索鉴权留痕：召回的 chunk_id、鉴权剔除数、重排方式、检索不了的库。走 record_audit 才带得上来源 IP（2026-09-25 前直接写 AuditLog，ip 恒为空）。
-    装配页调试的检索同样留痕（source=debug），调试也是一次真实的知识库访问。"""
-    detail = {"query": turn.message, "recalled_chunk_ids": [c["chunk_id"] for c in ctx.citations],
+    装配页调试的检索同样留痕（source=debug），调试也是一次真实的知识库访问。
+
+    只在本轮确实检索过知识库时写（docs/15 OP-18）：2026-12-06 前没绑知识库的对话也每轮写一条，
+    审计表被"没有检索的检索记录"淹没，还把每句提问的全文存了进去。提问只留前 RETRIEVAL_AUDIT_QUERY_CHARS 字。"""
+    if not ctx.kb_searched:
+        return
+    detail = {"query": turn.message[:RETRIEVAL_AUDIT_QUERY_CHARS], "recalled_chunk_ids": [c["chunk_id"] for c in ctx.citations],
               "acl_rejected": ctx.acl_rejected, "rerank_mode": ctx.rerank_mode}
     if ctx.kb_unsearchable:
         # 库不可检索（向量模型被停用/删除）不是报错而是"安静地少了一段召回"，

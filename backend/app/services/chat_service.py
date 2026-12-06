@@ -45,6 +45,8 @@ class ChatContext:
     summary_pending: bool = False  # 待折叠消息已攒够一批：响应结束后在后台刷新会话摘要，不占用本轮首字节
     trace: list = field(default_factory=list)  # 装配阶段的调用链步骤（改写、检索），只有调试才收集
     retrieval_ms: int = 0
+    # 本轮是否检索过知识库（智能体绑了知识库）：没绑的对话不写 rag_retrieve 审计（docs/15 OP-18 降噪）
+    kb_searched: bool = False
 
 
 def _history_to_messages(rows: list) -> list:
@@ -307,7 +309,7 @@ def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, ro
     system_prompt = cfg.system_prompt + skills_block(skills) + (("\n\n" + kb_context) if kb_context else "")
     return ChatContext(model=model, llm=llm, tools=tools, system_prompt=system_prompt, citations=retrieval.citations, history_messages=[],
                        acl_rejected=retrieval.acl_rejected, rerank_mode=retrieval.rerank_mode, kb_unsearchable=retrieval.kb_unsearchable,
-                       trace=steps if trace else [], retrieval_ms=retrieval_ms)
+                       trace=steps if trace else [], retrieval_ms=retrieval_ms, kb_searched=bool(cfg.kb_ids))
 
 
 def build_chat_context(db: Session, agent_id: int, message_text: str, conversation_id: int, role: str | None = None,
