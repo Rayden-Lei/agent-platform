@@ -4,10 +4,11 @@
 知识库对当前角色不可见时一律 404「知识库不存在」，列表里也看不到。文档解析在后台任务中异步执行。
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
@@ -287,3 +288,25 @@ def delete_document(kb_id: int, doc_id: int, db: Session = Depends(get_db), user
 def search(kb_id: int, data: SearchIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """在知识库内检索（检索评测）：知识库不可见 404；按当前角色检索。"""
     return kb_service.search_kb(db, kb_id, user, data.query, data.top_k, debug=data.debug)
+
+
+@router.get("/{kb_id}/export")
+def export_kb(
+    kb_id: int,
+    format: Literal["csv", "jsonl"] = Query("csv", description="导出格式：csv 或 jsonl"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "developer")),
+):
+    """导出知识库的全部切片（docs/15 KB-16）：每个切片一行，按 (文档, 切片序号) 升序。
+
+    format 只接受 csv / jsonl，其余值 422。csv 带 UTF-8 BOM（Excel 直接打开不乱码），
+    jsonl 每行一个 JSON 对象（meta 是对象不是字符串）。
+    知识库不可见 404；导出写一条 export 审计。
+    流式输出：生成器自己开数据库会话，见 kb_service._export_rows。
+    """
+    stream = kb_service.export_kb(db, kb_id, user, format)
+    # 文件名用 ASCII（库名可能是中文，放进 Content-Disposition 会被浏览器乱码）
+    filename = f"kb-{kb_id}-{datetime.now(timezone.utc).strftime('%Y%m%d')}.{format}"
+    media_type = "text/csv; charset=utf-8" if format == "csv" else "application/x-ndjson; charset=utf-8"
+    return StreamingResponse(stream, media_type=media_type,
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})

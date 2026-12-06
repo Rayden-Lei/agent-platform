@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Pencil, Trash2 } from 'lucide-react'
+import { ChevronDown, Loader2, Pencil, Trash2 } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { deleteKB, getKB, getUploadPolicy, listKBAccessChanges, updateKBAccess, type KbAccessInput } from '../api'
+import { deleteKB, exportKB, getKB, getUploadPolicy, listKBAccessChanges, updateKBAccess, type KbAccessInput, type KbExportFormat } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { useAuth } from '../store/auth'
 import DetailPage from '../components/layout/DetailPage'
@@ -18,6 +18,7 @@ import KbAccessTab from '../components/kb/KbAccessTab'
 import Badge from '../components/ui/Badge'
 import Button from '../components/ui/Button'
 import InlineConfirm from '../components/ui/InlineConfirm'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/shadcn/dropdown-menu'
 import { statusLabel } from '../constants/status'
 import { errorText } from '../utils/errors'
 import { formatNumber } from '../utils/format'
@@ -35,7 +36,20 @@ export default function KbDetail() {
   const changes = useAsyncData(() => listKBAccessChanges(kbId, { page: 1, page_size: 20 }), [kbId], { errorText: '加载变更记录失败' })
   const [editing, setEditing] = useState(false)
   const [savingAccess, setSavingAccess] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const remove = async () => { try { await deleteKB(kbId); toast.success('已删除'); navigate('/knowledge-bases') } catch (e) { toast.error(errorText(e, '删除失败')) } }
+  // 服务端导出：把整个库的切片导出成 CSV / JSONL（不是当前页）。失败时后端返回 {detail}，用页面的 toast 口径显示。
+  const doExport = async (format: KbExportFormat) => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      await exportKB(kbId, format)
+    } catch (e) {
+      toast.error(errorText(e, '导出失败'))
+    } finally {
+      setExporting(false)
+    }
+  }
   const saveAccess = async (policy: KbAccessInput) => {
     setSavingAccess(true)
     try {
@@ -82,6 +96,18 @@ export default function KbDetail() {
         backTo="/knowledge-bases"
         extra={kb && (
           <>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="secondary" size="md" disabled={exporting}>
+                  {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <ChevronDown className="size-3.5" />}
+                  导出
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => doExport('csv')}>导出为 CSV</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => doExport('jsonl')}>导出为 JSONL</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button variant="secondary" size="md" onClick={() => setEditing(true)}>
               <Pencil className="size-3.5" />编辑
             </Button>

@@ -1,5 +1,5 @@
 import client from './client'
-import { batchAction, del, get, post, put, type Page, type PageQuery } from './core'
+import { batchAction, del, downloadFile, get, post, put, type Page, type PageQuery } from './core'
 
 // ===== 知识库（docs/04 4.8，含文档上传、检索、切片查看）=====
 export interface KnowledgeBaseRow {
@@ -131,3 +131,14 @@ export const searchKB = (kbId: number, data: { query: string; top_k?: number; de
 // 切片列表：在分页结构上额外带文档维度信息，方便页面直接展示所属文档
 export const listDocChunks = (kbId: number, docId: number, params?: PageQuery) =>
   get<Page<ChunkRow> & { doc_id: number; doc_name: string }>(`/knowledge-bases/${kbId}/documents/${docId}/chunks`, params)
+
+// 知识库导出（docs/15 KB-16）：把一个库的全部切片导出成 CSV / JSONL（服务端按整个库生成，不是当前页）。
+// 文件名与后端 Content-Disposition 同格式：kb-<id>-YYYYMMDD.csv / .jsonl（后端按 UTC 日期取，这里也用 UTC，
+// 否则东八区早上导出时两边算出的日期会差一天，用户拿到的是两个名字）。
+export type KbExportFormat = 'csv' | 'jsonl'
+export const exportKB = (kbId: number, format: KbExportFormat = 'csv') => {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`
+  return downloadFile(`/knowledge-bases/${kbId}/export`, `kb-${kbId}-${stamp}.${format}`, { format })
+}

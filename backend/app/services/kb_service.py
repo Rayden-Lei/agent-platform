@@ -1,17 +1,20 @@
+import json
 import logging
 import re
 import unicodedata
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import ColumnElement, and_, case, exists, false, func, or_, true
+from sqlalchemy import ColumnElement, Integer, and_, case, cast, exists, false, func, or_, true
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.core.audit import record_audit
+from app.core.csv_export import CSV_BOM, csv_line
 from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
-from app.db.session import rows_to_dict
+from app.db.session import SessionLocal, rows_to_dict
 from app.db.models import Agent, AgentVersion, AuditLog, Document, DocumentChunk, EmbeddingModel, KnowledgeBase, User
 from app.rag import embedding_dims
 from app.rag.embeddings import MODE_HASH
@@ -29,6 +32,18 @@ FILENAME_MAX_CHARS = 200
 # 访问权限页签逐个说明"谁能检索"的身份；None 是匿名访客（1C 的分享链接，检索时 role 为空）
 ACCESS_ROLES = {"admin": "admin", "developer": "developer", "caller": "caller", "anonymous": None}
 ACCESS_LOG_ACTIONS = ("create", "update_access")
+
+# ---------- 知识库导出（docs/15 KB-16）：把一个库的全部切片导出成 CSV / JSONL ----------
+#
+# 导出格式只有 csv 与 jsonl 两种（URL 的 format 参数），别的值 422：格式错了还静默给一份 CSV，
+# 用户拿到的是格式不对的文件、还得自己再转一次，不如直接拒。
+EXPORT_FORMATS = ("csv", "jsonl")
+# 每次查询取多少行。切片最多的库有十几万片，一次全读进内存会把它撑爆；
+# yield_per 分批取，内存占用与库大小无关。
+EXPORT_BATCH = 1000
+# CSV 的列头。切片序号那一列取的是切片 meta 里入库时记的 "index"（见 _chunk_index_expr），
+# 不是切片表上的列 —— 那张表没有序号列，序号写在 meta 里。
+EXPORT_HEADERS = ("doc_id", "doc_name", "chunk_index", "content", "meta")
 
 
 def visible_kb_filter(role: str | None):
@@ -590,3 +605,91 @@ def search_kb(db: Session, kb_id: int, user: User, query: str, top_k: int, debug
     if debug:
         return retrieve_with_stats(kb_id, query, top_k, role=user.role)
     return {"items": retrieve(kb_id, query, top_k, role=user.role)}
+
+
+# ---------- 导出（docs/15 KB-16）----------
+
+
+def _chunk_index_expr():
+    """切片序号的 SQL 表达式：切片表没有序号列，序号写在 meta.index 里（入库时记的，见 rag/pipeline._write_batch）。
+
+    meta.index 是 JSONB，取出来是文本；直接 cast 成整数排序，遇到非数字的存量值会整条查询报错，
+    所以先用 regexp 判一遍是不是数字，是才 cast，不是就当空（排最后）。位数限到 9 位：超出 int4 的数字串
+    （人工写坏的 meta）cast 时同样会让整条导出报错，而入库记的序号远到不了 10 亿。
+    排序键与取出的值是同一个表达式，两者不会打架。
+    """
+    text = DocumentChunk.meta["index"].astext
+    return cast(case((text.regexp_match(r"^-?[0-9]{1,9}$"), text), else_=None), Integer)
+
+
+def _export_rows(kb_id: int) -> Iterator[tuple]:
+    """按 (doc_id, 切片序号) 升序流式取切片：doc_id / doc_name / 序号 / 内容 / meta。
+
+    自己开 SessionLocal：StreamingResponse 的生成器在路由返回之后才开始消费，此时请求作用域的
+    db 已被 Depends 关闭。yield_per 分批取行，避免把整个库的切片一次性读进内存（最大的库十几万片）。
+    向量列不查（query 里只列要的几列），导出的是给人读的内容，不是向量。
+    """
+    db = SessionLocal()
+    try:
+        index_expr = _chunk_index_expr()
+        query = (
+            db.query(
+                DocumentChunk.doc_id,
+                Document.name.label("doc_name"),
+                index_expr.label("chunk_index"),
+                DocumentChunk.content,
+                DocumentChunk.meta,
+            )
+            .join(Document, Document.id == DocumentChunk.doc_id)
+            .filter(DocumentChunk.kb_id == kb_id)
+            .order_by(DocumentChunk.doc_id.asc(), index_expr.asc().nulls_last(), DocumentChunk.id.asc())
+        )
+        for doc_id, doc_name, index, content, meta in query.yield_per(EXPORT_BATCH):
+            yield doc_id, doc_name, index, content, meta
+    finally:
+        db.close()
+
+
+def _export_csv_stream(kb_id: int) -> Iterator[str]:
+    """流式产出 CSV 文本：UTF-8 BOM + 表头 + 逐行。
+
+    BOM 是必须的：Excel 不带 BOM 打开 UTF-8 的中文会乱码。
+    单元格转义走 app.core.csv_export（运行记录、审计日志、知识库共用同一套规则）。
+    """
+    yield CSV_BOM + csv_line(EXPORT_HEADERS)
+    for doc_id, doc_name, index, content, meta in _export_rows(kb_id):
+        row = [doc_id, doc_name, index, content, json.dumps(meta or {}, ensure_ascii=False)]
+        yield csv_line(row)
+
+
+def _export_jsonl_stream(kb_id: int) -> Iterator[str]:
+    """流式产出 JSONL：每行一个 JSON 对象，meta 是对象（不是 CSV 里的字符串），ensure_ascii=False（中文原样可读）。"""
+    for doc_id, doc_name, index, content, meta in _export_rows(kb_id):
+        row = {
+            "doc_id": doc_id,
+            "doc_name": doc_name,
+            "chunk_index": index,
+            "content": content,
+            "meta": meta or {},
+        }
+        yield json.dumps(row, ensure_ascii=False) + "\n"
+
+
+def export_kb(db: Session, kb_id: int, user: User, fmt: str = "csv") -> Iterator[str]:
+    """导出知识库的全部切片（docs/15 KB-16），返回流式文本生成器。
+
+    鉴权：知识库须对当前角色可见（看不到一律 404「知识库不存在」，与本文件其它接口同一口径）。
+    格式：只接受 csv / jsonl（路由的 Literal 已挡一层，这里再挡一层 —— 服务层是校验的唯一权威，
+    别的调用方绕过路由直接调服务时不能拿到一份格式不对的文件）。
+    审计：在返回生成器前写一条 export / knowledge_base，detail 记格式与库名 ——
+    导出的是可能含原文的批量数据，没有留痕就无从追溯。
+    顺序不能反：鉴权与审计都要在生成器开始 yield 之前做完，此时响应头还没发出，
+    出错还能返回正常的错误响应（一旦开始 yield，前端只会看到断流）。
+    """
+    if fmt not in EXPORT_FORMATS:
+        raise BizError(422, f"导出格式只支持 {' / '.join(EXPORT_FORMATS)}，收到 {fmt}")
+    kb = get_kb(db, kb_id, user.role)
+    record_audit(db, user, "export", "knowledge_base", kb.id, detail={"format": fmt, "name": kb.name})
+    if fmt == "jsonl":
+        return _export_jsonl_stream(kb.id)
+    return _export_csv_stream(kb.id)
