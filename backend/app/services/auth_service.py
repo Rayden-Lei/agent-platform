@@ -81,17 +81,34 @@ def login_guard_status() -> dict:
     return {**base, "enabled": True, "reason": None}
 
 
+def _audit_username(username: str) -> str:
+    """审计 detail 里记的尝试用户名：截到 AuditLog.username 列宽（64），超长输入不能把审计写入打成 500。"""
+    return username[:64]
+
+
 def login(db: Session, username: str, password: str) -> TokenOut:
-    """登录：限流 → 校验凭据 → 校验可用 → 发 token 并写审计。"""
+    """登录：限流 → 校验凭据 → 校验可用 → 发 token 并写审计。
+
+    被拒的三种情况（次数过多 / 凭据错误 / 账号停用）都写 login_failed，detail.reason 区分原因；
+    能确定是哪个用户时把 User 传给 record_audit（user_id 有值），用户名不存在时记 anonymous。
+    返回给调用方的状态码与文案保持不变。
+    """
     if _fail_count(_fail_key(username)) >= MAX_LOGIN_FAIL:
+        # 锁定时也要能追溯是哪个账号在试：用户名存在就把 user_id 记上（审计仅 admin 可见，不泄露账号是否存在）
+        locked_user = db.query(User).filter(User.username == username).first()
+        record_audit(db, locked_user, "login_failed", "auth",
+                     detail={"username": _audit_username(username), "reason": "locked"})
         raise BizError(429, "登录失败次数过多，请10分钟后再试")
 
     user = db.query(User).filter(User.username == username).first()
     if user is None or not verify_password(password, user.password_hash):
         _incr_fail(_fail_key(username))
-        record_audit(db, None, "login_failed", "auth", detail={"username": username})
+        record_audit(db, user, "login_failed", "auth",
+                     detail={"username": _audit_username(username), "reason": "bad_credentials"})
         raise BizError(401, "用户名或密码错误")
     if not user.is_active:
+        record_audit(db, user, "login_failed", "auth",
+                     detail={"username": _audit_username(username), "reason": "inactive"})
         raise BizError(403, "账号已停用")
 
     _clear_fail(_fail_key(username))

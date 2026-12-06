@@ -39,14 +39,17 @@ def list_users(db: Session, params: PageParams, q: str | None = None, role: str 
     return paginate(apply_sort(query, sort, SORTABLE, [User.id.asc()]), params)
 
 
-def create_user(db: Session, data: UserCreate) -> User:
-    """新建用户：用户名唯一性先查库（DB 唯一约束兜底），密码只存哈希。"""
+def create_user(db: Session, data: UserCreate, operator: User | None = None) -> User:
+    """新建用户：用户名唯一性先查库（DB 唯一约束兜底），密码只存哈希。
+    写审计 create / user，detail 只记用户名与角色，绝不出现口令或哈希。"""
     if db.query(User).filter(User.username == data.username).first():
         raise BizError(409, "用户名已存在")
     u = User(username=data.username, password_hash=hash_password(data.password), role=data.role)
     db.add(u)
     db.commit()
     db.refresh(u)
+    if operator is not None:
+        record_audit(db, operator, "create", "user", u.id, detail={"username": u.username, "role": u.role})
     return u
 
 
@@ -59,18 +62,27 @@ def get_user(db: Session, user_id: int) -> User:
 
 
 def update_user(db: Session, user_id: int, data: UserUpdate, operator: User | None = None) -> User:
-    """更新用户：只处理显式传入的字段（role / is_active），其余保持不动。管理员不能停用或降级自己，避免把自己锁在门外。"""
+    """更新用户：只处理显式传入的字段（role / is_active），其余保持不动。管理员不能停用或降级自己，避免把自己锁在门外。
+
+    写审计 update / user：detail.changes 只记真正变化的字段（{"before", "after"}），
+    没有任何变化时不写（避免同一操作点两次留两条一样的记录）。
+    """
     u = get_user(db, user_id)
     if operator is not None and operator.id == user_id and (data.is_active is False or (data.role is not None and data.role != "admin")):
         raise BizError(400, "不能停用或降级当前登录的管理员账号")
-    if data.role is not None:
+    changes: dict[str, dict] = {}
+    if data.role is not None and data.role != u.role:
+        changes["role"] = {"before": u.role, "after": data.role}
         u.role = data.role
-    if data.is_active is not None:
+    if data.is_active is not None and data.is_active != u.is_active:
+        changes["is_active"] = {"before": u.is_active, "after": data.is_active}
         if u.is_active and not data.is_active:
             u.token_version += 1  # 停用即吊销已签发的令牌；重新启用后要重新登录
         u.is_active = data.is_active
     db.commit()
     db.refresh(u)
+    if changes and operator is not None:
+        record_audit(db, operator, "update", "user", u.id, detail={"username": u.username, "changes": changes})
     return u
 
 
@@ -88,7 +100,8 @@ def reset_password(db: Session, user_id: int, new_password: str, operator: User,
 
 
 def delete_user(db: Session, user_id: int, operator: User | None = None) -> None:
-    """删除用户：先检查其名下配置类资源，有引用则拒绝删除（RESTRICT 保护）；不能删除自己。"""
+    """删除用户：先检查其名下配置类资源，有引用则拒绝删除（RESTRICT 保护）；不能删除自己。
+    写审计 delete / user，detail 只记删除时的用户名与角色（行删了，事后只能靠审计追溯）。"""
     u = get_user(db, user_id)
     if operator is not None and operator.id == user_id:
         raise BizError(400, "不能删除当前登录的账号")
@@ -116,8 +129,11 @@ def delete_user(db: Session, user_id: int, operator: User | None = None) -> None
         refs.append("分享链接")
     if refs:
         raise BizError(409, "该用户仍关联配置资源（" + "、".join(refs) + "），无法删除")
+    username, role = u.username, u.role
     db.delete(u)
     db.commit()
+    if operator is not None:
+        record_audit(db, operator, "delete", "user", user_id, detail={"username": username, "role": role})
 
 
 def apply_batch_action(db: Session, user_id: int, action: str, operator: User) -> None:

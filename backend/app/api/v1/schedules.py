@@ -115,7 +115,7 @@ def toggle_schedule(schedule_id: int, db: Session = Depends(get_db), user: User 
 @router.post("/{schedule_id}/run")
 def run_schedule_now(schedule_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """立即执行一次（异步，在调度器线程里跑）；结果去运行记录页看。"""
-    return schedule_service.run_now(db, schedule_id)
+    return schedule_service.run_now(db, schedule_id, user)
 
 
 @router.delete("/{schedule_id}")

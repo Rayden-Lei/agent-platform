@@ -68,6 +68,12 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     share_reset: { label: '重置分享链接', color: 'volcano' },
     // 运行记录页把卡住的运行（超过 STUCK_RUN_MINUTES 仍 running）标记为失败（docs/15 OP-10）
     mark_failed: { label: '标记失败', color: 'red' },
+    // 人工审核节点提交结论（通过 / 驳回），detail 里有 decision 与 comment（docs/15 WF-11）
+    review: { label: '审核', color: 'gold' },
+    // 定时任务"立即执行"（docs/15 OP-05）：手动触发一次，停用的任务也能跑，必须留痕
+    run_now: { label: '立即执行', color: 'cyan' },
+    // 服务端导出（运行记录、知识库、审计日志）：导出的是可能含对话原文的批量数据，必须留痕
+    export: { label: '导出', color: 'cyan' },
   },
   auditResource: {
     auth: { label: '登录', color: 'default' },
@@ -84,6 +90,10 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     mcp_server: { label: 'MCP 连接器', color: 'default' },
     system_setting: { label: '系统参数', color: 'default' },
     agent_share: { label: '分享链接', color: 'default' },
+    // 定时任务的增删改启停早就写审计（resource=schedule），字典里一直缺这一项，页面只能显示英文原文
+    schedule: { label: '定时任务', color: 'default' },
+    run: { label: '运行记录', color: 'default' },
+    audit_log: { label: '审计日志', color: 'default' },
   },
   breaker: { open: { label: '熔断中', color: 'error' }, half_open: { label: '熔断探测中', color: 'warning' }, closed: { label: '正常', color: 'success' } },
   nodeStatus: {

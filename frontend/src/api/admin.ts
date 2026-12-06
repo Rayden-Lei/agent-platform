@@ -1,4 +1,4 @@
-import { batchAction, del, get, post, put, type Page, type PageQuery } from './core'
+import { batchAction, del, downloadFile, get, post, put, type Page, type PageQuery } from './core'
 
 // ===== 用户（docs/04 4.2）=====
 export interface UserRow {
@@ -32,6 +32,14 @@ export interface AuditLogRow {
   created_at: string | null
 }
 export const listAuditLogs = (params?: PageQuery) => get<Page<AuditLogRow>>('/audit-logs', params)
+// 服务端导出：按当前筛选导出完整 CSV（不分页），筛选与排序参数和列表完全一致。
+// 文件名与后端 Content-Disposition 同格式，downloadFile 用本地生成的名字落盘。
+export const exportAuditLogs = (params?: PageQuery) => {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+  return downloadFile('/audit-logs/export', `audit-logs-${stamp}.csv`, params)
+}
 
 // ===== API Key（docs/04 4.12）：developer 只能看到、操作本人创建的（服务端按归属过滤，他人的一律 404）=====
 export interface ApiKeyRow {

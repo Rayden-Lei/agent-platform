@@ -62,11 +62,11 @@ export default function FilterBar({ children, onReset, onRefresh, onExport, load
         {onExport && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="md" aria-label="导出当前页 CSV" onClick={onExport}>
+              <Button variant="ghost" size="md" aria-label="按当前筛选导出 CSV" onClick={onExport}>
                 <Download className="size-3.5" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>导出当前页 CSV</TooltipContent>
+            <TooltipContent>按当前筛选导出 CSV</TooltipContent>
           </Tooltip>
         )}
       </div>

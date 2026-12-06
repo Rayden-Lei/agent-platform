@@ -56,7 +56,7 @@ def list_users(
 @router.post("", response_model=UserOut)
 def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
     """新建用户。"""
-    return user_service.create_user(db, data)
+    return user_service.create_user(db, data, user)
 
 
 # 固定路径必须声明在 /{user_id} 之前

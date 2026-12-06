@@ -171,12 +171,20 @@ def toggle_schedule(db: Session, schedule_id: int, user: User) -> dict:
     return set_schedule_enabled(db, schedule_id, not s.is_enabled, user)
 
 
-def run_now(db: Session, schedule_id: int) -> dict:
-    """立即触发一次（在调度器线程里跑，与定时触发走同一条路径）；停用的任务也允许手动跑一次，便于验证配置。"""
+def run_now(db: Session, schedule_id: int, user: User) -> dict:
+    """立即触发一次（在调度器线程里跑，与定时触发走同一条路径）；停用的任务也允许手动跑一次，便于验证配置。
+
+    "立即执行"能绕过停用状态消耗模型额度，必须留痕：记操作人、任务名与执行时是否启用。
+    触发是异步的，run_id 在接口返回时还不存在，拿得到才记（当前调度器实现返回 None）。
+    """
     s = get_schedule(db, schedule_id)
     if not is_valid_cron(s.cron):
         raise BizError(400, "cron 表达式非法，请先修正")
-    trigger_now(s.id, force=True)
+    run_id = trigger_now(s.id, force=True)
+    detail = {"name": s.name, "enabled": s.is_enabled}
+    if run_id is not None:
+        detail["run_id"] = run_id
+    record_audit(db, user, "run_now", "schedule", s.id, detail=detail)
     return {"id": s.id, "triggered_at": datetime.now(timezone.utc).isoformat()}
 
 

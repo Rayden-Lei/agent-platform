@@ -36,3 +36,32 @@ export const batchAction = (resourcePath: string, ids: number[], action: string)
   post<BatchResult>(`${resourcePath}/batch`, { ids, action })
 
 export interface OkResponse { code: number; message: string }
+
+// ===== 服务端导出：下载接口返回的文件 =====
+// 与 utils/csv.exportCsv 的分工：exportCsv 只导出页面已拿到的当前页；这里下载服务端按筛选条件生成的完整文件。
+// 走同一个 axios 实例（带登录凭证、401 回登录页）；导出可能要扫上万行，超时放宽到 2 分钟。
+// 失败时服务端返回的是 JSON 错误体，但 responseType=blob 会把它包成 Blob —— 这里还原成对象，
+// 页面照常从 err.response.data.detail 取原因（如"导出超过 10000 行，请缩小筛选范围"）。
+export async function downloadFile(url: string, filename: string, params?: object): Promise<void> {
+  try {
+    const blob = (await client.get(url, { params, responseType: 'blob', timeout: 120000 })) as unknown as Blob
+    const href = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = href
+    a.download = filename
+    a.click()
+    URL.revokeObjectURL(href)
+  } catch (err: unknown) {
+    const response = (err as { response?: { data?: unknown } }).response
+    if (response && response.data instanceof Blob) {
+      const text = await response.data.text()
+      try {
+        response.data = JSON.parse(text)
+      } catch {
+        // 错误体不是 JSON（如网关返回的 HTML）：截一段原文当原因，不让页面显示 [object Blob]
+        response.data = { detail: text.slice(0, 200) || '下载失败' }
+      }
+    }
+    throw err
+  }
+}
