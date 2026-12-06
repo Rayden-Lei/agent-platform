@@ -8,6 +8,7 @@ import pytest
 
 from app.config import settings
 from app.model_gateway.gateway import build_llm, reset_llm_cache
+from app.runtime import retrieval
 from app.services import chat_service
 
 STUB = SimpleNamespace(id=999003, name="pytest-speed")
@@ -73,9 +74,9 @@ def test_retrieve_all_runs_every_pair_and_merges_by_best_score(monkeypatch):
         score = 0.9 if query == "q1" else 0.5
         return {"items": [{"chunk_id": 1, "doc_name": "d", "content": "c", "score": score}, {"chunk_id": 10 + kb_id, "doc_name": "d", "content": "c2", "score": 0.3}], "stats": {"acl_rejected": 1}}
 
-    monkeypatch.setattr(chat_service, "retrieve_with_stats", _fake)
+    monkeypatch.setattr(retrieval, "retrieve_with_stats", _fake)
     monkeypatch.setattr(settings, "RAG_TOP_K", 4)
-    result = chat_service._retrieve_all([1, 2], ["q1", "q2"], role="admin")
+    result = retrieval.retrieve_all([1, 2], ["q1", "q2"], role="admin")
     citations, rejected, mode = result.citations, result.acl_rejected, result.rerank_mode
     assert sorted(calls) == [(1, "q1"), (1, "q2"), (2, "q1"), (2, "q2")]  # 每个 (知识库, 查询) 各检索一次
     assert rejected == 4 and mode is None

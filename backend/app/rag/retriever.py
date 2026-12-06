@@ -48,7 +48,7 @@ class KBUnsearchable(Exception):
     库维度"时是碰巧对的，支持多维度之后这种巧合不再成立 —— 1024 维的库拿 768 维的查询向量去比，
     pgvector 直接报维度不匹配；更糟的是维度相同但模型不同时，会安静地返回一堆垃圾结果。
     检索是对话主链路，所以这里仍不抛到用户面前：由调用方捕获后把该库当"无结果"处理并记日志，
-    与其他库的结果互不影响（chat_service._retrieve_all 是按 (库, 查询) 并发调用的）。
+    与其他库的结果互不影响（runtime.retrieval.retrieve_all 是按 (库, 查询) 并发调用的）。
     """
 
 
@@ -279,6 +279,14 @@ def _rank_and_authorize(query: str, candidates: list, role: str | None, kb: Know
         else:
             rejected += 1
     return kept, rejected
+
+
+def default_top_k() -> int:
+    """系统参数里的每库召回条数（页面「系统参数」可改）。
+
+    给 runtime / workflow 这类不能直接导入 services 的调用方用（docs/06 第 1 节）：多库合并时要按它截断。
+    """
+    return runtime_value("rag_top_k")
 
 
 def retrieve(kb_id: int, query: str, top_k: int | None = None, mode: str = "hybrid", role: str | None = None, kb_scope: list | None = None) -> list:

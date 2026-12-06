@@ -10,9 +10,9 @@ from app.config import settings
 _KEEPALIVE = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3}
 
 # 连接池显式配置。以前不写就是 SQLAlchemy 默认 pool_size=5 / max_overflow=10（共 15），
-# 而检索路径最坏情况要几十个会话：chat_service._retrieve_all 最多 8 个 (库,查询) 任务并行，
+# 而检索路径最坏情况要几十个会话：runtime.retrieval.retrieve_all 最多 8 个 (库,查询) 任务并行，
 # 每个任务内部的 retriever._collect_candidates 又按关键词数各开一个 SessionLocal（最多 8），
-# 注释里自己写着「64 路 DB 连接」。_RETRIEVAL_SLOTS 只压住了任务数，压不住任务内部的线程数；
+# 注释里自己写着「64 路 DB 连接」。RETRIEVAL_SLOTS 只压住了任务数，压不住任务内部的线程数；
 # 再加上入库流水线、摘要线程、调度线程各持会话，峰值轻松超过 15 → pool_timeout 30 秒后抛
 # QueuePool limit reached，表现为与业务无关的 500 或首字节抖动。
 #

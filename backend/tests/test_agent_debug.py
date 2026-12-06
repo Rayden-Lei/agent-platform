@@ -10,6 +10,7 @@ import pytest
 from app.config import settings
 from app.db.models import Conversation, Run
 from app.db.session import SessionLocal
+from app.runtime import retrieval
 from app.services import chat_service
 from tests.fakes import AnswerModel, ScriptedModel
 
@@ -147,7 +148,7 @@ def test_debug_retrieve_step_lists_hits_without_content(client, auth_headers, ag
     canned = {"items": [{"content": "片段正文", "score": 0.9, "chunk_id": 9, "doc_id": 3, "doc_name": "说明书.pdf", "meta": {"type": "pdf", "page": 3, "kb_id": 1},
                          "rerank_score": 0.8, "vector_score": 0.7, "keyword_score": 0.5}],
               "stats": {"candidate_count": 5, "returned": 1, "acl_rejected": 0, "kb_denied": False, "rerank_mode": "lexical", "timings": {"embed_ms": 1}}}
-    monkeypatch.setattr(chat_service, "retrieve_with_stats", lambda kb_id, query, top_k=None, mode="hybrid", role=None, kb_scope=None: canned)
+    monkeypatch.setattr(retrieval, "retrieve_with_stats", lambda kb_id, query, top_k=None, mode="hybrid", role=None, kb_scope=None: canned)
     _stub(monkeypatch, lambda: AnswerModel(messages=iter(["依据片段回答"])))
     try:
         events = _events(_debug(client, auth_headers, agent["id"], config=_inline(agent, kb_ids=[kb["id"]])))

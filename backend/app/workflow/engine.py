@@ -2,16 +2,18 @@ import asyncio
 import json
 import logging
 import operator
+import warnings
 from collections import defaultdict
 from collections.abc import Hashable
 from datetime import datetime, timezone
 from typing import Annotated, Any, Callable, TypedDict
 
 import httpx
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.errors import GraphInterrupt
+from langgraph.errors import GraphInterrupt, GraphRecursionError
 from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import create_react_agent
 from langgraph.types import interrupt
 
 from app.config import settings
@@ -22,7 +24,10 @@ from app.model_gateway.gateway import build_llm, guarded_invoke
 from app.rag.retriever import retrieve
 from app.runtime import sandbox
 from app.runtime.agent_config import resolve_live_config, usable_model
+from app.runtime.retrieval import kb_context_block, retrieve_all
+from app.runtime.skills import enabled_skills, skills_block
 from app.tools.executor import execute_tool
+from app.tools.langchain_tools import build_tools
 from app.tools.permission import ToolCallContext
 from app.tools.schema import check_tool_args
 from app.core import outbound
@@ -32,6 +37,9 @@ from app.workflow.io_contract import end_outputs
 from app.workflow.safe_eval import ConditionSyntaxError, evaluate
 from app.workflow.validation import BRANCH_VALUES, branch_predecessors, edge_branch, join_predecessors, validate_graph
 
+# 工具循环与对话执行器（services/chat_runner）用同一个 create_react_agent；它在 LangGraph 1.x 标了弃用，
+# 迁到 langchain.agents.create_agent 要两处一起改，届时再去掉这条（与 chat_runner 同一条过滤）
+warnings.filterwarnings("ignore", message=".*create_react_agent.*")
 logger = logging.getLogger(__name__)
 
 
@@ -287,11 +295,15 @@ def _finalize_node_output(node_id: str, raw_output: Any, config: dict) -> dict:
     return {"output": out, "node_outputs": {node_id: out}}
 
 
-def _make_agent_node(config: dict, run_id: int, node_id: str, default_ref: str | None = None) -> Callable:
-    """Agent 节点工厂：按 config.agent_id 取智能体的线上版本，用其 system_prompt（可被 config.prompt 覆盖）调 LLM。
+def _make_agent_node(config: dict, run_id: int, node_id: str, role: str | None = None, default_ref: str | None = None) -> Callable:
+    """Agent 节点工厂：按 config.agent_id 取智能体的线上版本，装配与对话同一份上下文后调 LLM。
 
-    节点函数签名 (state) -> dict；与对话同一口径（runtime.agent_config）：只读线上快照不读草稿，
+    节点函数签名 (state) -> dict；与对话同一口径（runtime/）：只读线上快照不读草稿，
     智能体不存在 / 未发布 / 已下线、模型不可用都经 _node_failed 记录后抛出，整条运行置为 failed。
+    系统提示 = 智能体提示词（可被 config.prompt 覆盖）+ 技能（常驻正文与目录）+ 知识库参考片段
+    （零命中时是"未命中"约束）；检索以节点输入为查询、按触发者角色 role 过滤，与知识库检索节点同一口径。
+    绑了工具或技能时走与对话相同的工具循环（见 _invoke_with_tools）；什么都没绑时仍是一次模型调用。
+    2026-12-06 前只拿系统提示词调模型：同一个智能体在对话里答得出，放进工作流就不带知识库、工具与技能。
     2026-09-25 前读的是草稿行、不查模型停用，智能体不存在时还把错误文案当输出继续往下跑。
     default_ref（所有工厂同义）：并行分支内由编译期给出的前驱节点 id，未配 input_ref 时默认取它的输出。
     """
@@ -306,14 +318,21 @@ def _make_agent_node(config: dict, run_id: int, node_id: str, default_ref: str |
             live = resolve_live_config(db, agent_id)
             model = usable_model(db, live.model_id)
             llm = build_llm(model, live.params)  # 与对话同一口径：智能体参数覆盖模型默认（FR-042）
-            # 经熔断包装：打开期直接抛 503，节点按失败收尾，错误文本含"熔断中"
-            resp = guarded_invoke(model, llm, [
-                SystemMessage(content=prompt_override or live.system_prompt),
-                HumanMessage(content=str(input_val)),
-            ], purpose="workflow", run_id=run_id)
-            out = _finalize_node_output(node_id, resp.content, config)
+            question = str(input_val)
+            skills = enabled_skills(db, live.skill_ids)
+            system_prompt = (prompt_override or live.system_prompt) + skills_block(skills)
+            if live.kb_ids:
+                # 工作流里没有对话历史可改写，直接以节点输入作查询
+                system_prompt += "\n\n" + kb_context_block(retrieve_all(live.kb_ids, [question], role).citations)
+            messages = [SystemMessage(content=system_prompt), HumanMessage(content=question)]
+            if live.tool_ids or skills:
+                content, usage = _invoke_with_tools(db, live, model, llm, skills, messages, run_id)
+            else:
+                # 经熔断包装：打开期直接抛 503，节点按失败收尾，错误文本含"熔断中"
+                resp = guarded_invoke(model, llm, messages, purpose="workflow", run_id=run_id)
+                content, usage = resp.content, _usage_of(resp)
+            out = _finalize_node_output(node_id, content, config)
             out["steps"] = [f"agent:{live.name}"]
-            usage = _usage_of(resp)
             if usage:
                 # 记到运行上：工作流的 token 与成本原先一直是 0（2026-11-18 审计）
                 out["usage_by_model"] = {str(model.id): usage}
@@ -343,6 +362,47 @@ def _usage_of(message: Any) -> dict:
     if not (prompt or completion or total):
         return {}
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
+
+
+class _ToolLoop:
+    """把工具循环包成 guarded_invoke 能调的对象：轮数超限不是模型故障，不能记进熔断。
+
+    guarded_invoke 对 invoke 抛出的任何异常都记一次模型失败，连续几次就熔断这个模型；
+    GraphRecursionError 是"模型一直要调工具、停不下来"，在这里转成 None，由调用方按节点失败收尾。
+    """
+
+    def __init__(self, graph, recursion_limit: int):
+        self.graph = graph
+        self.recursion_limit = recursion_limit
+
+    def invoke(self, input_value):
+        try:
+            return self.graph.invoke(input_value, {"recursion_limit": self.recursion_limit})
+        except GraphRecursionError:
+            return None
+
+
+def _invoke_with_tools(db, live, model, llm, skills: list, messages: list, run_id: int | None) -> tuple[str, dict]:
+    """绑了工具或技能的智能体节点：与对话同一个工具循环（create_react_agent），同步跑完取最终回答。
+
+    工具装配与对话同一口径（build_tools：内置 current_time / calculator 恒有，停用的工具不暴露，
+    外部工具经执行闸门判白名单，source=workflow 留痕）。每轮是"模型 → 工具"两步，
+    recursion_limit = 2 × TOOL_CALL_MAX_ROUNDS + 1，超过即按节点失败收尾。
+    返回 (最终回答, 本节点所有模型调用的用量之和)。
+    """
+    tool_dbs = db.query(Tool).filter(Tool.id.in_(live.tool_ids)).all() if live.tool_ids else []
+    tools = build_tools(tool_dbs, source="workflow", agent_id=live.agent_id, run_id=run_id, skills=skills)
+    max_rounds = settings.TOOL_CALL_MAX_ROUNDS
+    loop = _ToolLoop(create_react_agent(llm, tools), 2 * max_rounds + 1)
+    result = guarded_invoke(model, loop, {"messages": messages}, purpose="workflow", run_id=run_id)
+    if result is None:
+        raise ValueError(f"智能体工具调用超过 {max_rounds} 轮上限，已终止")
+    replies = [m for m in result["messages"] if isinstance(m, AIMessage)]
+    usage: dict = {}
+    for reply in replies:
+        for key, value in _usage_of(reply).items():
+            usage[key] = usage.get(key, 0) + value
+    return (replies[-1].content if replies else ""), usage
 
 
 def _resolve_param_value(state: WorkflowState, value: Any) -> Any:
@@ -826,6 +886,9 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
         if ntype == "kb_retrieval":
             # 知识库检索节点需要携带触发者角色做权限过滤
             g.add_node(nid, _guarded(run_id, _make_kb_node(config, run_id, nid, role, default_ref=default_refs.get(nid))))
+        elif ntype == "agent":
+            # 智能体节点检索它绑定的知识库，同样按触发者角色过滤
+            g.add_node(nid, _guarded(run_id, _make_agent_node(config, run_id, nid, role, default_ref=default_refs.get(nid))))
         elif ntype == "join":
             g.add_node(nid, _guarded(run_id, _make_join_node(config, run_id, nid, join_preds.get(nid, []))))
         elif ntype == "loop":

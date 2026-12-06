@@ -1,10 +1,9 @@
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, NamedTuple
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -17,10 +16,12 @@ from app.db.models import Agent, ApiKey, Conversation, KnowledgeBase, Message, M
 from app.db.session import SessionLocal, rows_to_dict
 from app.model_gateway import breaker
 from app.model_gateway.gateway import build_llm, guarded_invoke
-from app.rag.retriever import retrieve, retrieve_with_stats
+from app.runtime import chat_trace
 from app.runtime.agent_config import AgentRunConfig, load_version_config, resolve_live_config, run_config_from_snapshot, snapshot_of, usable_model
+from app.runtime.retrieval import EMPTY_RETRIEVAL, kb_context_block, retrieve_all
+from app.runtime.skills import enabled_skills, skills_block
 from app.schemas import AgentIn
-from app.services import agent_service, api_key_service, chat_trace, chat_turn, conversation_service, run_service, settings_service, skill_service
+from app.services import agent_service, api_key_service, chat_turn, conversation_service, run_service
 from app.tools.langchain_tools import build_tools
 
 logger = logging.getLogger(__name__)
@@ -219,62 +220,8 @@ def _queries_for(model: ModelConfig, llm: Any, message_text: str) -> list[str]:
     return _rewrite_queries(model, llm, message_text)
 
 
-# 检索并发的进程级闸门（见 _retrieve_all）：同一时刻最多这么多 (库, 查询) 任务在跑。
-# 取 8 = 单次请求的外层并发上限，保证单请求行为不变，只压住多请求叠加时的总量。
-_RETRIEVAL_SLOTS = threading.BoundedSemaphore(8)
-
-
-class Retrieval(NamedTuple):
-    citations: list
-    acl_rejected: int
-    rerank_mode: str | None
-    steps: list  # 每个 (知识库, 查询) 一条调用链步骤（chat_trace.retrieve_step），调试下发，线上暂不用
-    # 检索不了的库（同一库多个查询只记一条）：[{kb_id, kb_name, reason}]，见 ChatContext.kb_unsearchable。
-    # 不给默认值：可变默认值（[]）会被所有实例共享，这类坑在 NamedTuple 上尤其隐蔽
-    kb_unsearchable: list
-
-
-def _retrieve_all(kb_ids: list, queries: list, role: str | None, kb_names: dict | None = None, kb_scope: list | None = None) -> Retrieval:
-    """对每个 (知识库, 查询) 并行检索（各自开会话），按 (kb_id, chunk_id) 合并取最高分。
-    kb_scope 是 API Key 的 kb_ids（Key 发起的对话才传，检索按 Key 的范围放行，见 retriever.kb_allows）。"""
-    pairs = [(kb_id, q) for kb_id in kb_ids for q in queries]
-    top_k = settings_service.runtime_value("rag_top_k")  # 每库召回条数是运行时参数（页面可改），一次请求内取一次保持一致
-    kb_names = kb_names or {}
-
-    def _one(pair):
-        # 每个 (库, 查询) 任务都要先抢进程级槽位：外层线程池最多 8 个并发，而每个任务内部
-        # 还会按关键词数再开最多 8 个线程（retriever 的关键词召回），两者相乘是 64 路 DB 连接
-        # + 64 路 embedding 请求 —— 20 个知识库 × 3 个改写查询就能打满，随后所有人的首字节一起变慢。
-        # 闸门放在任务粒度上（而不是整个请求一次），这样单个请求仍能跑满，多请求叠加时被压住总数。
-        with _RETRIEVAL_SLOTS:
-            clock = chat_trace.Clock()
-            result = retrieve_with_stats(pair[0], pair[1], top_k, role=role, kb_scope=kb_scope)
-        return pair[0], result, chat_trace.retrieve_step(kb_names.get(pair[0], f"知识库 #{pair[0]}"), pair[1], result, clock)
-
-    if len(pairs) == 1:
-        results = [_one(pairs[0])]
-    else:
-        # 线程池只负责"别让单个请求串行"，真正的总闸门是 _RETRIEVAL_SLOTS
-        with ThreadPoolExecutor(max_workers=min(8, len(pairs))) as ex:
-            results = list(ex.map(_one, pairs))
-    merged: dict = {}
-    acl_rejected = 0
-    rerank_mode = None
-    # 检索不了的库：以前只把 kb_unsearchable 丢在这里不合并，用户完全看不到"库坏了"（docs/09 已登记）。
-    # 一个库可能有多个查询，按 kb_id 去重，只留第一条原因（同一库的不可检索原因必然相同）。
-    unsearchable: dict = {}
-    for kb_id, stats, _ in results:
-        acl_rejected += stats["stats"].get("acl_rejected", 0)
-        rerank_mode = stats["stats"].get("rerank_mode") or rerank_mode
-        if stats["stats"].get("kb_unsearchable") and kb_id not in unsearchable:
-            unsearchable[kb_id] = {"kb_id": kb_id, "kb_name": kb_names.get(kb_id) or f"知识库 #{kb_id}",
-                                   "reason": stats["stats"]["kb_unsearchable"]}
-        for item in stats["items"]:
-            key = (kb_id, item["chunk_id"])
-            if key not in merged or item["score"] > merged[key]["score"]:
-                merged[key] = {"kb_id": kb_id, "chunk_id": item["chunk_id"], "doc_name": item["doc_name"], "content": item["content"], "score": item["score"]}
-    citations = sorted(merged.values(), key=lambda x: -x["score"])[: top_k * len(kb_ids)]
-    return Retrieval(citations, acl_rejected, rerank_mode, [step for _, _, step in results], list(unsearchable.values()))
+# 多库检索与合并（retrieve_all）、参考片段 / 零命中约束（kb_context_block）、技能进系统提示（skills_block）
+# 2026-12-06 下沉到 app/runtime/：工作流智能体节点要与对话装配出同一份上下文，而 workflow/ 不能导入 services/。
 
 
 # 幂等回放与会话/运行记录的开立已经下沉到 chat_turn（三种对话共用），这里转出旧名字，
@@ -318,23 +265,6 @@ def prepare_chat(db: Session, caller: conversation_service.Caller, agent_id: int
     return prepared
 
 
-def _skills_block(skills: list) -> str:
-    """技能进系统提示的两段文本（docs/17 §4.2）：常驻正文在前、目录在后，都没有时返回空串。
-
-    顺序有意为之：always_on 是"每轮都要遵守的规则"，模型对提示词开头更敏感；
-    目录放后面，它是"还有哪些手册可查"的索引，属于按需参考。
-
-    目录只列**非** always_on 的技能：常驻的正文已经在上面了，再列一次会让模型以为要去 load_skill，
-    白白多一次工具调用与一轮 token。
-    """
-    if not skills:
-        return ""
-    on_demand = [s for s in skills if not s.always_on]
-    parts = [skill_service.always_on_text(skills), skill_service.catalog_text(on_demand)]
-    body = "\n\n".join(p for p in parts if p)
-    return ("\n\n" + body) if body else ""
-
-
 def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, role: str | None, trace: bool = False,
                          kb_scope: list | None = None, allow_http_tools: bool = True,
                          run_id: int | None = None, source: str = "chat") -> ChatContext:
@@ -348,11 +278,11 @@ def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, ro
     llm = build_llm(model, cfg.params)  # 智能体参数覆盖模型默认（FR-042）
     tool_dbs = db.query(Tool).filter(Tool.id.in_(cfg.tool_ids)).all() if cfg.tool_ids and allow_http_tools else []
     # 技能（docs/17 §4）：按 skill_ids 现查 skills 表，正文不进快照，改技能立刻对线上生效
-    skills = skill_service.enabled_skills(db, cfg.skill_ids)
+    skills = enabled_skills(db, cfg.skill_ids)
     tools = build_tools(tool_dbs, source=source, agent_id=cfg.agent_id, run_id=run_id, skills=skills)
 
     kb_context = ""
-    retrieval = Retrieval([], 0, None, [], [])
+    retrieval = EMPTY_RETRIEVAL
     steps: list = []
     started = time.perf_counter()
     if cfg.kb_ids:
@@ -361,7 +291,7 @@ def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, ro
         if trace and settings.RAG_QUERY_REWRITE_ENABLED:
             steps.append(chat_trace.make_step("rewrite", "查询改写", clock, input={"message": message_text}, output=queries))
         kb_names = rows_to_dict(db.query(KnowledgeBase.id, KnowledgeBase.name).filter(KnowledgeBase.id.in_(cfg.kb_ids)).all()) if trace else None
-        retrieval = _retrieve_all(cfg.kb_ids, queries, role, kb_names, kb_scope)
+        retrieval = retrieve_all(cfg.kb_ids, queries, role, kb_names, kb_scope)
         steps.extend(retrieval.steps)
         if retrieval.kb_unsearchable and not kb_names:
             # 线上对话不查库名（trace 关闭时 kb_names 为空，省一次查询）。真出现检索不了的库时补一次 IN 查询，
@@ -370,16 +300,11 @@ def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, ro
                 KnowledgeBase.id.in_([e["kb_id"] for e in retrieval.kb_unsearchable])).all())
             for entry in retrieval.kb_unsearchable:
                 entry["kb_name"] = names.get(entry["kb_id"]) or entry["kb_name"]
-        if retrieval.citations:
-            kb_context = (
-                "【参考片段】只能依据下列片段作答，每条断言须标注片段编号 [n]，"
-                "不得做超出材料的推测或跨片段拼接推导：\n"
-                + "\n".join(f"[{i + 1}] {c['content']}" for i, c in enumerate(retrieval.citations))
-                + "\n\n约束：参考片段未覆盖的内容，如实回答『知识库中没有相关信息』，禁止编造。"
-            )
+        # 有命中给编号片段与引用约束；零命中给"未命中"约束（D-20：照常调模型，但依赖知识库的问题不得编造）
+        kb_context = kb_context_block(retrieval.citations)
     retrieval_ms = int((time.perf_counter() - started) * 1000)
     # 技能分两段进系统提示：always_on 的正文常驻（每轮都要的规则），其余只进目录等模型按需加载
-    system_prompt = cfg.system_prompt + _skills_block(skills) + (("\n\n" + kb_context) if kb_context else "")
+    system_prompt = cfg.system_prompt + skills_block(skills) + (("\n\n" + kb_context) if kb_context else "")
     return ChatContext(model=model, llm=llm, tools=tools, system_prompt=system_prompt, citations=retrieval.citations, history_messages=[],
                        acl_rejected=retrieval.acl_rejected, rerank_mode=retrieval.rerank_mode, kb_unsearchable=retrieval.kb_unsearchable,
                        trace=steps if trace else [], retrieval_ms=retrieval_ms)

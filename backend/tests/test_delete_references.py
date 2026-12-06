@@ -16,6 +16,7 @@ import uuid
 from app.config import settings
 from app.db.models import Agent, EmbeddingModel, Tool
 from app.db.session import SessionLocal
+from app.runtime import retrieval
 from app.services import chat_service
 from tests.conftest import publish_workflow
 from tests.fakes import AnswerModel
@@ -139,7 +140,7 @@ def test_chat_citations_expose_unsearchable_kb_with_reason(client, auth_headers,
 
 
 def test_retrieve_all_keeps_unsearchable_kb_without_kb_names(client, auth_headers, monkeypatch):
-    """_retrieve_all 直接调用（线上对话 trace 关闭、kb_names 为空）也要把不可检索的库带出来。
+    """retrieve_all 直接调用（线上对话 trace 关闭、kb_names 为空）也要把不可检索的库带出来。
 
     回归点：以前合并时只取 acl_rejected / rerank_mode，kb_unsearchable 被丢掉。
     """
@@ -147,9 +148,9 @@ def test_retrieve_all_keeps_unsearchable_kb_without_kb_names(client, auth_header
     kb = _make_kb(client, auth_headers, embedding["id"])
     try:
         _disable_embedding_model(embedding["id"])
-        result = chat_service._retrieve_all([kb["id"]], ["随便问点什么"], "admin")
+        result = retrieval.retrieve_all([kb["id"]], ["随便问点什么"], "admin")
         assert result.citations == []
-        # 库名由 _context_from_config 补（_retrieve_all 不额外查库，trace 关闭时线上不查库名）；
+        # 库名由 _context_from_config 补（retrieve_all 不额外查库，trace 关闭时线上不查库名）；
         # 这里只断言"不可检索的库被带出来了、原因正确、有可读标识"
         assert [e["kb_id"] for e in result.kb_unsearchable] == [kb["id"]]
         assert result.kb_unsearchable[0]["kb_name"] and "停用" in result.kb_unsearchable[0]["reason"]

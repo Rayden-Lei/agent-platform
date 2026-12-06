@@ -323,8 +323,8 @@ def test_kb_vector_rejects_missing_model_row(client, auth_headers):
 
 
 def test_chat_retrieval_isolates_unsearchable_kb(client, auth_headers, monkeypatch):
-    """对话链路里一个库不可检索不能拖垮另一个库的结果（_retrieve_all 是按库并发的）。"""
-    from app.services import chat_service
+    """对话链路里一个库不可检索不能拖垮另一个库的结果（retrieve_all 是按库并发的）。"""
+    from app.runtime import retrieval
 
     good_model = _make_model(client, auth_headers, dim=1024)
     bad_model = _make_model(client, auth_headers, dim=1536)
@@ -342,7 +342,7 @@ def test_chat_retrieval_isolates_unsearchable_kb(client, auth_headers, monkeypat
 
         monkeypatch.setattr(retriever, "embed_query", lambda text, spec=None: [0.1] * spec.dim)
         monkeypatch.setattr(settings, "RERANK_PROVIDER", "")
-        result = chat_service._retrieve_all([good_kb["id"], bad_kb["id"]], ["仍然应该被检索到的内容"], "admin")
+        result = retrieval.retrieve_all([good_kb["id"], bad_kb["id"]], ["仍然应该被检索到的内容"], "admin")
         contents = [c["content"] for c in result.citations]
         assert any("仍然应该被检索到的内容" in c for c in contents), "好库的结果不能因为坏库而丢失"
         assert all("坏库里的内容" not in c for c in contents)

@@ -19,7 +19,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage
 
-from app.services import chat_trace
+from app.runtime import chat_trace
 from app.services.chat_events import StreamState
 from app.tools.permission import check, log_decision
 

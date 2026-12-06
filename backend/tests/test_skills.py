@@ -10,7 +10,8 @@ import pytest
 from app.db.models import Agent, AuditLog, Skill
 from app.db.session import SessionLocal
 from app.runtime.agent_config import normalize_snapshot, run_config_from_snapshot, snapshot_of
-from app.services import agent_service, chat_service, skill_service
+from app.runtime.skills import enabled_skills
+from app.services import agent_service, chat_service
 from app.tools.langchain_tools import build_tools
 
 
@@ -231,7 +232,7 @@ def test_load_skill_whitelist_ignores_disabled(client, auth_headers, make_skill)
     s = make_skill(is_enabled=False)
     db = SessionLocal()
     try:
-        assert skill_service.enabled_skills(db, [s["id"]]) == []
+        assert enabled_skills(db, [s["id"]]) == []
     finally:
         db.close()
 
