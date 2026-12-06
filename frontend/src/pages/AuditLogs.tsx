@@ -37,7 +37,7 @@ export default function AuditLogs() {
   return (
     <ListPage
       header={<PageHeader icon={<ScrollText />} title="审计日志" description="谁在什么时候对哪条数据做了什么；只读，不可删改。导出按当前筛选生成完整 CSV。" />}
-      filters={<AuditFilters values={filters} onChange={setFilters} onReset={resetFilters} onRefresh={list.reload} onExport={exportAll} loading={list.loading || exporting} />}
+      filters={<AuditFilters values={filters} onChange={setFilters} onReset={resetFilters} onRefresh={list.reload} onExport={exportAll} loading={list.loading} exporting={exporting} />}
     >
       <DataTable
         columns={columns}

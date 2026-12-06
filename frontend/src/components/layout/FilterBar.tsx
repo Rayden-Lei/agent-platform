@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { ChevronDown, Download, RotateCw, SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, Download, Loader2, RotateCw, SlidersHorizontal } from 'lucide-react'
 import Button from '../ui/Button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/tooltip'
 
@@ -14,12 +14,14 @@ interface Props {
   onRefresh?: () => void
   onExport?: () => void
   loading?: boolean
+  /** 导出进行中：导出按钮禁用并转圈。服务端导出要扫上万行且每次都写一条审计，连点会并发重复导出 */
+  exporting?: boolean
   extra?: ReactNode
   /** 当前生效的筛选条件数：>0 时窄屏自动展开并显示条数 */
   activeCount?: number
 }
 
-export default function FilterBar({ children, onReset, onRefresh, onExport, loading, extra, activeCount = 0 }: Props) {
+export default function FilterBar({ children, onReset, onRefresh, onExport, loading, exporting, extra, activeCount = 0 }: Props) {
   // null 表示「跟随筛选条件自动决定」；用户手动点过之后按他的选择来
   const [manual, setManual] = useState<boolean | null>(null)
   const expanded = manual ?? activeCount > 0
@@ -62,11 +64,11 @@ export default function FilterBar({ children, onReset, onRefresh, onExport, load
         {onExport && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="md" aria-label="按当前筛选导出 CSV" onClick={onExport}>
-                <Download className="size-3.5" />
+              <Button variant="ghost" size="md" aria-label={exporting ? '正在导出' : '按当前筛选导出 CSV'} disabled={exporting} onClick={onExport}>
+                {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
               </Button>
             </TooltipTrigger>
-            <TooltipContent>按当前筛选导出 CSV</TooltipContent>
+            <TooltipContent>{exporting ? '正在导出…' : '按当前筛选导出 CSV'}</TooltipContent>
           </Tooltip>
         )}
       </div>

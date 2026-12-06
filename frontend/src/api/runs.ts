@@ -1,4 +1,4 @@
-import { get, type Page, type PageQuery } from './core'
+import { downloadFile, get, type Page, type PageQuery } from './core'
 
 // ===== 运行记录（docs/04 4.10）=====
 export type RunStatus = 'running' | 'success' | 'failed' | 'cancelled' | 'awaiting_review'
@@ -67,3 +67,12 @@ export interface RunsSummary {
 export const listRuns = (params?: PageQuery) => get<Page<RunRow>>('/runs', params)
 export const getRunsSummary = (params?: PageQuery) => get<RunsSummary>('/runs/summary', params)
 export const getRun = (id: number) => get<RunDetail>(`/runs/${id}`)
+
+// 服务端导出：按当前筛选导出完整 CSV（不分页）。文件名与后端 Content-Disposition 同格式，
+// downloadFile 用本地生成的名字落盘（响应头里的名字浏览器也会读，但这里显式给一个可读的）。
+export const exportRuns = (params?: PageQuery) => {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+  return downloadFile('/runs/export', `runs-${stamp}.csv`, params)
+}

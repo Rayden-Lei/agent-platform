@@ -1,15 +1,18 @@
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, case, cast, func
+from sqlalchemy import BigInteger, Text, case, cast, func, or_
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.core.audit import record_audit
+from app.core.csv_export import CSV_BOM, csv_line
 from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
-from app.db.session import rows_to_dict
-from app.db.models import Agent, ModelConfig, Run, RunNode, User, Workflow
+from app.core.sql_like import contains_pattern
+from app.db.session import SessionLocal, rows_to_dict
+from app.db.models import Agent, ApiKey, ModelConfig, Run, RunNode, User, Workflow
 from app.workflow.checkpointer import delete_thread_safely
 
 # 运行记录的终态。awaiting_review 不是终态：它不写 finished_at，等待 resume 后再收尾。
@@ -22,6 +25,20 @@ RUN_SOURCES = ("chat", "ui", "api_key", "schedule", "debug", "share")  # share�
 # 卡住运行被人工终止时写进 runs.error 的原因（docs/15 OP-10）。
 # 写成固定文案而不是让调用方自由输入：运行记录页要能按它区分"真的执行失败"与"没人收尾被清理掉"。
 STUCK_RUN_REASON = "运行超时未收尾，已人工终止"
+
+# 关键词检索（docs/15 OP-09b）：input / output / error 任一包含即可，但必须带发起时间区间。
+# 不带区间时 ILIKE 会全表扫 runs（含大 JSONB），区间上限 90 天把这个代价钉住。
+SEARCH_MAX_DAYS = 90
+SEARCH_RANGE_DETAIL = "关键词检索必须指定开始时间区间，且不超过 90 天"
+
+# 服务端导出（docs/15 OP-09b）：超过上限要求缩小筛选，避免一次导出把内存与带宽打满。
+# 上限是模块常量（测试可 monkeypatch），分批大小只影响每次查询的行数，不改变导出内容。
+EXPORT_MAX_ROWS = 10000
+EXPORT_BATCH = 500
+# 类型 / 状态 / 来源三列输出英文代码（workflow、success、api_key…），不译成中文：代码是稳定的对外标识，
+# 脚本与透视表按它分组不受页面文案调整影响（审计日志导出的动作 / 资源列同一口径）；中文对照见 docs/04 运行记录导出一节。
+EXPORT_HEADERS = ("ID", "类型", "状态", "来源", "智能体", "工作流", "模型", "用户",
+                  "API Key 前缀", "开始时间", "耗时(ms)", "Token 合计", "成本", "错误")
 
 # 列表排序白名单（字段名不能拼进 SQL）
 SORTABLE = {"id": Run.id, "started_at": Run.started_at, "finished_at": Run.finished_at, "latency_ms": Run.latency_ms, "cost": Run.cost}
@@ -266,11 +283,26 @@ def _run_dict(r: Run) -> dict:
     }
 
 
+def _normalize_q(q: str | None) -> str | None:
+    """关键词去首尾空白；空串视为未传（前端清空搜索框时可能给空串）。"""
+    text = (q or "").strip()
+    return text or None
+
+
+def _validate_search_range(started_from: datetime | None, started_to: datetime | None) -> None:
+    """关键词检索必须带 ≤90 天的发起时间区间（左闭右开，跨度按 started_to - started_from 算）。"""
+    if started_from is None or started_to is None:
+        raise BizError(400, SEARCH_RANGE_DETAIL)
+    if started_to - started_from > timedelta(days=SEARCH_MAX_DAYS):
+        raise BizError(400, SEARCH_RANGE_DETAIL)
+
+
 def _filtered(db: Session, run_type: str | None = None, status: str | None = None, agent_id: int | None = None, workflow_id: int | None = None,
               user_id: int | None = None, model_id: int | None = None, source: str | None = None,
               started_from: datetime | None = None, started_to: datetime | None = None,
-              stuck: bool | None = None, schedule_id: int | None = None):
-    """列表与汇总共用的过滤条件：精确过滤 + 发起时间左闭右开区间 + 卡住运行筛选。"""
+              stuck: bool | None = None, schedule_id: int | None = None,
+              api_key_id: int | None = None, q: str | None = None):
+    """列表、汇总与导出共用的过滤条件：精确过滤 + 发起时间左闭右开区间 + 卡住运行 + 关键词。"""
     query = db.query(Run)
     if stuck:
         # 只筛"超过阈值仍 running"的（docs/15 OP-10）：运行记录页的"卡住的运行"页签靠它列出待处置项。
@@ -293,22 +325,38 @@ def _filtered(db: Session, run_type: str | None = None, status: str | None = Non
     if schedule_id:
         # 定时任务抽屉按任务过滤：同一工作流挂多个任务时，workflow_id + source=schedule 会把它们混在一起
         query = query.filter(Run.schedule_id == schedule_id)
+    if api_key_id:
+        # API Key 归因（docs/15 OP-09b）：只返回该 Key 发起的运行；developer 能选哪些 Key 由 /api-keys 的行级过滤决定
+        query = query.filter(Run.api_key_id == api_key_id)
     if started_from is not None:
         query = query.filter(Run.started_at >= started_from)
     if started_to is not None:
         query = query.filter(Run.started_at < started_to)
+    keyword = _normalize_q(q)
+    if keyword:
+        _validate_search_range(started_from, started_to)
+        # % / _ / \ 按字面量（"100%" 不能变成"以 100 开头"）；转义符是反斜杠，所以每个 ILIKE 都要带 ESCAPE
+        pattern = contains_pattern(keyword)
+        # input / output 是 JSONB：::text 保留中文原样，ILIKE 能直接命中；error 是 Text 列。
+        query = query.filter(or_(
+            cast(Run.input, Text).ilike(pattern, escape="\\"),
+            cast(Run.output, Text).ilike(pattern, escape="\\"),
+            Run.error.ilike(pattern, escape="\\"),
+        ))
     return query
 
 
 def list_runs(db: Session, params: PageParams, run_type: str | None = None, status: str | None = None,
               agent_id: int | None = None, workflow_id: int | None = None, user_id: int | None = None, model_id: int | None = None, source: str | None = None,
               started_from: datetime | None = None, started_to: datetime | None = None, sort: SortParams | None = None,
-              stuck: bool | None = None, schedule_id: int | None = None) -> dict:
-    """分页查询运行记录：精确过滤 + 时间区间 + 白名单排序（默认 id 倒序）；
+              stuck: bool | None = None, schedule_id: int | None = None,
+              api_key_id: int | None = None, q: str | None = None) -> dict:
+    """分页查询运行记录：精确过滤 + 时间区间 + 关键词 + 白名单排序（默认 id 倒序）；
     返回前为一页数据批量装配关联名称（智能体、模型、工作流、用户各查一次，不在循环内查库）。
-    stuck=True 只返回超过 STUCK_RUN_MINUTES 仍 running 的运行（待人工处置的）；schedule_id 只返回该定时任务触发的。"""
+    stuck=True 只返回超过 STUCK_RUN_MINUTES 仍 running 的运行（待人工处置的）；schedule_id 只返回该定时任务触发的；
+    api_key_id 只返回该 Key 发起的；q 匹配 input / output / error（必须带 ≤90 天区间，否则 400）。"""
     query = _filtered(db, run_type, status, agent_id, workflow_id, user_id, model_id, source, started_from, started_to, stuck,
-                      schedule_id=schedule_id)
+                      schedule_id=schedule_id, api_key_id=api_key_id, q=q)
     page = paginate(apply_sort(query, sort, SORTABLE, [Run.id.desc()]), params)
     related = _Related(db, page["items"])
     page["items"] = [related.to_dict(r) for r in page["items"]]
@@ -324,10 +372,12 @@ def recent_runs(db: Session, limit: int = 10) -> list[dict]:
 
 def summarize_runs(db: Session, run_type: str | None = None, agent_id: int | None = None, workflow_id: int | None = None,
                    user_id: int | None = None, model_id: int | None = None, source: str | None = None,
-                   started_from: datetime | None = None, started_to: datetime | None = None) -> dict:
+                   started_from: datetime | None = None, started_to: datetime | None = None,
+                   api_key_id: int | None = None, q: str | None = None) -> dict:
     """运行记录页顶部统计：各状态数量、总 token、总成本、平均 / P50 / P95 耗时、成功率、耗时分布，
     全部在数据库聚合，随列表筛选联动。成本读收尾时的快照列，不再实时折算。"""
-    base = _filtered(db, run_type, None, agent_id, workflow_id, user_id, model_id, source, started_from, started_to)
+    base = _filtered(db, run_type, None, agent_id, workflow_id, user_id, model_id, source, started_from, started_to,
+                     api_key_id=api_key_id, q=q)
     by_status = rows_to_dict(base.with_entities(Run.status, func.count(Run.id)).group_by(Run.status).all())
     tokens_row = base.with_entities(
         func.coalesce(func.sum(func.coalesce(cast(Run.token_usage["prompt_tokens"].astext, BigInteger), 0)), 0),
@@ -366,6 +416,108 @@ def summarize_runs(db: Session, run_type: str | None = None, agent_id: int | Non
 
 def _bucket_condition(low: int, high: int | None):
     return (Run.latency_ms >= low) if high is None else ((Run.latency_ms >= low) & (Run.latency_ms < high))
+
+
+def _export_query(db: Session, filters: dict, id_max: int):
+    """导出用的查询：列表同款筛选 + 只取开始导出那一刻已有的行（id <= id_max）。
+
+    计数、关联名称与流式查询分三次执行：不封顶的话，导出过程中新发起的运行会混进文件，
+    行数比审计里记的 rows 多，而且它们的智能体 / 模型名称不在事先查好的名称字典里，导出成空白。
+    """
+    return _filtered(db, **filters).filter(Run.id <= id_max)
+
+
+def _export_names(db: Session, base) -> dict[str, dict]:
+    """导出用关联名称：先从筛选结果里取去重的 id，再各一次 IN 批量查（不逐行查库）。
+
+    与列表的 _Related 不同，导出最多 1 万行且必须流式，不能先拿到全部 Run 再装配；
+    这里只取 id 集合（最多 1 万个小整数），名称字典整体放内存，流式过程中不再查库。
+    """
+    def distinct_ids(column) -> set:
+        return {row[0] for row in base.with_entities(column).distinct().all() if row[0]}
+
+    agent_ids = distinct_ids(Run.agent_id)
+    model_ids = distinct_ids(Run.model_id)
+    workflow_ids = distinct_ids(Run.workflow_id)
+    user_ids = distinct_ids(Run.user_id)
+    key_ids = distinct_ids(Run.api_key_id)
+    return {
+        "agents": rows_to_dict(db.query(Agent.id, Agent.name).filter(Agent.id.in_(agent_ids)).all()) if agent_ids else {},
+        "models": rows_to_dict(db.query(ModelConfig.id, ModelConfig.name).filter(ModelConfig.id.in_(model_ids)).all()) if model_ids else {},
+        "workflows": rows_to_dict(db.query(Workflow.id, Workflow.name).filter(Workflow.id.in_(workflow_ids)).all()) if workflow_ids else {},
+        "users": rows_to_dict(db.query(User.id, User.username).filter(User.id.in_(user_ids)).all()) if user_ids else {},
+        "api_keys": rows_to_dict(db.query(ApiKey.id, ApiKey.key_prefix).filter(ApiKey.id.in_(key_ids)).all()) if key_ids else {},
+    }
+
+
+def _export_row(run: Run, names: dict[str, dict]) -> list:
+    total_tokens = (run.token_usage or {}).get("total_tokens")
+    return [
+        run.id, run.run_type, run.status, run.source,
+        names["agents"].get(run.agent_id) if run.agent_id else None,
+        names["workflows"].get(run.workflow_id) if run.workflow_id else None,
+        names["models"].get(run.model_id) if run.model_id else None,
+        names["users"].get(run.user_id) if run.user_id else None,
+        names["api_keys"].get(run.api_key_id) if run.api_key_id else None,
+        _iso(run.started_at), run.latency_ms, total_tokens, run.cost, run.error,
+    ]
+
+
+def _export_stream(filters: dict, id_max: int, sort: SortParams | None, names: dict[str, dict]) -> Iterator[str]:
+    """流式产出 CSV 文本：UTF-8 BOM + 表头 + 逐行（单元格规则走 core/csv_export，与审计、知识库导出同一套）。
+
+    必须自己开 SessionLocal：StreamingResponse 的生成器在路由返回后才开始消费，此时请求作用域的
+    db 已被 Depends 关闭。yield_per 分批取行，避免把 1 万行 ORM 对象一次性读进内存。
+    """
+    db = SessionLocal()
+    try:
+        query = apply_sort(_export_query(db, filters, id_max), sort, SORTABLE, [Run.id.desc()])
+        yield CSV_BOM + csv_line(EXPORT_HEADERS)
+        for run in query.yield_per(EXPORT_BATCH):
+            yield csv_line(_export_row(run, names))
+    finally:
+        db.close()
+
+
+def _audit_filters(filters: dict) -> dict:
+    """审计 detail.filters：只记非空条件，时间转 ISO 串（JSON 可序列化）。"""
+    out = {}
+    for key, value in filters.items():
+        if value is None or value == "" or value is False:
+            continue
+        out[key] = _iso(value) if isinstance(value, datetime) else value
+    return out
+
+
+def export_runs_csv(db: Session, user: User, *, run_type: str | None = None, status: str | None = None,
+                    agent_id: int | None = None, workflow_id: int | None = None, user_id: int | None = None,
+                    model_id: int | None = None, source: str | None = None,
+                    started_from: datetime | None = None, started_to: datetime | None = None,
+                    stuck: bool | None = None, schedule_id: int | None = None,
+                    api_key_id: int | None = None, q: str | None = None,
+                    sort: SortParams | None = None) -> Iterator[str]:
+    """按与列表完全相同的筛选导出 CSV（docs/15 OP-09b），返回流式文本生成器。
+
+    在返回生成器前完成三件事：按同一筛选计数并校验上限、校验排序白名单、写导出审计。
+    顺序不能反 —— 计数超限要能返回 400，生成器一旦开始 yield，响应头已发出，再抛 BizError 前端只会看到断流。
+    """
+    filters = {
+        "run_type": run_type, "status": status, "agent_id": agent_id, "workflow_id": workflow_id,
+        "user_id": user_id, "model_id": model_id, "source": source,
+        "started_from": started_from, "started_to": started_to, "stuck": stuck,
+        "schedule_id": schedule_id, "api_key_id": api_key_id, "q": _normalize_q(q),
+    }
+    # 快照上界：表是空的时取 0，什么都不导（id 从 1 开始）
+    id_max = db.query(func.max(Run.id)).scalar() or 0
+    base = _export_query(db, filters, id_max)
+    total = base.order_by(None).count()
+    if total > EXPORT_MAX_ROWS:
+        raise BizError(400, f"导出超过 {EXPORT_MAX_ROWS} 行（当前 {total} 行），请缩小筛选范围")
+    # 排序字段不在白名单时在流式开始前报 400（apply_sort 会抛 BizError）；生成器里再算一次只做排序
+    apply_sort(base, sort, SORTABLE, [Run.id.desc()])
+    names = _export_names(db, base)
+    record_audit(db, user, "export", "run", None, detail={"rows": total, "filters": _audit_filters(filters)})
+    return _export_stream(filters, id_max, sort, names)
 
 
 def _node_dict(n: RunNode) -> dict:

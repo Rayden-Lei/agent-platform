@@ -25,11 +25,12 @@ interface Props {
   onRefresh: () => void
   onExport: () => void
   loading?: boolean
+  exporting?: boolean
 }
 
 const ALL = '__all__'
 
-export default function AuditFilters({ values, onChange, onReset, onRefresh, onExport, loading }: Props) {
+export default function AuditFilters({ values, onChange, onReset, onRefresh, onExport, loading, exporting }: Props) {
   // 用户下拉只取第一页（docs/07 第 7 节）；精确过滤用 user_id，比按用户名包含匹配更准
   const users = useAsyncData(
     async () => (await listUsers(OPTIONS_PAGE)).items.map((u) => ({ value: String(u.id), label: u.username })),
@@ -37,7 +38,7 @@ export default function AuditFilters({ values, onChange, onReset, onRefresh, onE
   )
 
   return (
-    <FilterBar onReset={onReset} onRefresh={onRefresh} onExport={onExport} loading={loading}
+    <FilterBar onReset={onReset} onRefresh={onRefresh} onExport={onExport} loading={loading} exporting={exporting}
       activeCount={Object.values(values).filter(Boolean).length}>
       <SearchInput value={values.username} onChange={(username) => onChange({ username })} placeholder="用户名" width={140} />
 

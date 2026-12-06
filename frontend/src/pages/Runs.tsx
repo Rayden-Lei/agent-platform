@@ -1,7 +1,8 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { History } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { getRunsSummary, listRuns, type RunRow } from '../api'
+import { toast } from 'sonner'
+import { exportRuns, getRunsSummary, listRuns, type RunRow } from '../api'
 import { usePagedList } from '../hooks/usePagedList'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { useQueryState } from '../hooks/useQueryState'
@@ -13,43 +14,44 @@ import RunStatCards from '../components/runs/RunStatCards'
 import { buildRunColumns } from '../components/runs/runColumns'
 import { useReview } from '../components/runs/useReview'
 import DataTable from '../components/table/DataTable'
-import { exportCsv } from '../utils/csv'
-import { statusLabel } from '../constants/status'
-import { formatDateTime } from '../utils/time'
+import { errorText } from '../utils/errors'
 
-const DEFAULTS: RunFilterValues = { run_type: undefined, status: undefined, source: undefined, agent_id: undefined, workflow_id: undefined, model_id: undefined, started_from: undefined, started_to: undefined }
+const DEFAULTS: RunFilterValues = { run_type: undefined, status: undefined, source: undefined, agent_id: undefined, workflow_id: undefined, model_id: undefined, api_key_id: undefined, q: undefined, started_from: undefined, started_to: undefined }
 
 // 运行记录页：筛选（同步到 URL）→ 统计卡随筛选联动（点卡即筛状态）→ 服务端排序的表格 → 行点击进详情页；待审核的行内直接通过 / 拒绝。
 export default function Runs() {
   const navigate = useNavigate()
   const [filters, setFilters, resetFilters] = useQueryState(DEFAULTS)
-  const list = usePagedList<RunRow>(listRuns, { filters, defaultSort: { field: 'id', order: 'desc' }, syncUrl: true })
+  // q 依赖 ≤90 天的时间区间：URL 里带着 q 却没有区间（旧链接）时先去掉 q，避免列表与统计各报一次 400
+  const effectiveFilters = useMemo(() => {
+    const hasRange = Boolean(filters.started_from && filters.started_to)
+    return filters.q && !hasRange ? { ...filters, q: undefined } : filters
+  }, [filters])
+  const list = usePagedList<RunRow>(listRuns, { filters: effectiveFilters, defaultSort: { field: 'id', order: 'desc' }, syncUrl: true })
   // 统计不随 status 变化：状态卡本身就是按状态切分的
-  const summaryFilters = useMemo(() => ({ ...filters, status: undefined }), [filters])
+  const summaryFilters = useMemo(() => ({ ...effectiveFilters, status: undefined }), [effectiveFilters])
   const summary = useAsyncData(() => getRunsSummary(summaryFilters), [JSON.stringify(summaryFilters)], { errorText: '加载统计失败' })
   const { reviewing, review } = useReview(() => { list.reload(); summary.reload(true) })
   const columns = useMemo(() => buildRunColumns({ onReview: review, reviewing }), [review, reviewing])
+  const [exporting, setExporting] = useState(false)
 
-  const exportPage = () => exportCsv('运行记录', [
-    { title: 'ID', value: (r: RunRow) => r.id },
-    { title: '类型', value: (r) => statusLabel('runType', r.run_type) },
-    { title: '状态', value: (r) => statusLabel('run', r.status) },
-    { title: '归属', value: (r) => r.agent_name || r.workflow_name || r.model_name || '' },
-    { title: '触发人', value: (r) => r.username || '' },
-    { title: '来源', value: (r) => statusLabel('runSource', r.source) },
-    { title: '模型', value: (r) => r.model_name || '' },
-    { title: 'Token', value: (r) => r.token_usage?.total_tokens ?? '' },
-    { title: '成本', value: (r) => r.cost ?? '' },
-    { title: '耗时(ms)', value: (r) => r.latency_ms },
-    { title: '开始时间', value: (r) => formatDateTime(r.started_at, '') },
-    { title: '错误', value: (r) => r.error || '' },
-  ], list.items)
+  // 服务端导出：按当前筛选导出完整 CSV（不是当前页）；失败时后端返回 {detail}，用页面的 toast 口径显示
+  const exportAll = async () => {
+    setExporting(true)
+    try {
+      await exportRuns({ ...effectiveFilters, sort: list.sort.field, order: list.sort.field ? list.sort.order : undefined })
+    } catch (e) {
+      toast.error(errorText(e, '导出失败'))
+    } finally {
+      setExporting(false)
+    }
+  }
 
   return (
     <ListPage
       header={<PageHeader icon={<History />} title="运行记录" description="对话与工作流的每次运行留痕；统计随筛选联动，成本为各运行收尾时的快照合计。" />}
       stats={<RunStatCards summary={summary.data} loading={summary.loading && !summary.data} activeStatus={filters.status} onPickStatus={(status) => setFilters({ status })} />}
-      filters={<RunFilters values={filters} onChange={setFilters} onReset={resetFilters} onRefresh={() => { list.reload(); summary.reload(true) }} onExport={exportPage} loading={list.loading} />}
+      filters={<RunFilters values={filters} onChange={setFilters} onReset={resetFilters} onRefresh={() => { list.reload(); summary.reload(true) }} onExport={exportAll} loading={list.loading} exporting={exporting} />}
     >
       <DataTable
         columns={columns}

@@ -3,10 +3,11 @@
 本模块仅允许 admin / developer 角色访问。
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.batch import BatchIn, run_batch
@@ -41,17 +42,20 @@ def list_runs(
     model_id: int | None = Query(None),
     source: RunSource | None = Query(None, description="触发来源"),
     schedule_id: int | None = Query(None, description="只返回该定时任务触发的运行"),
+    api_key_id: int | None = Query(None, description="只返回该 API Key 发起的运行"),
+    q: str | None = Query(None, max_length=200, description="关键词，匹配输入 / 输出 / 错误；必须带 ≤90 天的时间区间"),
     stuck: bool | None = Query(None, description="为 true 时只返回超过阈值仍运行中的（卡住的）运行"),
     started_from: datetime | None = Query(None, description="发起时间下界（含），ISO 8601 带时区"),
     started_to: datetime | None = Query(None, description="发起时间上界（不含），ISO 8601 带时区"),
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "developer")),
 ):
-    """运行记录列表（分页），可按类型、状态、智能体、工作流、用户、模型、触发来源、定时任务、是否卡住、发起时间区间过滤；
-    sort 可选 id / started_at / finished_at / latency_ms / cost。"""
+    """运行记录列表（分页），可按类型、状态、智能体、工作流、用户、模型、触发来源、定时任务、API Key、是否卡住、发起时间区间过滤，
+    关键词 q 匹配输入 / 输出 / 错误（必须带 ≤90 天区间）；sort 可选 id / started_at / finished_at / latency_ms / cost。"""
     started_from, started_to = _time_range(started_from, started_to)
     return run_service.list_runs(db, params, run_type, status, agent_id, workflow_id, user_id, model_id, source,
-                                 started_from, started_to, sort, stuck, schedule_id=schedule_id)
+                                 started_from, started_to, sort, stuck, schedule_id=schedule_id,
+                                 api_key_id=api_key_id, q=q)
 
 
 # 固定路径必须声明在 /{run_id} 之前，否则 "summary" 会被当成 run_id 解析失败
@@ -63,6 +67,8 @@ def summarize_runs(
     user_id: int | None = Query(None),
     model_id: int | None = Query(None),
     source: RunSource | None = Query(None),
+    api_key_id: int | None = Query(None, description="只统计该 API Key 发起的运行"),
+    q: str | None = Query(None, max_length=200, description="关键词，匹配输入 / 输出 / 错误；必须带 ≤90 天的时间区间"),
     started_from: datetime | None = Query(None),
     started_to: datetime | None = Query(None),
     db: Session = Depends(get_db),
@@ -70,7 +76,8 @@ def summarize_runs(
 ):
     """运行记录汇总统计（按状态计数、token、成本、平均 / P50 / P95 耗时、成功率、耗时分布），过滤条件与列表相同以便联动。"""
     started_from, started_to = _time_range(started_from, started_to)
-    return run_service.summarize_runs(db, run_type, agent_id, workflow_id, user_id, model_id, source, started_from, started_to)
+    return run_service.summarize_runs(db, run_type, agent_id, workflow_id, user_id, model_id, source, started_from, started_to,
+                                      api_key_id=api_key_id, q=q)
 
 
 # 批量处置同样是固定路径，必须声明在 /{run_id} 之前（否则 "batch" 会被当成 run_id 解析失败）
@@ -79,6 +86,41 @@ def batch_fail_runs(data: RunBatchIn, db: Session = Depends(get_db), user: User 
     """批量把卡住的运行标记为失败：逐条独立执行并返回成功与失败清单（docs/15 OP-10）。
     某一条不满足前置条件（未超阈值、已终态）只进 failed 清单，不影响其余条目。"""
     return run_batch(db, data.unique_ids(), lambda run_id: run_service.apply_batch_action(db, run_id, data.action, user))
+
+
+@router.get("/export")
+def export_runs(
+    sort: SortParams = Depends(sort_params),
+    run_type: Literal["chat", "workflow"] | None = Query(None),
+    status: RunStatus | None = Query(None),
+    agent_id: int | None = Query(None),
+    workflow_id: int | None = Query(None),
+    user_id: int | None = Query(None),
+    model_id: int | None = Query(None),
+    source: RunSource | None = Query(None),
+    schedule_id: int | None = Query(None),
+    stuck: bool | None = Query(None),
+    api_key_id: int | None = Query(None, description="只返回该 API Key 发起的运行"),
+    q: str | None = Query(None, max_length=200, description="关键词，匹配输入 / 输出 / 错误；必须带 ≤90 天的时间区间"),
+    started_from: datetime | None = Query(None, description="发起时间下界（含），ISO 8601 带时区"),
+    started_to: datetime | None = Query(None, description="发起时间上界（不含），ISO 8601 带时区"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "developer")),
+):
+    """按与列表相同的筛选导出 CSV（docs/15 OP-09b）：不分页，超过上限 400；导出本身写审计。
+
+    返回 UTF-8 带 BOM 的流式 CSV（Excel 直接打开不乱码），列含关联名称与 API Key 前缀。
+    生成器自己开数据库会话，见 run_service._export_stream。
+    """
+    started_from, started_to = _time_range(started_from, started_to)
+    stream = run_service.export_runs_csv(
+        db, user, run_type=run_type, status=status, agent_id=agent_id, workflow_id=workflow_id,
+        user_id=user_id, model_id=model_id, source=source, started_from=started_from, started_to=started_to,
+        stuck=stuck, schedule_id=schedule_id, api_key_id=api_key_id, q=q, sort=sort,
+    )
+    filename = f"runs-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.csv"
+    return StreamingResponse(stream, media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.get("/{run_id}")
