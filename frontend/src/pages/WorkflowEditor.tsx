@@ -9,6 +9,7 @@ import { PaletteList, buildDetail, degreeOf, paletteOf, startVariablesOf, toGrap
 import { nodeTypes } from './workflow/FlowNode'
 import { collectNodeConfig, configToFormValues, type NodeFormValues } from './workflow/NodeConfigForm'
 import ConfigPanel from './workflow/ConfigPanel'
+import { nextBranchLabel } from './workflow/edgeBranches'
 import EditorHeader from './workflow/EditorHeader'
 import { DeleteNodesModal, useDeleteConfirm } from './workflow/DeleteNodesConfirm'
 import { useNodeOptions } from './workflow/useNodeOptions'
@@ -55,7 +56,7 @@ function EditorInner() {
   const [showPalette, setShowPalette] = useState(false)
   const deletion = useDeleteConfirm()
   const canvasRef = useRef<HTMLDivElement>(null)
-  const { screenToFlowPosition, deleteElements, fitView } = useReactFlow()
+  const { screenToFlowPosition, deleteElements, fitView, getNode } = useReactFlow()
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 768)
 
   useEffect(() => {
@@ -88,8 +89,9 @@ function EditorInner() {
     event.preventDefault()
     addNode(event.dataTransfer.getData('application/reactflow'), screenToFlowPosition({ x: event.clientX, y: event.clientY }))
   }
-  // 从节点拖线到另一节点：默认新建一条连线
-  const onConnect = useCallback((conn: Connection) => setEdges((eds) => addEdge<FlowEdgeType>(conn, eds)), [setEdges])
+  // 从节点拖线到另一节点：来源是条件 / 循环 / 审核节点时自动填第一个还没用过的分支值（edgeBranches.ts）
+  const onConnect = useCallback((conn: Connection) => setEdges((eds) => addEdge<FlowEdgeType>(
+    { ...conn, label: nextBranchLabel(getNode(conn.source)?.data?.nodeType as string | undefined, conn.source, eds) }, eds)), [setEdges, getNode])
 
   // 选中节点并回填表单值。上次改出错的节点回填出错时的原文，不拿旧 config 盖掉没改完的内容
   const selectNode = (node: FlowNodeType) => {
@@ -168,7 +170,7 @@ function EditorInner() {
   // 开始节点声明的输入变量：测试运行区按它生成输入框
   const startVariables = useMemo(() => startVariablesOf(nodes), [nodes])
 
-  // 连线的来源节点类型：决定连线配置面板的文案（条件分支 / 循环分支 / 并行分支无分支值）
+  // 连线的来源节点类型：决定连线配置面板给哪组分支值（条件 / 循环 / 审核；并行与普通连线没有分支值）
   const edgeSourceType = selectedEdge ? nodes.find((n) => n.id === selectedEdge.source)?.data?.nodeType : null
 
   const configContent = (

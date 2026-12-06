@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.batch import BatchIn, run_batch
@@ -53,10 +53,23 @@ class TestRunIn(BaseModel):
     inputs: dict = {}
 
 
-class ResumeIn(BaseModel):
-    """工作流续跑请求体：decision 为人工审核节点的决策结果。"""
+class ReviewDecisionIn(BaseModel):
+    """人工审核的结论（2026-12-06 起必须明确）：decision 只能是 approved / rejected，comment 是审批意见。
 
-    decision: dict = {}
+    此前 decision 是任意字典、原样传给审核节点：传 {} 或 {"approved": false} 都会被当成"通过"继续往下跑，
+    驳回也不会终止流程。其余键原样保留（extra=allow），供下游节点用 {{审核节点.键}} 读取表单类附加信息。
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    decision: Literal["approved", "rejected"]
+    comment: str | None = Field(default=None, max_length=1000)
+
+
+class ResumeIn(BaseModel):
+    """工作流续跑请求体：{"decision": {"decision": "approved" | "rejected", "comment"?: "..."}}。"""
+
+    decision: ReviewDecisionIn
 
 
 class WorkflowBatchIn(BatchIn[Literal["delete"]]):
@@ -194,7 +207,8 @@ async def run_workflow(workflow_id: int, data: RunIn, request: Request, response
 @router.post("/{workflow_id}/runs/{run_id}/resume")
 async def resume_workflow(workflow_id: int, run_id: int, data: ResumeIn, request: Request, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer", allow_api_key=True))):
     """人工审核通过 / 驳回后续跑。允许 API Key 调用：工作流须在作用域内，且只能续跑本 Key 发起的运行。"""
-    return await workflow_service.resume_workflow(db, workflow_id, run_id, data.decision, api_key=current_api_key(request))
+    decision = data.decision.model_dump(exclude_none=True)
+    return await workflow_service.resume_workflow(db, workflow_id, run_id, decision, api_key=current_api_key(request), user=user)
 
 
 @router.get("/{workflow_id}/runs/{run_id}")

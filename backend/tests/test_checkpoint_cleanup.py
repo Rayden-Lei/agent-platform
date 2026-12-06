@@ -98,7 +98,7 @@ def test_awaiting_review_run_keeps_its_checkpoints(client, auth_headers, make_pu
 
     # 审批续跑后走到终态，这时才该清
     resumed = client.post(f"/api/v1/workflows/{wid}/runs/{body['run_id']}/resume",
-                          headers=auth_headers, json={"decision": {"approved": True}})
+                          headers=auth_headers, json={"decision": {"decision": "approved"}})
     assert resumed.status_code == 200, resumed.text
     assert resumed.json()["status"] == "success"
     assert checkpoint_rows(str(body["run_id"]))["checkpoints"] == 0, "续跑到终态后应当清理"
@@ -186,7 +186,7 @@ def test_workflow_chat_awaiting_review_keeps_checkpoints(client, auth_headers, m
 
     # 从对话入口审批：走 execute_workflow 的 resume 分支，到终态后清理
     resumed = client.post(f"/api/v1/workflows/{wid}/runs/{run_id}/resume",
-                          headers=auth_headers, json={"decision": {"approved": True}})
+                          headers=auth_headers, json={"decision": {"decision": "approved"}})
     assert resumed.status_code == 200, resumed.text
     assert resumed.json()["status"] == "success"
     assert checkpoint_rows(str(run_id))["checkpoints"] == 0

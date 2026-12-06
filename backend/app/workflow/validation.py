@@ -116,11 +116,64 @@ def _validate_loop_and_condition_config(graph: dict) -> list[str]:
     return errors
 
 
+# 有分支值的出边（2026-12-06）：来源节点类型 → (中文名, 允许的分支值, 未填分支值时按哪个算)。
+# 引擎 build_workflow 按同一张表路由（edge_branch），前端连线面板的下拉选项与它一一对应。
+BRANCH_VALUES: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "condition": ("条件节点", ("true", "false"), "true"),
+    "loop": ("循环节点", ("loop", "exit"), "loop"),
+    "human_review": ("审核节点", ("approved", "rejected"), "approved"),
+}
+
+
+def edge_branch(edge: dict, source_type: str) -> str:
+    """出边的分支值：未填（None / 空串）按该类节点的默认分支算。"""
+    return edge.get("when") or BRANCH_VALUES[source_type][2]
+
+
+def _validate_branch_edges(graph: dict) -> list[str]:
+    """条件 / 循环 / 人工审核节点的出边分支值（2026-12-06，docs/15 WF-11）。
+
+    拼错或重复的分支值都不报错地偏离画图人的本意，必须保存时拦下：
+    - 拼错（条件写成 True、审核写成 reject）：路由时找不到这个键，LangGraph 抛 KeyError 让整条运行失败，
+      审核节点更糟 —— 拼错的驳回分支被当成通过分支；
+    - 重复（条件节点两条出边都没填分支值，都按 true 算）：路由表里后一条覆盖前一条，一个分支静默消失。
+    少画的分支不算错：引擎把它接到流程结束（只画 true 的条件、不画 exit 的循环都是常见写法）；
+    但循环节点必须画 loop 分支，没有循环体的循环没有意义。
+    审核节点没画驳回分支时出边照旧直连（可多条，驳回则终止流程）；画了驳回就按结论二选一，两种分支各最多一条。
+    """
+    errors: list[str] = []
+    types = {n.get("id"): n.get("type") for n in (graph or {}).get("nodes") or [] if n.get("type") in BRANCH_VALUES}
+    values: dict[str, list[str]] = defaultdict(list)
+    for e in (graph or {}).get("edges") or []:
+        if e.get("from") in types:
+            values[e.get("from")].append(edge_branch(e, types[e.get("from")]))
+    for nid, ntype in types.items():
+        name, allowed, default = BRANCH_VALUES[ntype]
+        got = values.get(nid, [])
+        bad = [w for w in got if w not in allowed]
+        if bad:
+            errors.append(f"{name} {nid} 的出边分支只能是 {' / '.join(allowed)}，收到 {bad[0]!r}")
+            continue
+        if ntype == "human_review":
+            if got.count("rejected") > 1:
+                errors.append(f"审核节点 {nid} 最多只能有一条驳回（rejected）出边")
+            if "rejected" in got and got.count("approved") > 1:
+                errors.append(f"审核节点 {nid} 画了驳回分支时，通过分支最多一条")
+            continue
+        for value in allowed:
+            if got.count(value) > 1:
+                errors.append(f"{name} {nid} 有 {got.count(value)} 条 {value} 分支（没填分支值的连线按 {default} 算），每个分支只能连一条")
+        if ntype == "loop" and "loop" not in got:
+            errors.append(f"循环节点 {nid} 缺少 loop 分支（循环体）")
+    return errors
+
+
 def validate_graph(graph: dict) -> list[str]:
     """返回错误文本列表（空列表即通过），规则见 11-差距补齐PRD 4.5.3。"""
     errors: list[str] = []
     errors.extend(_validate_io_declarations(graph))
     errors.extend(_validate_loop_and_condition_config(graph))
+    errors.extend(_validate_branch_edges(graph))
     nodes, in_edges, branches = _branches(graph)
     tail_owner: dict[str, str] = {}  # 分支末节点 id → 所属 parallel id，供汇聚节点入边校验
     for pid, chains in branches.items():

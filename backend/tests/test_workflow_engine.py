@@ -105,11 +105,12 @@ def _loop_graph(**loop_config) -> dict:
     }
 
 
-def test_loop_by_count_runs_loop_node_count_times_and_body_count_minus_one():
-    # 现有语义：count=3 时 loop 节点经过 3 次（loop_index 1/2/3），第 3 次判 3 < 3 为假退出，body 只执行 2 次
+def test_loop_by_count_runs_body_exactly_count_times():
+    # 2026-12-06 起「次数」= 循环体执行次数（docs/15 D-35）：count=3 时循环体执行 3 次，
+    # 循环节点在前的画法要第 4 次经过才退出。此前只执行 2 次（本用例当时把旧语义固化成了断言）
     result = _run(_loop_graph(count=3), "x")
-    assert result["steps"] == ["loop:1", code_step(), "loop:2", code_step(), "loop:3"]
-    assert result["loop_index"] == 3
+    assert result["steps"] == ["loop:1", code_step(), "loop:2", code_step(), "loop:3", code_step(), "loop:4"]
+    assert result["loop_index"] == 4
     assert result["node_outputs"] == {"body": "ran"} and result["output"] == "ran"
 
 

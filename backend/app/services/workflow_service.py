@@ -19,7 +19,7 @@ from app.services import api_key_service, run_service
 from app.workflow import cancel as workflow_cancel
 from app.workflow import runner as workflow_runner
 from app.workflow.checkpointer import delete_thread_safely
-from app.workflow.engine import WorkflowState, build_workflow
+from app.workflow.engine import ReviewRejected, WorkflowState, build_workflow, review_verdict
 from app.workflow.io_contract import build_initial_state, end_outputs, start_variables
 from app.workflow.validation import validate_graph
 
@@ -415,6 +415,12 @@ def execute_workflow(db: Session, workflow_id: int, version: int, payload, run: 
         run_service.finalize_run(db, run, "cancelled", error="运行已取消")
         delete_thread_safely(str(run_id))
         return {"run_id": run_id, "status": "cancelled"}
+    except ReviewRejected as e:
+        # 审核驳回且没画驳回分支：审批人主动终止，落 cancelled 而不是 failed（docs/15 D-34），原因（含审批意见）写进 error
+        logger.info("工作流审核驳回，运行终止 run_id=%s workflow_id=%s", run_id, workflow_id)
+        run_service.finalize_run(db, run, "cancelled", error=str(e))
+        delete_thread_safely(str(run_id))
+        return {"run_id": run_id, "status": "cancelled", "error": str(e)}
     except Exception as e:
         # 先判是不是"被取消"：RunCancelled 在节点里抛出后可能被框架包装成别的异常类型
         # （例如并行分支聚合时），只看异常类型会把它误判成执行失败、写一条假的 failed 日志。
@@ -550,8 +556,12 @@ def _log_abandoned_result(task: "asyncio.Future") -> None:
         logger.warning("blocking 超时后后台执行失败", exc_info=exc)
 
 
-async def resume_workflow(db: Session, workflow_id: int, run_id: int, decision: dict, api_key: ApiKey | None = None) -> dict:
+async def resume_workflow(db: Session, workflow_id: int, run_id: int, decision: dict, api_key: ApiKey | None = None,
+                          user: User | None = None) -> dict:
     """人工审核通过/驳回后续跑：仅允许 awaiting_review 状态的运行记录被 resume。
+    decision 形如 {"decision": "approved" | "rejected", "comment"?: str}，格式由路由层校验；
+    驳回且审核节点没画驳回分支时流程终止、运行收尾为 cancelled（见 engine.ReviewRejected）。
+    审批写审计（action=review，detail 带结论与意见）：通过或驳回会让后续节点执行或不执行，必须能追到是谁做的决定。
     Key 调用时工作流须在作用域内（403），且只能续跑这个 Key 自己发起的运行——别的 Key 或界面发起的一律 404「运行记录不存在」，
     不暴露存在性（docs/15 3.7.1；此前只校验运行属于该工作流，拿到 run_id 的任何 Key 都能替人审批）。JWT 请求的口径不变。
 
@@ -568,6 +578,13 @@ async def resume_workflow(db: Session, workflow_id: int, run_id: int, decision: 
     # 取发起这一轮的用户角色（知识库检索要按它判可见性）；用户可能已被删除，那就按无角色处理
     executor = db.get(User, run.user_id) if run.user_id else None
     role = executor.role if executor is not None else None
+    if user is not None:
+        # 先留痕再执行：后续节点执行失败也不影响"谁在什么时候做了什么决定"这条记录
+        record_audit(db, user, "review", "run", run_id, detail={
+            "workflow_id": workflow_id, "decision": review_verdict(decision),
+            "comment": str(decision.get("comment") or "")[:200], "via_api_key": api_key is not None,
+        })
+        db.commit()
     return await asyncio.to_thread(execute_workflow, db, workflow_id, version, Command(resume=decision), run, role)
 
 

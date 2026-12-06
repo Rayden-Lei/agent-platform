@@ -175,6 +175,9 @@ class Settings(BaseSettings):
     # 开发库是共享的，本机跑着的后端会持有锁，pytest 进程就会变成"非主"，
     # 那样测出来的行为取决于别人有没有开服务，用例不可复现。
     SCHEDULER_LEADER_ELECTION_ENABLED: bool = True
+    # 工作流节点日志里输入 / 输出各保留多少字符（docs/15 WF-09）。2026-12-06 前写死 500，
+    # 排查时看不到完整的上游输出；超出时截断并在日志里标注原长度，不静默截掉。
+    WORKFLOW_NODE_LOG_MAX_CHARS: int = 20000
 
     @field_validator("CORS_ORIGINS")
     @classmethod

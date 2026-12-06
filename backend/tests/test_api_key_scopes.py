@@ -223,7 +223,7 @@ def test_key_can_only_resume_runs_it_started(client, auth_headers, made):
     by_key = client.post(run_url, headers=_bearer(mine), json={"inputs": {"input": "x"}}).json()
     by_ui = client.post(run_url, headers=auth_headers, json={"inputs": {"input": "x"}}).json()
     assert by_key["status"] == by_ui["status"] == "awaiting_review"
-    resume = lambda run_id, headers: client.post(f"/api/v1/workflows/{wf['id']}/runs/{run_id}/resume", headers=headers, json={"decision": {"approved": True}})
+    resume = lambda run_id, headers: client.post(f"/api/v1/workflows/{wf['id']}/runs/{run_id}/resume", headers=headers, json={"decision": {"decision": "approved"}})
     for run_id, headers in ((by_key["run_id"], _bearer(other)), (by_ui["run_id"], _bearer(mine))):
         denied = resume(run_id, headers)
         assert denied.status_code == 404 and denied.json()["detail"] == "运行记录不存在"

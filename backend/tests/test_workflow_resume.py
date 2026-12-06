@@ -66,14 +66,14 @@ def test_resume_requires_awaiting_review(client, auth_headers, workflow):
     for bad_status in ("running", "success", "failed", "cancelled"):
         rid = _make_run(workflow, bad_status)
         res = client.post(f"/api/v1/workflows/{workflow}/runs/{rid}/resume",
-                          headers=auth_headers, json={"decision": {"approved": True}})
+                          headers=auth_headers, json={"decision": {"decision": "approved"}})
         assert res.status_code == 400, f"{bad_status}: {res.text}"
         assert "待审核" in res.text
 
 
 def test_resume_missing_run_is_404(client, auth_headers, workflow):
     res = client.post(f"/api/v1/workflows/{workflow}/runs/99999999/resume",
-                      headers=auth_headers, json={"decision": {"approved": True}})
+                      headers=auth_headers, json={"decision": {"decision": "approved"}})
     assert res.status_code == 404, res.text
     assert "运行记录不存在" in res.text
 
@@ -87,7 +87,7 @@ def test_resume_run_of_another_workflow_is_404(client, auth_headers, workflow):
     try:
         rid = _make_run(other_id, "awaiting_review")
         res = client.post(f"/api/v1/workflows/{workflow}/runs/{rid}/resume",
-                          headers=auth_headers, json={"decision": {"approved": True}})
+                          headers=auth_headers, json={"decision": {"decision": "approved"}})
         assert res.status_code == 404, res.text
     finally:
         client.delete(f"/api/v1/workflows/{other_id}", headers=auth_headers)
@@ -95,7 +95,7 @@ def test_resume_run_of_another_workflow_is_404(client, auth_headers, workflow):
 
 def test_resume_missing_workflow_is_404(client, auth_headers):
     res = client.post("/api/v1/workflows/99999999/runs/1/resume",
-                      headers=auth_headers, json={"decision": {"approved": True}})
+                      headers=auth_headers, json={"decision": {"decision": "approved"}})
     assert res.status_code == 404, res.text
 
 
@@ -103,7 +103,7 @@ def test_caller_cannot_resume(client, caller_headers, auth_headers, workflow):
     """caller 不能续跑：审批是管理动作。"""
     rid = _make_run(workflow, "awaiting_review")
     res = client.post(f"/api/v1/workflows/{workflow}/runs/{rid}/resume",
-                      headers=caller_headers, json={"decision": {"approved": True}})
+                      headers=caller_headers, json={"decision": {"decision": "approved"}})
     assert res.status_code == 403, res.text
 
 

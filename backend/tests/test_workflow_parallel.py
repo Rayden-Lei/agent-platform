@@ -216,7 +216,8 @@ def test_graph_without_parallel_is_unaffected_by_validation(client, auth_headers
         publish_workflow(client, auth_headers, wf.json()["id"])
         r = client.post(f"/api/v1/workflows/{wf.json()['id']}/run", headers=auth_headers, json={"inputs": {"input": "go"}})
         assert r.status_code == 200, r.text
-        assert r.json()["status"] == "success" and r.json()["steps"] == ["condition:True", "loop:1", code_step(), "loop:2"]
+        # count=2 → 循环体执行 2 次（2026-12-06 起「次数」= 循环体执行次数，此前这里只跑 1 次）
+        assert r.json()["status"] == "success" and r.json()["steps"] == ["condition:True", "loop:1", code_step(), "loop:2", code_step(), "loop:3"]
     finally:
         client.delete(f"/api/v1/workflows/{wf.json()['id']}", headers=auth_headers)
 

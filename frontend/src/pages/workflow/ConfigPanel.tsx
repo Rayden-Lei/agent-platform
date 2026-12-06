@@ -1,7 +1,8 @@
 import { CircleCheck, CircleX, Play, Trash2, TriangleAlert } from 'lucide-react'
-import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import NodeConfigForm, { type NodeFormValues } from './NodeConfigForm'
+import { EDGE_BRANCHES } from './edgeBranches'
 import VariableFormFields from '../../components/workflows/VariableFormFields'
 import type { WorkflowVariableDecl } from '../../api'
 import type { OptionSource } from '../../hooks/useOptionSearch'
@@ -55,7 +56,9 @@ function Notice({ tone, title, detail }: { tone: 'success' | 'warning' | 'error'
 }
 
 export default function ConfigPanel(p: Props) {
-  const isLoopEdge = p.edgeSourceType === 'loop'
+  // 来源节点有分支（条件 / 循环 / 审核）时连线面板给下拉；旧图里拼错的值（如 True）单独提示，免得下拉显示成空白
+  const branch = p.edgeSourceType ? EDGE_BRANCHES[p.edgeSourceType] : undefined
+  const staleLabel = !!branch && !!p.edgeLabel && !branch.options.some((o) => o.value === p.edgeLabel)
   return (
     <div className="flex min-h-0 flex-col">
       <div className="shrink-0">
@@ -83,19 +86,24 @@ export default function ConfigPanel(p: Props) {
           </>
         ) : p.selectedEdge ? (
           <>
-            <div className={TITLE}>连线配置 · {isLoopEdge ? '循环分支' : p.edgeSourceType === 'parallel' ? '并行分支' : '条件分支'}</div>
-            {p.edgeSourceType === 'parallel' ? (
-              <p className="m-0 text-[13px] text-muted-foreground">并行节点的出边不需要分支值，每条出边就是一条并发分支。</p>
-            ) : (
+            <div className={TITLE}>连线配置 · {branch?.title ?? (p.edgeSourceType === 'parallel' ? '并行分支' : '普通连线')}</div>
+            {branch ? (
               <div className="flex flex-col gap-1.5">
-                <Label className="text-[12.5px]">{isLoopEdge ? '分支值(loop=回环 / exit=退出)' : '分支值(true/false)'}</Label>
-                <Input
-                  value={p.edgeLabel}
-                  onChange={(e) => p.onEdgeLabelChange(e.target.value)}
-                  placeholder={isLoopEdge ? 'loop 或 exit' : 'true 或 false'}
-                  className="h-8 text-[12.5px]"
-                />
+                <Label htmlFor="edge-branch" className="text-[12.5px]">分支值</Label>
+                {/* 没填的连线按默认分支（第一项）显示，与后端未填 when 时的取值一致 */}
+                <Select value={p.edgeLabel || branch.options[0].value} onValueChange={p.onEdgeLabelChange}>
+                  <SelectTrigger id="edge-branch" className="h-8 w-full text-[12.5px]"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {branch.options.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                {staleLabel && <Notice tone="warning" title={`当前分支值 ${p.edgeLabel} 不在可选范围内，保存会被拦下，请重新选择`} />}
+                <p className="m-0 text-[12px] text-muted-foreground">{branch.hint}</p>
               </div>
+            ) : (
+              <p className="m-0 text-[13px] text-muted-foreground">
+                {p.edgeSourceType === 'parallel' ? '并行节点的出边不需要分支值，每条出边就是一条并发分支。' : '普通连线按顺序执行，不需要分支值。'}
+              </p>
             )}
             <div className="mt-3">
               <Button variant="danger" size="sm" icon={<Trash2 />} onClick={p.onDelete}>删除连线</Button>

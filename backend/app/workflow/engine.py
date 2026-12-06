@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import operator
+from collections import defaultdict
 from collections.abc import Hashable
 from datetime import datetime, timezone
 from typing import Annotated, Any, Callable, TypedDict
@@ -13,6 +14,7 @@ from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from app.config import settings
 from app.core.exceptions import BizError
 from app.db.models import RunNode, Tool
 from app.db.session import SessionLocal
@@ -28,7 +30,7 @@ from app.workflow import cancel
 from app.workflow.checkpointer import new_saver
 from app.workflow.io_contract import end_outputs
 from app.workflow.safe_eval import ConditionSyntaxError, evaluate
-from app.workflow.validation import branch_predecessors, join_predecessors, validate_graph
+from app.workflow.validation import BRANCH_VALUES, branch_predecessors, edge_branch, join_predecessors, validate_graph
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +70,15 @@ class WorkflowState(TypedDict, total=False):
     vars: dict
     output: Annotated[Any, _last_write]
     condition_result: bool
+    # 最近一次执行的循环节点的第几次经过：只给条件表达式里的 loop_index 用（单循环的图里与改造前一致）
     loop_index: int
+    # 每个循环节点各自的计数与本次判定（2026-12-06 前所有循环共用 loop_index：第二个循环接着第一个的计数，
+    # 循环体一次都不执行）。退出时计数归零，外层循环再次进入时从头数
+    loop_counts: Annotated[dict, _merge_dict]
+    loop_decisions: Annotated[dict, _merge_dict]
     review_result: str
+    # 每个审核节点的结论（approved / rejected），有驳回分支的审核节点按它路由
+    review_decisions: Annotated[dict, _merge_dict]
     node_outputs: Annotated[dict, _merge_dict]
     steps: Annotated[list, operator.add]
     # 每个智能体节点按模型累计的 token 用量，收尾时据此折算成本（runs.token_usage / runs.cost）。
@@ -144,6 +153,19 @@ def _guarded(run_id: int | None, fn: Callable) -> Callable:
     return run
 
 
+def _log_payload(value: Any) -> dict:
+    """节点日志里的输入 / 输出：JSON 文本，超过 WORKFLOW_NODE_LOG_MAX_CHARS 时截断并标注原长度（docs/15 WF-09）。
+
+    2026-12-06 前写死截到 500 字且不做任何标记：上游返回一段长 JSON，日志里只剩开头，
+    排查时既看不全、也不知道被截过。现在默认保留 2 万字，超出时 truncated / original_length 让页面能如实提示。
+    """
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    limit = max(1, settings.WORKFLOW_NODE_LOG_MAX_CHARS)
+    if len(text) <= limit:
+        return {"data": text}
+    return {"data": text[:limit], "truncated": True, "original_length": len(text)}
+
+
 def _start_node(run_id: int | None, node_id: str, node_type: str, input_data: Any = None) -> int:
     """节点开始：写入 running 状态日志，返回 RunNode.id。每个节点都必须调用。"""
     if not run_id:
@@ -152,7 +174,7 @@ def _start_node(run_id: int | None, node_id: str, node_type: str, input_data: An
     try:
         rn = RunNode(
             run_id=run_id, node_id=node_id, node_type=node_type, status="running",
-            input={"data": json.dumps(input_data, ensure_ascii=False, default=str)[:500]},
+            input=_log_payload(input_data),
             started_at=datetime.now(timezone.utc),
         )
         db.add(rn)
@@ -173,7 +195,7 @@ def _finish_node(rn_id: int, status: str, output: Any = None, error: str | None 
         if rn:
             rn.status = status
             if output is not None:
-                rn.output = {"data": json.dumps(output, ensure_ascii=False, default=str)[:500]}
+                rn.output = _log_payload(output)
             if error:
                 rn.error = str(error)[:1000]
             # awaiting_review 不是结束：resume 后同一节点会另起一条日志，这里只给终态与成功写结束时间
@@ -350,16 +372,14 @@ def _make_tool_node(config: dict, run_id: int, node_id: str, default_ref: str | 
         rn_id = _start_node(run_id, node_id, "tool", input_val)
         db = SessionLocal()
         try:
-            # 取两行：重名时明确失败，而不是 .first() 静默取任意一行（调用点会调错工具且看不出来）
+            # 取两行：重名时明确失败，而不是 .first() 静默取任意一行（调用点会调错工具且看不出来）。
+            # 不存在 / 重名都抛出、整条运行 failed：2026-12-06 前这两种情况只把节点标 failed，
+            # 却把错误 JSON 当正常输出继续往下传，下游节点拿着 {"error": ...} 跑完，运行记成 success
             candidates = db.query(Tool).filter(Tool.name == tool_name).limit(2).all()
             if not candidates:
-                out = {"output": json.dumps({"error": f"工具不存在: {tool_name}"}, ensure_ascii=False)}
-                _finish_node(rn_id, "failed", out["output"], "工具不存在")
-                return out
+                raise ValueError(f"工具不存在: {tool_name}")
             if len(candidates) > 1:
-                out = {"output": json.dumps({"error": f"工具名称重复，无法确定调用哪一个: {tool_name}"}, ensure_ascii=False)}
-                _finish_node(rn_id, "failed", out["output"], "工具名称重复")
-                return out
+                raise ValueError(f"工具名称重复，无法确定调用哪一个: {tool_name}")
             tool_db = candidates[0]
             if not tool_db.is_enabled:
                 raise ValueError(f"工具已停用: {tool_name}")
@@ -529,22 +549,77 @@ def _make_http_node(config: dict, run_id: int, node_id: str, default_ref: str | 
     return run
 
 
-def _make_loop_node(config: dict, run_id: int, node_id: str, default_ref: str | None = None) -> Callable:
-    """循环节点：递增 loop_index。由 build_workflow 添加条件边决定回环(loop)还是退出(exit)。"""
+def _make_loop_node(config: dict, run_id: int, node_id: str, default_ref: str | None = None,
+                    body_first: bool = False) -> Callable:
+    """循环节点：本节点自己计数并在节点内判定这一次是回环（loop）还是退出（exit），条件边只读判定结果。
+
+    计数按节点分开（loop_counts[node_id]），退出时归零：2026-12-06 前所有循环共用一个 loop_index，
+    第二个循环接着第一个的计数、循环体一次都不执行（docs/15 2.3 第 22 条）。
+
+    「次数」= 循环体执行次数（docs/15 D-35）。同一个 count 在两种画法下要得到同样的次数：
+    - 循环节点在前（开始 → 循环 →回环→ 循环体 → 循环）：第 1 次经过时循环体还没跑，第 count+1 次经过才退出；
+    - 循环体在前（开始 → 循环体 → 循环 →回环→ 循环体）：循环体先跑了 1 次，第 count 次经过就该退出。
+    此前统一按"经过 count 次退出"，前一种画法只跑 count-1 次。画法由 build_workflow 编译时判断（body_first）。
+
+    配了 expression 时按表达式决定，表达式里的 loop_index 是本节点第几次经过；回环次数超过
+    LOOP_MAX_ITERATIONS 直接失败 —— 写错的表达式会一直回环，此前要跑到 LangGraph 的递归上限（上万步、写上万条节点日志）才停。
+    """
+    count = int(config.get("count") or 1)
+    expr = config.get("expression")
 
     def run(state: WorkflowState) -> dict:
         input_val = _get_node_input(state, config, default_ref)
         rn_id = _start_node(run_id, node_id, "loop", input_val)
-        idx = (state.get("loop_index") or 0) + 1
-        out = {"loop_index": idx, "steps": [f"loop:{idx}"]}
-        _finish_node(rn_id, "success", idx)
-        return out
+        try:
+            visits = int((state.get("loop_counts") or {}).get(node_id) or 0) + 1
+            if expr:
+                go = _eval_condition(expr, {**state, "loop_index": visits})
+                if go and visits > settings.LOOP_MAX_ITERATIONS:
+                    raise BizError(400, f"循环节点 {node_id} 已回环 {visits - 1} 次仍未满足退出条件，超过上限 {settings.LOOP_MAX_ITERATIONS} 次")
+            else:
+                go = visits < count if body_first else visits <= count
+            decision = "loop" if go else "exit"
+            _finish_node(rn_id, "success", {"iteration": visits, "decision": decision})
+            return {
+                "loop_index": visits,
+                "loop_counts": {node_id: visits if go else 0},
+                "loop_decisions": {node_id: decision},
+                "steps": [f"loop:{visits}"],
+            }
+        except Exception as e:
+            _node_failed(rn_id, run_id, node_id, "loop", e)
+            raise
 
     return run
 
 
-def _make_review_node(config: dict, run_id: int, node_id: str, default_ref: str | None = None) -> Callable:
-    """人工审核节点：interrupt 暂停，等待外部 resume(approve/reject)。"""
+class ReviewRejected(Exception):
+    """人工审核被驳回、且这个审核节点没有"驳回"分支：流程到此终止，运行收尾为 cancelled（docs/15 D-34）。
+
+    2026-12-06 前驳回只是把 {"decision": "rejected"} 当节点输出往下传，下游照样执行、运行记 success，
+    前端却提示"已拒绝"。画了驳回分支（出边 when=rejected）的审核节点不抛它，而是走那条边。
+    不继承 BizError：它不是参数错误，而是审批人主动终止流程。
+    """
+
+
+def review_verdict(decision: Any) -> str:
+    """把续跑带来的决策归一成 approved / rejected。
+
+    只有明确的 {"decision": "rejected"} 才算驳回：续跑接口已按 {decision: approved|rejected} 校验，
+    走到这里的其他形状只可能来自接口收紧前就中断、直接调引擎的旧路径，按通过处理，不会凭空驳回。
+    """
+    if isinstance(decision, dict) and decision.get("decision") == "rejected":
+        return "rejected"
+    return "approved"
+
+
+def _make_review_node(config: dict, run_id: int, node_id: str, default_ref: str | None = None,
+                      has_reject_branch: bool = False) -> Callable:
+    """人工审核节点：interrupt 暂停，等待外部 resume（{"decision": "approved" | "rejected", "comment"?}）。
+
+    通过：按出边继续。驳回：有驳回分支（has_reject_branch，由 build_workflow 按出边的 when 判断）就走那条边，
+    没有就抛 ReviewRejected 终止整条运行。节点日志在两种结局下都记 success（审批本身完成了），终止原因写在运行记录上。
+    """
     instruction = config.get("instruction", "请审核")
 
     def run(state: WorkflowState) -> dict:
@@ -565,10 +640,15 @@ def _make_review_node(config: dict, run_id: int, node_id: str, default_ref: str 
             _node_failed(rn_id, run_id, node_id, "human_review", e)
             raise
         decision_str = json.dumps(decision, ensure_ascii=False, default=str)
+        verdict = review_verdict(decision)
         out = _finalize_node_output(node_id, decision, config)
         out["review_result"] = decision_str
+        out["review_decisions"] = {node_id: verdict}
         out["steps"] = [f"human_review:{decision_str}"]
         _finish_node(rn_id, "success", decision_str)
+        if verdict == "rejected" and not has_reject_branch:
+            comment = str(decision.get("comment") or "").strip() if isinstance(decision, dict) else ""
+            raise ReviewRejected("审核驳回，流程已终止" + (f"：{comment}" if comment else ""))
         return out
 
     return run
@@ -661,6 +741,38 @@ NODE_BUILDERS = {
 }
 
 
+def _loop_body_first(loop_id: str, loop_target: str | None, start_ids: list[str], edges: list[dict]) -> bool:
+    """循环体是否画在循环节点之前：从开始节点出发、不经过循环节点就能走到回环边的目标，即为"循环体在前"。
+
+    两种画法对"次数"的判定差 1（见 _make_loop_node）。只看图结构、编译时算一次，运行时不再遍历。
+    """
+    if not loop_target:
+        return False
+    adjacency: dict[str, list[str]] = defaultdict(list)
+    for e in edges:
+        adjacency[e.get("from")].append(e.get("to"))
+    seen: set[str] = set()
+    stack = list(start_ids)
+    while stack:
+        current = stack.pop()
+        if current in seen or current == loop_id:
+            continue
+        seen.add(current)
+        stack.extend(adjacency.get(current, []))
+    return loop_target in seen
+
+
+def _branch_mapping(routes: dict[str, str], source_type: str, by_id: dict) -> dict[Hashable, str]:
+    """分支值 → 目标节点。没画（或指向不存在节点）的分支接到 END：流程在这里正常结束。
+
+    2026-12-06 前条件 / 循环边只放画了的分支，路由到没画的分支时 LangGraph 抛 KeyError: 'false'，
+    整条运行失败且报错看不出原因；只画 true 的条件、不画 exit 的循环都是常见写法。
+    标成 dict[Hashable, str]：add_conditional_edges 的形参就是这个类型，dict 的键类型不变（invariant），
+    推导式推出的 dict[str, str] 不能自动兼容。
+    """
+    return {b: routes[b] if routes.get(b) in by_id else END for b in BRANCH_VALUES[source_type][1]}
+
+
 def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None = None,
                    checkpointer: BaseCheckpointSaver | None = None):
     """把数据库 graph JSON（nodes/edges）编译成 LangGraph 可执行图。
@@ -682,6 +794,31 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
     default_refs = branch_predecessors(graph_data)
     join_preds = join_predecessors(graph_data)
 
+    start_ids = [n["id"] for n in nodes if n.get("type") == "start"]
+    end_ids = [n["id"] for n in nodes if n.get("type") == "end"]
+    cond_ids = {n["id"] for n in nodes if n.get("type") == "condition"}
+    loop_ids = {n["id"] for n in nodes if n.get("type") == "loop"}
+    review_ids = {n["id"] for n in nodes if n.get("type") == "human_review"}
+    join_ids = set(join_preds)
+
+    # 先把条件 / 循环 / 审核节点的出边按分支值收集成路由映射，这几类节点的边不直接连，见下方的条件边。
+    # 分支值的取值与未填时的默认值见 validation.BRANCH_VALUES（条件 true / false，循环 loop / exit，
+    # 审核 approved / rejected）；validate_graph 已保证取值合法、每个分支至多一条
+    cond_routes: dict[str, dict[str, str]] = {}
+    loop_routes: dict[str, dict[str, str]] = {}
+    review_routes: dict[str, dict[str, str]] = {}
+    for e in edges:
+        src, dst = e.get("from"), e.get("to")
+        if src in cond_ids:
+            cond_routes.setdefault(src, {})[edge_branch(e, "condition")] = dst
+        elif src in loop_ids:
+            loop_routes.setdefault(src, {})[edge_branch(e, "loop")] = dst
+        elif src in review_ids:
+            review_routes.setdefault(src, {})[edge_branch(e, "human_review")] = dst
+    # 画了驳回分支的审核节点按结论路由；没画的照旧直连出边，驳回时由节点自己终止流程（ReviewRejected）
+    branching_reviews = {rid for rid, routes in review_routes.items() if "rejected" in routes}
+    body_first = {lid: _loop_body_first(lid, routes.get("loop"), start_ids, edges) for lid, routes in loop_routes.items()}
+
     g = StateGraph(WorkflowState)
     for n in nodes:
         ntype, nid, config = n.get("type"), n["id"], n.get("config") or {}
@@ -691,32 +828,20 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
             g.add_node(nid, _guarded(run_id, _make_kb_node(config, run_id, nid, role, default_ref=default_refs.get(nid))))
         elif ntype == "join":
             g.add_node(nid, _guarded(run_id, _make_join_node(config, run_id, nid, join_preds.get(nid, []))))
+        elif ntype == "loop":
+            g.add_node(nid, _guarded(run_id, _make_loop_node(config, run_id, nid, default_ref=default_refs.get(nid),
+                                                             body_first=body_first.get(nid, False))))
+        elif ntype == "human_review":
+            g.add_node(nid, _guarded(run_id, _make_review_node(config, run_id, nid, default_ref=default_refs.get(nid),
+                                                               has_reject_branch=nid in branching_reviews)))
         else:
             builder = NODE_BUILDERS.get(ntype, _make_start_node)
             g.add_node(nid, _guarded(run_id, builder(config, run_id, nid, default_ref=default_refs.get(nid))))
 
-    start_ids = [n["id"] for n in nodes if n.get("type") == "start"]
-    end_ids = [n["id"] for n in nodes if n.get("type") == "end"]
-    cond_ids = {n["id"] for n in nodes if n.get("type") == "condition"}
-    loop_ids = {n["id"] for n in nodes if n.get("type") == "loop"}
-    join_ids = set(join_preds)
-
-    # 先把条件/循环节点的出边按 when 收集成路由映射；这两类节点的边不直接连，见下方条件边/循环边
-    cond_routes: dict[str, dict[str, str]] = {}
-    loop_routes: dict[str, dict[str, str]] = {}
     for e in edges:
         src, dst = e.get("from"), e.get("to")
-        if src in cond_ids:
-            # 条件边的 when 取值：true / false
-            cond_routes.setdefault(src, {})[e.get("when", "true")] = dst
-        elif src in loop_ids:
-            # 循环边的 when 取值：loop（回环）/ exit（退出）
-            loop_routes.setdefault(src, {})[e.get("when", "loop")] = dst
-
-    for e in edges:
-        src, dst = e.get("from"), e.get("to")
-        if src in cond_ids or src in loop_ids:
-            # 条件/循环节点的边已在上面收集，跳过以免重复连接
+        if src in cond_ids or src in loop_ids or src in branching_reviews:
+            # 条件/循环节点与带驳回分支的审核节点的边已在上面收集，跳过以免重复连接
             continue
         if dst in join_ids:
             # 汇聚节点的入边下面按列表一次性连：逐条 add_edge 会让 join 在每条分支完成时各跑一次
@@ -729,31 +854,20 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
         g.add_edge(preds, jid)
 
     for cid, routes in cond_routes.items():
-        # 条件边：按 state.condition_result 路由 true/false；映射里指向不存在节点的出口被过滤掉
-        # 标成 dict[Hashable, str]：add_conditional_edges 的形参就是这个类型，而推导式会推成 dict[str, str]，
-        # dict 的键类型不变（invariant），不能自动兼容。
-        mapping: dict[Hashable, str] = {k: v for k, v in routes.items() if v in by_id}
-        g.add_conditional_edges(
-            cid,
-            # 用默认参数绑定 mapping：lambda 闭包延迟绑定，不绑的话所有条件边会共用最后一份 mapping
-            lambda s, _m=mapping: "true" if s.get("condition_result") else "false",
-            mapping,
-        )
+        # 条件边：按 state.condition_result 路由 true / false（条件节点执行完立刻路由，读到的就是它刚写的结果）
+        g.add_conditional_edges(cid, lambda s: "true" if s.get("condition_result") else "false",
+                                _branch_mapping(routes, "condition", by_id))
 
     for lid, routes in loop_routes.items():
-        config = (by_id[lid].get("config") or {})
-        count = int(config.get("count") or 1)
-        expr = config.get("expression")
-        mapping: dict[Hashable, str] = {k: v for k, v in routes.items() if v in by_id}
+        # 循环边只读循环节点自己写下的判定（loop / exit），不在边上重新求值：
+        # 计数与表达式都在节点里算，边上再算一次就会和节点日志里记的不一致。默认参数绑定避免闭包共享最后一个 lid
+        g.add_conditional_edges(lid, lambda s, _id=lid: (s.get("loop_decisions") or {}).get(_id, "exit"),
+                                _branch_mapping(routes, "loop", by_id))
 
-        def _route(state: WorkflowState, _expr=expr, _count=count) -> str:
-            # 循环边：配了 expression 按表达式决定回环/退出（表达式异常按 false 走 exit），
-            # 否则按 loop_index 是否达到 count 决定；默认参数绑定同上，避免共享最后一次循环配置
-            if _expr:
-                return "loop" if _eval_condition(_expr, state) else "exit"
-            return "loop" if (state.get("loop_index") or 0) < _count else "exit"
-
-        g.add_conditional_edges(lid, _route, mapping)
+    for rid in branching_reviews:
+        # 画了驳回分支的审核节点按结论二选一；没画通过分支（只画了驳回）时，通过就是流程结束
+        g.add_conditional_edges(rid, lambda s, _id=rid: (s.get("review_decisions") or {}).get(_id, "approved"),
+                                _branch_mapping(review_routes[rid], "human_review", by_id))
 
     # 把 start/end 节点接到图的入口与出口；同类型多个时全部接入
     for sid in start_ids:

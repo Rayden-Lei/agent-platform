@@ -79,11 +79,13 @@ export const cancelSnippet = (api: string, id: number) => `# 取消运行中的�
 curl -X POST '${api}/workflows/${id}/runs/123/cancel' \\
   -H 'Authorization: Bearer ${KEY_PLACEHOLDER}'`
 
-export const resumeSnippet = (api: string, id: number) => `# 人工审核续跑：轮询到 status 为 awaiting_review 时，用同一个 run_id 提交决策
+export const resumeSnippet = (api: string, id: number) => `# 人工审核续跑：轮询到 status 为 awaiting_review 时，用同一个 run_id 提交审核结论
+# decision 必填 approved（通过）或 rejected（驳回），comment 选填（≤1000 字）；
+# 驳回且流程没画驳回分支时运行以 cancelled 结束，画了驳回分支则沿驳回分支继续
 curl -X POST '${api}/workflows/${id}/runs/123/resume' \\
   -H 'Authorization: Bearer ${KEY_PLACEHOLDER}' \\
   -H 'Content-Type: application/json' \\
-  -d '{"decision": {"approved": true}}'`
+  -d '{"decision": {"decision": "approved", "comment": "数据核对无误"}}'`
 
 const table = (rows: DocRow[], head: [string, string]) =>
   [`| ${head[0]} | ${head[1]} |`, '|---|---|', ...rows.map((r) => `| \`${r.name}\` | ${r.desc} |`)].join('\n')
