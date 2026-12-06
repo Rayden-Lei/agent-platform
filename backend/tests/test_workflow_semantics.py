@@ -15,6 +15,7 @@ from langgraph.types import Command
 
 from app.db.models import Run, RunNode
 from app.db.session import SessionLocal
+from app.services import run_service
 from app.workflow import engine
 from app.workflow.engine import ReviewRejected, build_workflow
 from app.workflow.validation import validate_graph
@@ -218,6 +219,16 @@ def test_node_log_keeps_output_up_to_limit_and_marks_truncation(monkeypatch):
     assert short == {"data": '"' + "x" * 600 + '"'}  # 600 字超过旧上限 500，现在完整保留
     long = engine._log_payload("y" * 5000)
     assert long["truncated"] is True and long["original_length"] == 5002 and len(long["data"]) == 1000
+
+
+def test_run_detail_exposes_node_log_original_length():
+    """运行详情的节点日志带出原文长度：截断过的给原长度，没截断的为 null —— 页面据此提示"已截断"，
+    此前详情只回 data，截没截过页面无从得知，标题还写着过时的"截断 500 字符"。"""
+    node = RunNode(node_id="n", node_type="code", status="success",
+                   input={"data": "abc"}, output={"data": "y" * 10, "truncated": True, "original_length": 5002})
+    item = run_service._node_dict(node)
+    assert item["input"] == "abc" and item["input_original_length"] is None
+    assert item["output"] == "y" * 10 and item["output_original_length"] == 5002
 
 
 # ---------- 接口层：驳回把运行收尾为 cancelled，续跑请求体要说清楚是通过还是驳回 ----------

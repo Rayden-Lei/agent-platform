@@ -520,12 +520,20 @@ def export_runs_csv(db: Session, user: User, *, run_type: str | None = None, sta
     return _export_stream(filters, id_max, sort, names)
 
 
+def _original_length(snapshot: dict | None) -> int | None:
+    """快照被引擎截断过时返回原文长度，没截断（或是旧数据没有标记）返回 None。"""
+    snapshot = snapshot or {}
+    return snapshot.get("original_length") if snapshot.get("truncated") else None
+
+
 def _node_dict(n: RunNode) -> dict:
-    """节点日志：输入输出是引擎截断到 500 字符的文本快照（{"data": "..."}），耗时由起止时间算。"""
+    """节点日志：输入输出是引擎写的 JSON 文本快照（{"data": "..."}，超过 WORKFLOW_NODE_LOG_MAX_CHARS 截断），
+    *_original_length 非空表示被截断过、值是原文长度，页面据此提示；耗时由起止时间算。"""
     duration = int((n.finished_at - n.started_at).total_seconds() * 1000) if n.started_at and n.finished_at else None
     return {
         "id": n.id, "node_id": n.node_id, "node_type": n.node_type, "status": n.status, "error": n.error,
         "input": (n.input or {}).get("data"), "output": (n.output or {}).get("data"),
+        "input_original_length": _original_length(n.input), "output_original_length": _original_length(n.output),
         "started_at": _iso(n.started_at), "finished_at": _iso(n.finished_at), "duration_ms": duration,
     }
 

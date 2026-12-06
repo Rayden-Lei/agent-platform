@@ -37,8 +37,10 @@ export interface RunNodeRow {
   node_type: string
   status: string
   error: string | null
-  input: string | null // 引擎截断到 500 字符的文本快照
+  input: string | null // 引擎写的 JSON 文本快照，超过 WORKFLOW_NODE_LOG_MAX_CHARS（默认 2 万字）截断
   output: string | null
+  input_original_length: number | null // 非空 = 输入被截断过，值是原文长度
+  output_original_length: number | null
   started_at: string | null
   finished_at: string | null
   duration_ms: number | null
