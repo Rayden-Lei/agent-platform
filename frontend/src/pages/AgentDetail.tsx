@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { MessageSquare, Pencil, Rocket, Share2, Trash2 } from 'lucide-react'
+import { Copy, MessageSquare, Pencil, Rocket, Share2, Trash2 } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { deleteAgent, getAgent, listApiKeys, offlineAgent, publishAgent } from '../api'
+import { deleteAgent, duplicateAgent, getAgent, listApiKeys, offlineAgent, publishAgent } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { usePublicBaseUrl } from '../hooks/usePublicBaseUrl'
 import { useApiKeyScopeOptions } from '../hooks/useApiKeyScopeOptions'
@@ -35,6 +35,7 @@ export default function AgentDetail() {
   const agentId = Number(id)
   const { data: agent, loading, error, reload } = useAsyncData(() => getAgent(agentId), [agentId], { errorText: '加载智能体失败' })
   const [publishOpen, setPublishOpen] = useState(false)
+  const [duplicating, setDuplicating] = useState(false)
   const { baseUrl, configured: baseUrlConfigured } = usePublicBaseUrl()
   const keys = useAsyncData(() => listApiKeys({ agent_id: agentId, page: 1, page_size: 50 }), [agentId], { errorText: '加载密钥失败' })
   const [keyFormOpen, setKeyFormOpen] = useState(false)
@@ -56,6 +57,17 @@ export default function AgentDetail() {
   }
   const remove = async () => {
     try { await deleteAgent(agentId); toast.success('已删除'); navigate('/agents') } catch (e) { toast.error(errorText(e, '删除失败')) }
+  }
+  // 复制：只复制草稿配置，副本是草稿态（AG-13）；成功后跳副本的装配页
+  const duplicate = async () => {
+    if (duplicating) return
+    setDuplicating(true)
+    try {
+      const copy = await duplicateAgent(agentId)
+      toast.success(`已复制为「${copy.name}」`)
+      navigate(`/agents/${copy.id}/edit`)
+    } catch (e) { toast.error(errorText(e, '复制失败')) }
+    finally { setDuplicating(false) }
   }
 
   return (
@@ -101,6 +113,10 @@ export default function AgentDetail() {
             )}
             <Button variant="secondary" size="md" onClick={() => navigate(`/agents/${agent.id}/edit`)}>
               <Pencil className="size-3.5" />编辑
+            </Button>
+            {/* 复制：只复制草稿配置，副本是草稿态（AG-13）。请求中禁用，防连点复制出多份 */}
+            <Button variant="secondary" size="md" disabled={duplicating} onClick={duplicate}>
+              <Copy className="size-3.5" />复制
             </Button>
             <InlineConfirm message="确定删除？会话、消息与运行记录会一并删除" danger onConfirm={remove}>
               <Button variant="danger" size="md"><Trash2 className="size-3.5" />删除</Button>

@@ -104,3 +104,5 @@ export const getAgentVersions = (id: number, params?: PageQuery) => get<Page<Age
 export const restoreAgentVersion = (id: number, versionId: number) => post<AgentRow>(`/agents/${id}/versions/${versionId}/restore`)
 // 回滚上线：用该版本快照生成新版本并立即上线，草稿不动
 export const rollbackAgent = (id: number, versionId: number) => post<AgentPublishResult>(`/agents/${id}/rollback/${versionId}`)
+// 复制智能体（AG-13）：只复制草稿配置，副本是草稿态、名称加"副本"；返回体与新建一致
+export const duplicateAgent = (id: number) => post<AgentRow>(`/agents/${id}/duplicate`)

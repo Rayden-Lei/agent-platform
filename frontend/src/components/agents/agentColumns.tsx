@@ -1,4 +1,4 @@
-import { History, MessageSquare } from 'lucide-react'
+import { Copy, History, MessageSquare } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import type { AgentRow } from '../../api'
 import type { DataColumn, SortState } from '../table/DataTable'
@@ -17,10 +17,12 @@ interface Options {
   onChat: (a: AgentRow) => void
   onPublish: (a: AgentRow) => void
   onEdit: (a: AgentRow) => void
+  onDuplicate: (a: AgentRow) => void
   onDelete: (a: AgentRow) => void
+  duplicatingId?: number | null // 正在复制的行 ID：复制进行中所有行的"复制"都禁用（一次只复制一个，防连点复制出多份）
 }
 
-export function buildAgentColumns({ onChat, onPublish, onEdit, onDelete }: Options): DataColumn<AgentRow>[] {
+export function buildAgentColumns({ onChat, onPublish, onEdit, onDuplicate, onDelete, duplicatingId }: Options): DataColumn<AgentRow>[] {
   return [
     { key: 'id', header: 'ID', width: 64, sortable: true, cell: (r) => <span style={{ color: 'var(--fg-muted)' }}>{r.id}</span> },
     {
@@ -82,7 +84,7 @@ export function buildAgentColumns({ onChat, onPublish, onEdit, onDelete }: Optio
       cell: (r) => <TimeCell value={r.updated_at} />,
     },
     {
-      key: 'actions', header: '操作', width: 250, pinRight: true,
+      key: 'actions', header: '操作', width: 310, pinRight: true,
       cell: (r) => (
         <span className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
           <Button size="sm" variant="ghost" icon={<MessageSquare />} disabled={r.status !== 'published'} onClick={() => onChat(r)}>对话</Button>
@@ -92,6 +94,8 @@ export function buildAgentColumns({ onChat, onPublish, onEdit, onDelete }: Optio
             </Button>
           )}
           <Button size="sm" variant="secondary" icon={<History />} onClick={() => onEdit(r)}>编辑</Button>
+          {/* 复制只复制草稿配置，副本是草稿态（AG-13） */}
+          <Button size="sm" variant="secondary" icon={<Copy />} disabled={duplicatingId != null} onClick={() => onDuplicate(r)}>{duplicatingId === r.id ? '复制中…' : '复制'}</Button>
           <InlineConfirm message="确定删除？会话、消息与运行记录会一并删除" danger onConfirm={() => onDelete(r)}>
             <Button size="sm" variant="danger">删除</Button>
           </InlineConfirm>

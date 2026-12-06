@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { toast } from "sonner"
 import { Plus, Bot } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { batchAgents, deleteAgent, getAgent, listAgents, listModels, OPTIONS_PAGE, publishAgent, type AgentDetail, type AgentRow } from '../api'
+import { batchAgents, deleteAgent, duplicateAgent, getAgent, listAgents, listModels, OPTIONS_PAGE, publishAgent, type AgentDetail, type AgentRow } from '../api'
 import { usePagedList } from '../hooks/usePagedList'
 import { useQueryState } from '../hooks/useQueryState'
 import { useBatchAction } from '../hooks/useBatchAction'
@@ -29,6 +29,7 @@ export default function Agents() {
   // 模型下拉的选项：取不到不阻塞列表，但筛选条要说明（原来静默成空数组，看起来像"系统里没有模型"）
   const models = useAsyncData(async () => (await listModels(OPTIONS_PAGE)).items, [], { errorText: '加载模型列表失败' })
   const [publishing, setPublishing] = useState<AgentDetail | null>(null)
+  const [duplicatingId, setDuplicatingId] = useState<number | null>(null)
   const list = usePagedList<AgentRow>(listAgents, {
     filters,
     selectable: true,
@@ -40,6 +41,17 @@ export default function Agents() {
     try { await fn(); list.reload() } catch (e) { toast.error(errorText(e, fallback)) }
   }
   const openPublish = (a: AgentRow) => getAgent(a.id).then(setPublishing).catch((e) => toast.error(errorText(e, '加载智能体失败')))
+  // 复制：成功后跳副本的装配页（副本是草稿态，改完再发布）
+  const duplicate = async (a: AgentRow) => {
+    if (duplicatingId !== null) return
+    setDuplicatingId(a.id)
+    try {
+      const copy = await duplicateAgent(a.id)
+      toast.success(`已复制为「${copy.name}」`)
+      navigate(`/agents/${copy.id}/edit`)
+    } catch (e) { toast.error(errorText(e, '复制失败')) }
+    finally { setDuplicatingId(null) }
+  }
   const onPublish = async (note?: string) => {
     if (!publishing) return
     try {
@@ -54,9 +66,11 @@ export default function Agents() {
     onChat: (a) => navigate(`/chat?target=${a.id}`),
     onPublish: openPublish,
     onEdit: (a) => navigate(`/agents/${a.id}/edit`),
+    onDuplicate: duplicate,
     onDelete: (a) => act(() => deleteAgent(a.id), '删除失败'),
+    duplicatingId,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [list.sort])
+  }), [list.sort, duplicatingId])
   const nameOf = (id: number) => list.items.find((a) => a.id === id)?.name
 
   return (

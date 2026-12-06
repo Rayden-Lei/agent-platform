@@ -125,3 +125,10 @@ def restore_version(agent_id: int, version_id: int, db: Session = Depends(get_db
 def rollback_agent(agent_id: int, version_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """回滚上线：用该版本快照生成新版本并置为线上，草稿不动；与线上一致时 unchanged。"""
     return agent_service.rollback_agent(db, agent_id, version_id, user)
+
+
+@router.post("/{agent_id}/duplicate", response_model=AgentOut)
+def duplicate_agent(agent_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """复制智能体（AG-13）：只复制草稿配置，不复制版本、会话、运行；副本是草稿态、名称加"副本"。
+    返回体与新建成功一致（同一个序列化函数），前端拿它跳副本的装配页。"""
+    return agent_service.duplicate_agent(db, agent_id, user)

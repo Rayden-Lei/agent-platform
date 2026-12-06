@@ -15,6 +15,10 @@ from app.services import api_key_service, kb_service, run_service
 
 SORTABLE = {"id": Agent.id, "name": Agent.name, "status": Agent.status, "version": Agent.version, "updated_at": Agent.updated_at}
 
+# 副本名后缀与 agents.name 列宽、AgentIn.name 的 max_length 一致（都是 128）
+DUPLICATE_SUFFIX = " 副本"
+NAME_MAX_LENGTH = 128
+
 
 class _Related:
     """一页智能体的关联信息：模板版本、模型名、模板名、创建人、线上快照、最近 7 天运行数与最近运行时间，各一次查询。"""
@@ -228,6 +232,53 @@ def create_agent(db: Session, data: AgentIn, user: User) -> dict:
     db.commit()
     db.refresh(a)
     return _single_out(db, a)
+
+
+def _duplicate_name(name: str) -> str:
+    """副本名：原名 + " 副本"。总长超过 128（agents.name 列宽与 AgentIn.name 的上限）时截原名，
+    保证后缀一定在 —— 名字被截掉后缀就看不出是副本了。"""
+    base = name or ""
+    if len(base) + len(DUPLICATE_SUFFIX) <= NAME_MAX_LENGTH:
+        return base + DUPLICATE_SUFFIX
+    return base[: NAME_MAX_LENGTH - len(DUPLICATE_SUFFIX)] + DUPLICATE_SUFFIX
+
+
+def duplicate_agent(db: Session, agent_id: int, user: User) -> dict:
+    """复制智能体（AG-13，docs/15 第 4 批）：只复制**草稿配置**，不复制版本、会话、运行、分享与 API Key 作用域。
+
+    复制的是草稿不是线上版本：复制动作发生在编辑场景，用户要的是"我现在看到的这份配置"。
+    副本是草稿态（status=draft、version=1、published_version / published_at 为空），还没被任何人审过，
+    直接对外可见是危险的 —— 与工作流复制（duplicate_workflow）同一口径。
+
+    复制前走与新建同一套校验（validate_agent_config + _check_new_kbs_visible，existing 传空）：
+    复制人看不到的知识库、已停用或已删除的模型一律 400 / 404，不落库。
+    提示词模板：保持原来的 prompt_template_id / prompt_template_version / prompt_variables 三个字段，
+    system_prompt 原样复制（不重新渲染 —— 重新渲染会让变量缺失时报错、也会把当时的模板版本改掉）。
+    """
+    src = get_agent(db, agent_id)
+    validate_agent_config(db, src.model_id, src.tool_ids or [], src.kb_ids or [], src.skill_ids or [])
+    _check_new_kbs_visible(db, src.kb_ids or [], [], user.role)
+    copy = Agent(
+        name=_duplicate_name(src.name),
+        description=src.description,
+        system_prompt=src.system_prompt,
+        model_id=src.model_id,
+        params=dict(src.params or {}),
+        kb_ids=list(src.kb_ids or []),
+        tool_ids=list(src.tool_ids or []),
+        skill_ids=list(src.skill_ids or []),
+        prompt_template_id=src.prompt_template_id,
+        prompt_template_version=src.prompt_template_version,
+        prompt_variables=dict(src.prompt_variables or {}),
+        status="draft",
+        version=1,
+        created_by=user.id,
+    )
+    db.add(copy)
+    db.flush()  # 只 flush 拿主键，不提交：序列化失败时事务回滚，不留半成品
+    result = _single_out(db, copy)
+    record_audit(db, user, "create", "agent", copy.id, detail={"name": copy.name, "duplicated_from": src.id})
+    return result
 
 
 def get_agent(db: Session, agent_id: int) -> Agent:
