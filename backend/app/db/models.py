@@ -269,6 +269,9 @@ class Document(Base):
     resume_offset: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 本次处理从第几片接着做（续处理时非 0）
     # 文档启停（docs/15 KB-04）：停用的文档整篇不参与检索，但切片与进度都保留，随时可再启用。
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # 分段规则快照（docs/15 KB-05）：process 接口按用户规则处理时写入，续处理 / 重新解析都读它，
+    # 避免知识库参数被改后总数对不上而整篇重做。NULL = 老上传方式或改造前的文档，按知识库当前参数 + 默认规则处理。
+    chunk_rules: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
 class DocumentChunk(Base):

@@ -167,7 +167,7 @@ def test_empty_pdf_marks_document_failed(monkeypatch, kb_doc):
 
     _, doc_id = kb_doc
     monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "wb").close())
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": "", "meta": {"type": "pdf"}}])
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": "", "meta": {"type": "pdf"}}])
 
     def _embed(*a, **kw):
         raise AssertionError("0 切片不应调用向量服务")

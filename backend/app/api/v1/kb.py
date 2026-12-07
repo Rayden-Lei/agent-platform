@@ -4,6 +4,7 @@
 知识库对当前角色不可见时一律 404「知识库不存在」，列表里也看不到。文档解析在后台任务中异步执行。
 """
 
+import threading
 from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import quote
@@ -15,18 +16,23 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.core.batch import BatchIn, run_batch
+from app.core.batch import BATCH_MAX_IDS, BatchIn, run_batch
 from app.core.deps import require_roles
+from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, id_list_param, page_params, sort_params, time_range
 from app.db.models import User
 from app.db.session import get_db
+from app.rag.chunk_rules import ChunkRules
 from app.rag.pipeline import schedule_processing
 from app.services import chunk_service, kb_service
 
 router = APIRouter(prefix="/knowledge-bases", tags=["kb"])
 
-DocStatus = Literal["uploading", "parsing", "chunking", "ready", "failed"]
+DocStatus = Literal["pending", "uploading", "parsing", "chunking", "ready", "failed"]
 KbRole = Literal["admin", "developer", "caller"]
+
+# 导入预览的并发闸门（docs/15 KB-05）：最多同时 2 个，满了直接 429，不排队占请求线程
+_preview_slots = threading.BoundedSemaphore(kb_service.PREVIEW_SLOTS)
 
 
 class KnowledgeBaseUpdateIn(BaseModel):
@@ -118,6 +124,26 @@ class ChunkBatchIn(BatchIn[Literal["enable", "disable", "delete"]]):
     """切片批量：action 只接受 enable / disable / delete，其余值 422。"""
 
 
+class PreviewIn(BaseModel):
+    """导入预览请求体：一条分段规则（ChunkRules 严格模型，字段越界 / 多余字段 422）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    chunk_rules: ChunkRules
+
+
+class ProcessIn(BaseModel):
+    """按规则处理待处理文档：doc_ids 上限与去重沿用 BatchIn 口径，每篇带同一份规则快照。"""
+
+    model_config = ConfigDict(extra="forbid")
+    doc_ids: list[int] = Field(min_length=1, max_length=BATCH_MAX_IDS)
+    chunk_rules: ChunkRules
+
+    def unique_ids(self) -> list[int]:
+        """去重且保序（与 BatchIn.unique_ids 同一口径）。"""
+        seen: set[int] = set()
+        return [doc_id for doc_id in self.doc_ids if not (doc_id in seen or seen.add(doc_id))]
+
+
 @router.get("")
 def list_kbs(
     params: PageParams = Depends(page_params),
@@ -187,11 +213,16 @@ def delete_kb(kb_id: int, db: Session = Depends(get_db), user: User = Depends(re
 async def upload_document(
     kb_id: int,
     file: UploadFile = File(...),
+    auto_process: bool = Query(True, description="false 时只上传为待处理（pending），不排队，供导入向导先预览再处理"),
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "developer")),
 ):
     """上传文档（docs/04 4.8）：文件名只保留最后一段并清洗，扩展名须在上传策略的白名单内（400），
-    超过 KB_UPLOAD_MAX_MB 413；这些都在写 MinIO、建文档行之前拒绝。"""
+    超过 KB_UPLOAD_MAX_MB 413；这些都在写 MinIO、建文档行之前拒绝。
+
+    2026-12-07 起支持两阶段导入（docs/15 KB-05）：auto_process=false 建成 pending、不排队，
+    交给 POST /{kb_id}/documents/process 按规则处理；返回体形状不变。
+    """
     name, ext = await run_in_threadpool(kb_service.check_upload, db, kb_id, user, file.filename, file.size)
     # 先把上传流落到临时文件，再流式传给 MinIO。
     # 之前是"整块读进内存 → bytes 传给 MinIO"：一次上传里同时存在请求体、bytearray、
@@ -202,9 +233,10 @@ async def upload_document(
     # 存 MinIO 是阻塞 IO（几十 MB 的文件走公网要几十秒），必须挪出事件循环 ——
     # 写在 async 路由里会占住整个进程：2026-09-06 一次上传卡了 436 秒，期间所有接口都不响应，页面看着像服务挂了
     doc = await run_in_threadpool(kb_service.create_document_from_path, db, kb_id, user, name, ext, tmp_path,
-                                  file.content_type or "application/octet-stream")
-    # 解析 / 分块 / 向量化放入后台任务异步执行，接口先返回文档记录，前端轮询 status
-    schedule_processing(doc.id)
+                                  file.content_type or "application/octet-stream", pending=not auto_process)
+    # 解析 / 分块 / 向量化放入后台任务异步执行，接口先返回文档记录，前端轮询 status；pending 不排队等 process
+    if auto_process:
+        schedule_processing(doc.id)
     return {"id": doc.id, "kb_id": kb_id, "name": name, "file_type": doc.file_type, "status": doc.status}
 
 
@@ -270,6 +302,22 @@ def get_document(kb_id: int, doc_id: int, db: Session = Depends(get_db), user: U
     return kb_service.get_document(db, kb_id, doc_id, user)
 
 
+@router.post("/{kb_id}/documents/{doc_id}/preview")
+def preview_document(kb_id: int, doc_id: int, data: PreviewIn, db: Session = Depends(get_db),
+                     user: User = Depends(require_roles("admin", "developer"))):
+    """按分段规则预览切出来的前 50 片（docs/15 KB-05）：任意状态的文档都能预览，不落库、不改文档、不写审计。
+
+    解析整篇文件，进程内最多同时跑 kb_service.PREVIEW_SLOTS 个；满了直接 429（非阻塞取信号量，不排队）。
+    解析失败 400 带可读原因；知识库不可见或文档不属于该库 404。
+    """
+    if not _preview_slots.acquire(blocking=False):
+        raise BizError(429, "预览请求较多，请稍后再试")
+    try:
+        return kb_service.preview_document(db, kb_id, doc_id, data.chunk_rules, user)
+    finally:
+        _preview_slots.release()
+
+
 @router.put("/{kb_id}/documents/{doc_id}")
 def update_document(kb_id: int, doc_id: int, data: DocumentUpdateIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """文档启停（docs/15 KB-04）：停用后整篇不参与检索，切片与处理进度保留；写审计 enable / disable。"""
@@ -309,6 +357,30 @@ def batch_documents(kb_id: int, data: DocumentBatchIn,  db: Session = Depends(ge
         doc = kb_service.apply_document_batch_action(db, kb_id, doc_id, data.action, user)
         if doc is not None:
             queued.append(doc.id)
+
+    result = run_batch(db, data.unique_ids(), _apply)
+    for doc_id in queued:
+        schedule_processing(doc_id)
+    return result
+
+
+# 固定路径必须声明在 /{doc_id} 之前
+@router.post("/{kb_id}/documents/process")
+def process_documents(kb_id: int, data: ProcessIn, db: Session = Depends(get_db),
+                      user: User = Depends(require_roles("admin", "developer"))):
+    """按规则处理 pending 文档（docs/15 KB-05 两阶段导入）：逐条独立，返回 {succeeded, failed}。
+
+    每篇用带前置条件的 UPDATE（pending → uploading）写状态与规则快照，影响 0 行就进 failed
+    「文档不在待处理状态」—— 防连点重复排队，也不把已按别的规则处理过的文档重排一遍。
+    提交之后才排队（schedule_processing），后台线程才能读到 uploading 与快照。
+    知识库不可见整个请求 404，不逐条报失败（与批量删除 / 重新解析同口径）。
+    """
+    kb_service.get_kb(db, kb_id, user.role)
+    queued: list[int] = []
+
+    def _apply(doc_id: int) -> None:
+        kb_service.prepare_process(db, kb_id, doc_id, data.chunk_rules, user)
+        queued.append(doc_id)
 
     result = run_batch(db, data.unique_ids(), _apply)
     for doc_id in queued:

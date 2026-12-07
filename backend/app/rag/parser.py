@@ -6,8 +6,13 @@ import subprocess
 logger = logging.getLogger(__name__)
 
 
-def parse_document(file_path: str, file_type: str) -> list:
-    """按文件类型解析，返回 [{content, meta}] 片段列表。"""
+def parse_document(file_path: str, file_type: str, rules=None, warnings: list | None = None) -> list:
+    """按文件类型解析，返回 [{content, meta}] 片段列表。
+
+    rules 是可选的分段规则（app.rag.chunk_rules.ChunkRules）：表格类型据此决定表头行、工作表与行标识列；
+    其他类型不受影响（标题层级 / 清洗 / 合并都在分片阶段做）。rules 为 None 时行为与改造前一致。
+    warnings 传入列表时收集可读提示（工作表名不存在、行标识列不在表头）。
+    """
     ext = (file_type or "").lower().lstrip(".")
     if ext in ("txt",):
         return parse_text(file_path)
@@ -18,7 +23,7 @@ def parse_document(file_path: str, file_type: str) -> list:
     if ext == "docx":
         return parse_docx(file_path)
     if ext in ("csv", "xlsx"):  # .xls 是老格式，openpyxl 读不了；上传时已拒绝（kb_service.check_upload）
-        return parse_table(file_path, ext)
+        return parse_table(file_path, ext, rules=rules, warnings=warnings)
     if ext in ("png", "jpg", "jpeg", "webp", "bmp"):
         return parse_image(file_path)
     raise ValueError(f"不支持的文件类型: {file_type}")
@@ -138,39 +143,76 @@ def _docx_table_segments(table, table_no: int, heading: str) -> list:
     return result
 
 
-def parse_table(file_path: str, ext: str) -> list:
-    """表格(csv/xlsx)：首行作列名，每行拼成 "列名: 值 | ..." 片段并记录行号 row（从 2 起）。
+def parse_table(file_path: str, ext: str, rules=None, warnings: list | None = None) -> list:
+    """表格(csv/xlsx)：表头行作列名，每行拼成 "列名: 值 | ..." 片段并记录真实行号 row。
 
     csv 用 _read_text 读取（UTF-8 / GBK 都认，带 BOM 也行）；xlsx 用 read_only 模式降低内存占用，
     并遍历全部工作表（只读 wb.active 会把其余表的行整块丢掉），每片 meta 记 sheet。
+
+    rules（可选）支持三件事：table_header_row 指定第几行是表头（之前的行跳过，meta.row 仍是文件里的真实行号）、
+    table_sheets 只解析这些工作表（不存在的表名逐个进 warnings）、table_key_column 校验是否在表头里
+    （找不到就往 warnings 记一条"已按首列处理"；挪到行首是分片阶段的事）。
     """
+    header_row = getattr(rules, "table_header_row", 1) or 1
+    wanted_sheets = getattr(rules, "table_sheets", None)
+    key_column = getattr(rules, "table_key_column", None)
     if ext == "csv":
         rows = [row for row in csv.reader(io.StringIO(_read_text(file_path), newline=""))]
-        result = _table_row_segments(rows)
+        if key_column and not _header_has(rows, header_row, key_column):
+            _warn_once(warnings, f"行标识列「{key_column}」不在表头中，已按首列处理")
+        result = _table_row_segments(rows, header_row=header_row)
     else:
         import openpyxl
 
         wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
         if not wb.worksheets:  # 工作簿里一张表都没有（删光了或文件损坏），读下去没有可解析内容
             raise ValueError("Excel 没有可读的工作表")
+        if wanted_sheets:
+            titles = [ws.title for ws in wb.worksheets]
+            for name in wanted_sheets:
+                if name not in titles:
+                    _warn_once(warnings, f"工作表「{name}」不在工作簿中，已跳过")
+            selected = [ws for ws in wb.worksheets if ws.title in set(wanted_sheets)]
+            if not selected:
+                raise ValueError("选中的工作表都不存在")
+        else:
+            selected = wb.worksheets
         result = []
-        for ws in wb.worksheets:
+        for ws in selected:
             rows = [[("" if c.value is None else str(c.value)) for c in row] for row in ws.iter_rows()]
             if not any(val.strip() for row in rows for val in row):
                 continue  # 整张表没有非空单元格（空 sheet）：跳过，不产生占位片段
-            result.extend(_table_row_segments(rows, sheet=ws.title))
+            if key_column and not _header_has(rows, header_row, key_column):
+                _warn_once(warnings, f"行标识列「{key_column}」不在表头中，已按首列处理")
+            result.extend(_table_row_segments(rows, sheet=ws.title, header_row=header_row))
 
     return result or [{"content": "", "meta": {"type": "table"}}]
 
 
-def _table_row_segments(rows: list, sheet: str | None = None) -> list:
-    """首行作表头，其余每行一个 "列名: 值 | ..." 片段；整行都空的行跳过。"""
-    if not rows:
+def _header_has(rows: list, header_row: int, key_column: str) -> bool:
+    """行标识列是否在表头里（按单元格去空白比较）：不在时由分片阶段退回首列。"""
+    if len(rows) < header_row:
+        return True  # 连表头都没有：没有可校验的表头，不重复报"列不在表头"
+    return key_column in {(cell or "").strip() for cell in rows[header_row - 1]}
+
+
+def _warn_once(warnings: list | None, message: str) -> None:
+    """同一条提示只记一次（多工作表的表格里行标识列缺失会在每张表上重复命中）。"""
+    if warnings is not None and message not in warnings:
+        warnings.append(message)
+
+
+def _table_row_segments(rows: list, sheet: str | None = None, header_row: int = 1) -> list:
+    """header_row 行作表头，其余每行一个 "列名: 值 | ..." 片段；整行都空的行跳过。
+
+    meta.row 是文件里的真实行号（表头前的行跳过但计数照旧），页面上"第几行"才对得上原文件。
+    """
+    if not rows or len(rows) < header_row:
         return []
-    header = rows[0]
+    header = rows[header_row - 1]
     extra = {"sheet": sheet} if sheet is not None else {}
     result = []
-    for idx, row in enumerate(rows[1:], start=2):
+    for idx, row in enumerate(rows[header_row:], start=header_row + 1):
         parts = []
         for i in range(min(len(header), len(row))):
             val = (row[i] or "").strip()

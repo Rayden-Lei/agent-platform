@@ -49,20 +49,31 @@ def _ingest_slot() -> threading.Semaphore:
         return _ingest_slots
 
 
-def _text_splitter(chunk_size: int, chunk_overlap: int) -> RecursiveCharacterTextSplitter:
-    """通用递归分片器：分隔符按中文习惯配置（段落/句/逗号优先级，见 _CN_SEPARATORS）。"""
-    return RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap, separators=_CN_SEPARATORS)
+def _text_splitter(chunk_size: int, chunk_overlap: int, separators: list | None = None) -> RecursiveCharacterTextSplitter:
+    """通用递归分片器：分隔符按中文习惯配置（段落/句/逗号优先级，见 _CN_SEPARATORS）。
+
+    separators 由调用方给时用它（用户配置的分段规则），否则用默认。is_separator_regex 保持默认 False：
+    用户填的 "." "*" 是字面量分隔符，不能被当成正则。末尾的空串保证任何片段都切得下来。
+    """
+    return RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap,
+                                          separators=separators or _CN_SEPARATORS, is_separator_regex=False)
 
 
-def chunk_segments(segments: list, file_type: str, chunk_size: int, chunk_overlap: int) -> list:
-    """按文件类型对解析片段做差异化分片。"""
+def chunk_segments(segments: list, file_type: str, chunk_size: int, chunk_overlap: int, rules=None) -> list:
+    """按文件类型对解析片段做差异化分片。
+
+    rules（可选 ChunkRules）带来可配置的标题层级、分隔符与表格行标识列；None 时与改造前逐字节一致。
+    文档处理与预览都经 chunk_rules.build_chunks 调用它，不另写一份。
+    """
     ext = (file_type or "").lower().lstrip(".")
+    separators = [*rules.separators, ""] if rules is not None else _CN_SEPARATORS
+    heading_levels = getattr(rules, "markdown_heading_levels", 3) or 3
     chunks = []
 
     if ext in ("md", "markdown"):
         # Markdown：按标题层级分片，保留标题
         splitter = MarkdownHeaderTextSplitter(
-            headers_to_split_on=[("#", "h1"), ("##", "h2"), ("###", "h3")],
+            headers_to_split_on=[("#" * level, f"h{level}") for level in range(1, heading_levels + 1)],
             strip_headers=False,
         )
         for seg in segments:
@@ -74,38 +85,42 @@ def chunk_segments(segments: list, file_type: str, chunk_size: int, chunk_overla
                         continue
                     # 单个标题小节超过 chunk_size（如一个 6000 字的长节）：再用与纯文本相同的长度切分，
                     # 否则整节会变成一个远超 chunk_size 的切片，检索命中后塞爆上下文。
-                    for sc in _text_splitter(chunk_size, chunk_overlap).split_text(mc.page_content):
+                    for sc in _text_splitter(chunk_size, chunk_overlap, separators).split_text(mc.page_content):
                         chunks.append({"content": sc, "meta": meta})
             except Exception as e:
                 # 标题结构异常（如代码块里的 # 导致解析失败）时退回通用切片，不影响整篇入库
                 logger.warning("Markdown 按标题分片失败，退回通用切片：%s", e)
-                for sc in _text_splitter(chunk_size, chunk_overlap).split_text(seg["content"]):
+                for sc in _text_splitter(chunk_size, chunk_overlap, separators).split_text(seg["content"]):
                     chunks.append({"content": sc, "meta": seg["meta"]})
     elif ext == "pdf":
         # PDF：按页再按段落切片，保留页码
-        splitter = _text_splitter(chunk_size, chunk_overlap)
+        splitter = _text_splitter(chunk_size, chunk_overlap, separators)
         for seg in segments:
             for sc in splitter.split_text(seg["content"]):
                 chunks.append({"content": sc, "meta": seg["meta"]})
     elif ext == "docx":
         # Word：按段落切片，保留标题上下文
-        splitter = _text_splitter(chunk_size, chunk_overlap)
+        splitter = _text_splitter(chunk_size, chunk_overlap, separators)
         for seg in segments:
             for sc in splitter.split_text(seg["content"]):
                 chunks.append({"content": sc, "meta": seg["meta"]})
     elif ext in ("csv", "xlsx", "xls"):
-        # 表格：按行分片（每行一个语义单元，保留列名）；超长行按字段边界再切，每片带上首列作为行标识
+        # 表格：按行分片（每行一个语义单元，保留列名）；超长行按字段边界再切，每片带上行标识列（默认首列）
         for seg in segments:
-            chunks.extend(split_table_row(seg, chunk_size, chunk_overlap))
+            if rules is None:
+                chunks.extend(split_table_row(seg, chunk_size, chunk_overlap))
+            else:
+                chunks.extend(split_table_row(seg, chunk_size, chunk_overlap,
+                                              key_column=rules.table_key_column, separators=separators))
     elif ext in ("png", "jpg", "jpeg", "webp", "bmp"):
         # 图片：OCR 文字按段落切片
-        splitter = _text_splitter(chunk_size, chunk_overlap)
+        splitter = _text_splitter(chunk_size, chunk_overlap, separators)
         for seg in segments:
             for sc in splitter.split_text(seg["content"]):
                 chunks.append({"content": sc, "meta": seg["meta"]})
     else:
         # 纯文本：通用段落切片
-        splitter = _text_splitter(chunk_size, chunk_overlap)
+        splitter = _text_splitter(chunk_size, chunk_overlap, separators)
         for seg in segments:
             for sc in splitter.split_text(seg["content"]):
                 chunks.append({"content": sc, "meta": seg["meta"]})
@@ -113,10 +128,17 @@ def chunk_segments(segments: list, file_type: str, chunk_size: int, chunk_overla
     return [c for c in chunks if c["content"].strip()]
 
 
-def split_table_row(seg: dict, chunk_size: int, chunk_overlap: int) -> list:
-    """表格行超过 chunk_size 时按字段边界切成多片，每片都以首列（如"标题: 紫杉醇注射液"）开头，保证独立可读；
-    单个字段就超长的（如说明书里的"注意事项"）再用通用分片器切，续片标 "字段名(续)"。meta 保留行号并加 part 序号。"""
+def split_table_row(seg: dict, chunk_size: int, chunk_overlap: int, key_column: str | None = None,
+                    separators: list | None = None) -> list:
+    """表格行超过 chunk_size 时按字段边界切成多片，每片都以行标识列（如"标题: 紫杉醇注射液"）开头，保证独立可读；
+    单个字段就超长的（如说明书里的"注意事项"）再用通用分片器切，续片标 "字段名(续)"。meta 保留行号并加 part 序号。
+
+    key_column 是行标识列的表头名（ChunkRules.table_key_column）：不为空时把该列挪到最前、每片都以它开头；
+    None 或行里没有这一列时沿用首列（改造前的行为）。
+    """
     content = seg["content"]
+    if key_column:
+        content = _move_key_field_first(content, key_column)
     if len(content) <= chunk_size:
         return [{"content": content, "meta": seg["meta"]}]
     parts = content.split(_FIELD_SEP)
@@ -138,7 +160,7 @@ def split_table_row(seg: dict, chunk_size: int, chunk_overlap: int) -> list:
             label, _, value = part.partition(": ")
             if not value:
                 label, value = "内容", part
-            for i, sub in enumerate(_text_splitter(budget - len(label) - 6, chunk_overlap).split_text(value)):
+            for i, sub in enumerate(_text_splitter(budget - len(label) - 6, chunk_overlap, separators).split_text(value)):
                 pieces.append(f"{key}{_FIELD_SEP}{label}{'(续)' if i else ''}: {sub}")
             continue
         if group and len(_FIELD_SEP.join(group + [part])) > budget:
@@ -148,6 +170,18 @@ def split_table_row(seg: dict, chunk_size: int, chunk_overlap: int) -> list:
     if not pieces:
         return [{"content": content, "meta": seg["meta"]}]
     return [{"content": piece, "meta": {**seg["meta"], "part": n}} for n, piece in enumerate(pieces, start=1)]
+
+
+def _move_key_field_first(content: str, key_column: str) -> str:
+    """把 "列名: 值" 形式的行标识字段挪到最前（行里没有这一列时原样返回）。"""
+    parts = content.split(_FIELD_SEP)
+    prefix = key_column + ":"
+    for i, part in enumerate(parts):
+        if part.startswith(prefix):
+            if i:
+                parts.insert(0, parts.pop(i))
+            return _FIELD_SEP.join(parts)
+    return content
 
 
 def _empty_parse_error(file_type: str) -> str:
@@ -447,6 +481,11 @@ def _process_document(doc_id: int, resume: bool = False) -> None:
         doc.heartbeat_at = datetime.now(timezone.utc)
         db.commit()
 
+        # 分段规则：有快照用快照（续处理 / 重新解析都读它），没有按知识库当前参数取默认规则（改造前的现状）。
+        # 局部 import：chunk_rules 依赖本模块的分片实现，顶层 import 会成环。
+        from app.rag.chunk_rules import build_chunks, rules_for_document
+
+        rules = rules_for_document(doc, kb)
         with tempfile.TemporaryDirectory() as tmp:
             # 本地文件名固定，不用上传时的文件名（2026-09-29 前拼 doc.name，以 / 开头的名字会让 join 丢掉 tmp、写到临时目录之外）；
             # 存量文档的 file_type 也来自未清洗的文件名，拼完再确认仍在临时目录内
@@ -454,12 +493,14 @@ def _process_document(doc_id: int, resume: bool = False) -> None:
             if not os.path.realpath(local_path).startswith(os.path.realpath(tmp) + os.sep):
                 raise ValueError(f"文件类型不合法：{doc.file_type!r}")
             download_file(doc.file_path, local_path)
-            segments = parse_document(local_path, doc.file_type)
 
-            doc.status = "chunking"
-            db.commit()
+            def _mark_chunking() -> None:
+                """"解析完成、开始分片"的边界：处理进度页据此从"解析中"切到"切片中"。"""
+                doc.status = "chunking"
+                db.commit()
 
-            chunks = chunk_segments(segments, doc.file_type, kb.chunk_size or 500, kb.chunk_overlap or 50)
+            # 解析 + 清洗 + 分段只有一个入口（chunk_rules.build_chunks），预览走的也是它
+            chunks = build_chunks(local_path, doc.file_type, rules, on_parsed=_mark_chunking)
             start_at = _resume_start(db, doc, chunks, resume)
             # 计划总数、起点与开始时间先落库：前端据此显示百分比、速度（按本次新增的片算）与预计剩余
             doc.chunk_total = len(chunks)

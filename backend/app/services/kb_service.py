@@ -18,14 +18,14 @@ from app.db.session import SessionLocal, rows_to_dict
 from app.db.models import Agent, AgentVersion, AuditLog, Document, DocumentChunk, EmbeddingModel, KnowledgeBase, User
 from app.rag import embedding_dims
 from app.rag.embeddings import MODE_HASH
-from app.rag.minio_client import iter_object, remove_object, stat_object, upload_file, upload_path
+from app.rag.minio_client import download_file, iter_object, remove_object, stat_object, upload_file, upload_path
 from app.rag.retriever import kb_allows, retrieve, retrieve_with_stats
 
 logger = logging.getLogger(__name__)
 
 SORTABLE = {"id": KnowledgeBase.id, "name": KnowledgeBase.name, "updated_at": KnowledgeBase.updated_at}
 DOC_SORTABLE = {"id": Document.id, "name": Document.name, "status": Document.status, "chunk_count": Document.chunk_count, "created_at": Document.created_at}
-DOC_STATUSES = ("uploading", "parsing", "chunking", "ready", "failed")
+DOC_STATUSES = ("pending", "uploading", "parsing", "chunking", "ready", "failed")
 # 允许上传的扩展名：与 rag/parser.parse_document 能解析的一致（docs/15 KB-03，2026-09-29 前不校验）
 UPLOAD_EXTENSIONS = ("txt", "md", "markdown", "pdf", "docx", "csv", "xlsx", "png", "jpg", "jpeg", "webp", "bmp")
 FILENAME_MAX_CHARS = 200
@@ -105,7 +105,8 @@ def _kb_dict(k: KnowledgeBase, stats: dict | None = None, creator: str | None = 
 
 
 def _empty_stats() -> dict:
-    return {"document_count": 0, "ready_count": 0, "failed_count": 0, "processing_count": 0, "chunk_count": 0, "token_count": 0}
+    return {"document_count": 0, "ready_count": 0, "failed_count": 0, "processing_count": 0, "pending": 0,
+            "chunk_count": 0, "token_count": 0}
 
 
 def _stats_by_kb(db: Session, kb_ids: set[int]) -> dict[int, dict]:
@@ -118,12 +119,14 @@ def _stats_by_kb(db: Session, kb_ids: set[int]) -> dict[int, dict]:
             func.sum(case((Document.status == "ready", 1), else_=0)),
             func.sum(case((Document.status == "failed", 1), else_=0)),
             func.sum(case((Document.status.in_(("uploading", "parsing", "chunking")), 1), else_=0)),
+            func.sum(case((Document.status == "pending", 1), else_=0)),
         ).filter(Document.kb_id.in_(kb_ids)).group_by(Document.kb_id).all()
     )
     chunk_rows = db.query(DocumentChunk.kb_id, func.count(DocumentChunk.id), func.coalesce(func.sum(DocumentChunk.token_count), 0)).filter(DocumentChunk.kb_id.in_(kb_ids)).group_by(DocumentChunk.kb_id).all()
     stats = {kb_id: _empty_stats() for kb_id in kb_ids}
-    for kb_id, total, ready, failed, processing in doc_rows:
-        stats[kb_id].update(document_count=int(total), ready_count=int(ready or 0), failed_count=int(failed or 0), processing_count=int(processing or 0))
+    for kb_id, total, ready, failed, processing, pending in doc_rows:
+        stats[kb_id].update(document_count=int(total), ready_count=int(ready or 0), failed_count=int(failed or 0),
+                            processing_count=int(processing or 0), pending=int(pending or 0))
     for kb_id, chunks, tokens in chunk_rows:
         stats[kb_id].update(chunk_count=int(chunks), token_count=int(tokens or 0))
     return stats
@@ -221,10 +224,17 @@ def _bound_agents(db: Session, kb_id: int) -> list[dict]:
 
 
 def get_kb_detail(db: Session, kb_id: int, user: User) -> dict:
-    """详情：基础字段 + 统计 + 绑定它的智能体 + 各身份能否检索（access，由检索闸门 kb_allows 算，前端不另写规则）。"""
+    """详情：基础字段 + 统计 + 绑定它的智能体 + 各身份能否检索（access，由检索闸门 kb_allows 算，前端不另写规则）。
+
+    另给 default_chunk_rules（按本库 chunk_size / chunk_overlap 算出的默认分段规则，docs/15 KB-05）：
+    导入向导的表单初始值只从这里取，前端不另写一份默认值 —— 两处各写一份必然漂移。
+    """
+    from app.rag.chunk_rules import default_chunk_rules
+
     kb = get_kb(db, kb_id, user.role)
     access = {name: kb_allows(role, kb) for name, role in ACCESS_ROLES.items()}
-    return {**_serialize(db, [kb])[0], "agents": _bound_agents(db, kb_id), "access": access}
+    return {**_serialize(db, [kb])[0], "agents": _bound_agents(db, kb_id), "access": access,
+            "default_chunk_rules": default_chunk_rules(kb.chunk_size, kb.chunk_overlap).model_dump()}
 
 
 def update_kb(db: Session, kb_id: int, data, user: User) -> dict:
@@ -396,10 +406,13 @@ def check_upload(db: Session, kb_id: int, user: User, filename: str | None, size
 
 
 def create_document_from_path(db: Session, kb_id: int, user: User, name: str, ext: str, path: str,
-                              content_type: str) -> Document:
+                              content_type: str, pending: bool = False) -> Document:
     """上传文档（从本地临时文件流式写 MinIO）：对象名带 uuid 前缀防重名，库记录初始为 uploading，
     由异步解析管道置 ready/failed。name / ext 须先经 check_upload 清洗与校验；空文件 400。
     写审计 upload。临时文件由这里负责删除（无论成功失败）。
+
+    pending=True（auto_process=false，docs/15 KB-05 两阶段导入）：只落库为"待处理"，不排队；
+    用户先在导入向导里预览分段结果，再调 process 按规则处理。processing_node 留空，由 process 写成本节点。
 
     为什么不再收 bytes：上限 200MB，整块读进内存后同一次上传里会同时存在多份副本，
     几个并发就能把只有 1.7GB 内存的机器撑爆。fput_object 按块读文件，内存占用与大小无关。
@@ -422,8 +435,10 @@ def create_document_from_path(db: Session, kb_id: int, user: User, name: str, ex
             logger.warning("上传临时文件清理失败 path=%s", path)
 
     from app.rag.pipeline import NODE_NAME
-    # 记下由本节点处理：共享库上另一台后端重启时不会来抢这篇
-    doc = Document(kb_id=kb_id, name=name, file_path=object_name, file_type=ext, status="uploading", processing_node=NODE_NAME)
+    # 记下由本节点处理：共享库上另一台后端重启时不会来抢这篇（pending 的还没开始处理，由 process 再写）
+    doc = Document(kb_id=kb_id, name=name, file_path=object_name, file_type=ext,
+                   status="pending" if pending else "uploading",
+                   processing_node=None if pending else NODE_NAME)
     db.add(doc)
     db.flush()
     _audit_document(db, user, "upload", doc)
@@ -450,6 +465,8 @@ def _doc_dict(d: Document, manual_chunk_count: int = 0) -> dict:
         "heartbeat_at": d.heartbeat_at.isoformat() if d.heartbeat_at else None,
         "resume_offset": d.resume_offset or 0,
         "processing_node": d.processing_node,
+        # 分段规则快照（docs/15 KB-05）：NULL = 老上传方式 / 改造前的文档，处理时按知识库当前参数 + 默认规则
+        "chunk_rules": d.chunk_rules,
     }
 
 
@@ -613,8 +630,13 @@ def prepare_reprocess(db: Session, kb_id: int, doc_id: int, user: User) -> Docum
 
     只删 source='parsed' 的切片：人工新增的是独立资产，重新解析后保留（docs/15 KB-04 / D-29）。
     解析切片按新原文重建，边界对不齐的旧内容不会和新内容并存。
+
+    pending（docs/15 KB-05 两阶段导入）还没开始处理，不在这里重建：409 指引用「设置分段并处理」，
+    否则用户按老"重新解析"点下去，文档会以参数快照为空的老方式切一遍，规则不是他刚配的。
     """
     doc = _get_document(db, kb_id, doc_id, user.role)
+    if doc.status == "pending":
+        raise BizError(409, "文档还没开始处理，请用「设置分段并处理」")
     if doc.status not in ("ready", "failed"):
         raise BizError(400, "文档正在处理中，请稍后再试")
     db.query(DocumentChunk).filter(DocumentChunk.doc_id == doc.id, DocumentChunk.source == "parsed").delete(synchronize_session=False)
@@ -643,9 +665,14 @@ def is_stalled(doc: Document, now: datetime | None = None) -> bool:
 
 def prepare_resume(db: Session, kb_id: int, doc_id: int, user: User) -> Document:
     """续处理前的准备：失败的文档、或处理中但已无心跳（中断）的文档，接着已入库的片继续；正常处理中的 400。
-    切片保留不动，由管道核对总数后决定接着做还是重来；状态回到 uploading 排队。写审计 resume。"""
+    切片保留不动，由管道核对总数后决定接着做还是重来；状态回到 uploading 排队。写审计 resume。
+
+    pending 还没开始处理（两阶段导入的第一阶段）：409「文档还没开始处理」，别让用户以为"续"能跑起来。
+    """
     from app.rag.pipeline import NODE_NAME
     doc = _get_document(db, kb_id, doc_id, user.role)
+    if doc.status == "pending":
+        raise BizError(409, "文档还没开始处理")
     if doc.status == "ready":
         raise BizError(400, "文档已处理完成，如需重建请用重新解析")
     if doc.status != "failed" and not is_stalled(doc):
@@ -658,6 +685,94 @@ def prepare_resume(db: Session, kb_id: int, doc_id: int, user: User) -> Document
     _audit_document(db, user, "resume", doc)
     db.refresh(doc)
     return doc
+
+
+PREVIEW_MAX_CHUNKS = 50
+# 预览最多同时跑 2 个（docs/15 KB-05）：预览是同步解析整篇文件，几篇大表格并发就能把进程拖住。
+# 非阻塞取信号量，满了直接 429 让用户稍后再试，不排队 —— 排队只会让请求线程池一起堵住。
+PREVIEW_SLOTS = 2
+
+
+def prepare_process(db: Session, kb_id: int, doc_id: int, rules, user: User) -> Document:
+    """把 pending 文档按给定规则投入处理：带前置条件的 UPDATE（pending → uploading），并写规则快照。
+
+    单条失败抛 BizError（由 run_batch 收进 failed 清单，不影响同批其他文档）：
+    - 文档不属于该库 / 库不可见：404；
+    - 状态不是 pending（已处理过、或连点两次）：影响 0 行 → 400「文档不在待处理状态」，
+      不会把一篇正在跑或已完成、用的是别的规则的文档按新规则重排一遍。
+
+    processing_node 写成本节点：共享库上两台后端，文档只由排队它的节点处理。
+    schedule_processing 由路由在**提交之后**调用（record_audit 里已提交），
+    否则后台线程可能读不到 uploading 状态与快照。
+    """
+    from app.rag.pipeline import NODE_NAME
+
+    doc = _get_document(db, kb_id, doc_id, user.role)
+    now = datetime.now(timezone.utc)
+    updated = db.query(Document).filter(Document.id == doc.id, Document.status == "pending").update({
+        Document.status: "uploading",
+        Document.chunk_rules: rules.model_dump(),
+        Document.processing_node: NODE_NAME,
+        Document.heartbeat_at: now,
+        Document.error: None,
+        Document.chunk_count: 0,
+        Document.chunk_total: None,
+        Document.processing_started_at: None,
+        Document.finished_at: None,
+        Document.resume_offset: 0,
+    }, synchronize_session=False)
+    if not updated:
+        raise BizError(400, "文档不在待处理状态")
+    _audit_document(db, user, "process", doc)  # record_audit 自带 commit，快照与状态一起落库
+    db.refresh(doc)
+    return doc
+
+
+def preview_document(db: Session, kb_id: int, doc_id: int, rules, user: User) -> dict:
+    """按给定规则把原文件切一遍给用户看（docs/15 KB-05）：任意状态的文档都能预览，**不落库、不改文档、不写审计**。
+
+    与真正处理走同一个 chunk_rules.build_chunks：预览的总片数必须等于随后 process 得到的 chunk_total，
+    否则用户按预览满意了、入库却是另一个结果。
+    只返回前 PREVIEW_MAX_CHUNKS 片（前端就是给人看的），统计与 total 按全部切片算。
+    解析失败（坏文件、没有工作表）400 带可读原因；原文件不在 MinIO 404。
+    """
+    import os
+    import tempfile
+
+    from app.rag.chunk_rules import available_sheets, build_chunks
+
+    doc = _get_document(db, kb_id, doc_id, user.role)
+    if not doc.file_path or stat_object(doc.file_path) is None:
+        raise BizError(404, "原文件不存在")
+    warnings: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        local_path = os.path.join(tmp, "source." + (doc.file_type or "bin"))
+        if not os.path.realpath(local_path).startswith(os.path.realpath(tmp) + os.sep):
+            raise BizError(400, f"文件类型不合法：{doc.file_type!r}")
+        download_file(doc.file_path, local_path)
+        try:
+            chunks = build_chunks(local_path, doc.file_type, rules, warnings=warnings)
+            sheets = available_sheets(local_path, doc.file_type)
+        except ValueError as e:
+            # 解析不了的输入（损坏的 xlsx、扫描版 PDF 等）是用户可改的：400 + 原因，不是服务端故障
+            raise BizError(400, str(e) or "文件解析失败") from e
+        except Exception as e:  # noqa: BLE001 第三方解析库对坏文件抛的异常类型不固定
+            logger.warning("文档 %s 预览解析失败：%s", doc_id, e)
+            raise BizError(400, f"文件解析失败：{e}") from e
+    lengths = [len(chunk["content"]) for chunk in chunks]
+    total = len(lengths)
+    return {
+        "total": total,
+        "chunks": [{"index": index, "content": chunk["content"], "length": len(chunk["content"]), "meta": chunk["meta"]}
+                   for index, chunk in enumerate(chunks[:PREVIEW_MAX_CHUNKS], start=1)],
+        "stats": {
+            "min_length": min(lengths) if lengths else 0,
+            "max_length": max(lengths) if lengths else 0,
+            "avg_length": round(sum(lengths) / total) if total else 0,
+        },
+        "available_sheets": sheets,
+        "warnings": warnings,
+    }
 
 
 def apply_document_batch_action(db: Session, kb_id: int, doc_id: int, action: str, user: User) -> Document | None:

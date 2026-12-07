@@ -96,7 +96,7 @@ def test_ingestion_commits_in_batches_and_tracks_progress(monkeypatch, kb_doc, i
     total = 250
     ingest_opts(batch_size=100)
     monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "w").close())
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": f"标题: 药品{i} | 规格: {i}mg", "meta": {"type": "table", "row": i + 2}} for i in range(total)])
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": f"标题: 药品{i} | 规格: {i}mg", "meta": {"type": "table", "row": i + 2}} for i in range(total)])
     batches: list = []
 
     def _embed(texts, request_size=None, spec=None):
@@ -125,7 +125,7 @@ def test_ingestion_failure_mid_way_keeps_committed_batches_and_marks_failed(monk
     kb_id, doc_id = kb_doc
     ingest_opts(batch_size=10)
     monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "w").close())
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": f"标题: 药品{i}", "meta": {"type": "table", "row": i + 2}} for i in range(35)])
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": f"标题: 药品{i}", "meta": {"type": "table", "row": i + 2}} for i in range(35)])
     calls = {"n": 0}
 
     def _embed(texts, request_size=None, spec=None):
@@ -172,7 +172,7 @@ def test_documents_are_processed_one_at_a_time(monkeypatch, client, auth_headers
         return EmbeddingResult([[0.0] * settings.EMBEDDING_DIM for _ in texts], "model", "pytest-embed", settings.EMBEDDING_DIM)
 
     monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "w").close())
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": "一段文本", "meta": {}}])
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": "一段文本", "meta": {}}])
     monkeypatch.setattr(pipeline, "embed_texts_detailed", _embed)
     try:
         threads = [threading.Thread(target=pipeline.process_document, args=(i,)) for i in ids]
@@ -219,7 +219,7 @@ def test_queued_document_keeps_heartbeat_while_waiting(monkeypatch, client, auth
         return EmbeddingResult([[0.0] * settings.EMBEDDING_DIM for _ in texts], "model", "pytest-embed", settings.EMBEDDING_DIM)
 
     monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "w").close())
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": "一段文本", "meta": {}}])
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": "一段文本", "meta": {}}])
     monkeypatch.setattr(pipeline, "embed_texts_detailed", _slow_embed)
     try:
         first = threading.Thread(target=pipeline.process_document, args=(first_id,))
@@ -260,7 +260,7 @@ def test_resume_continues_from_committed_batches_without_duplicates(monkeypatch,
     total = 35
     ingest_opts(batch_size=10)
     monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "w").close())
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": f"标题: 药品{i}", "meta": {"type": "table", "row": i + 2}} for i in range(total)])
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": f"标题: 药品{i}", "meta": {"type": "table", "row": i + 2}} for i in range(total)])
     calls = {"n": 0}
 
     def _embed_then_fail(texts, request_size=None, spec=None):
@@ -291,7 +291,7 @@ def test_resume_restarts_when_chunk_total_changed(monkeypatch, kb_doc, ingest_op
     kb_id, doc_id = kb_doc
     ingest_opts(batch_size=10)
     monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "w").close())
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": f"标题: 药品{i}", "meta": {}} for i in range(30)])
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": f"标题: 药品{i}", "meta": {}} for i in range(30)])
     calls = {"n": 0}
 
     def _embed_then_fail(texts, request_size=None, spec=None):
@@ -302,7 +302,7 @@ def test_resume_restarts_when_chunk_total_changed(monkeypatch, kb_doc, ingest_op
 
     monkeypatch.setattr(pipeline, "embed_texts_detailed", _embed_then_fail)
     pipeline.process_document(doc_id)  # 落了 10 片，chunk_total=30
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": f"标题: 药品{i}", "meta": {}} for i in range(25)])  # 总数变了
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": f"标题: 药品{i}", "meta": {}} for i in range(25)])  # 总数变了
     sizes: list = []
     monkeypatch.setattr(pipeline, "embed_texts_detailed", lambda texts, request_size=None, spec=None: (sizes.append(len(texts)) or EmbeddingResult([[0.0] * settings.EMBEDDING_DIM for _ in texts], "model", "pytest-embed", settings.EMBEDDING_DIM)))
     pipeline.process_document(doc_id, resume=True)
@@ -418,7 +418,7 @@ def test_embedding_requests_run_in_parallel_and_writes_stay_ordered(monkeypatch,
     total = 80
     ingest_opts(batch_size=10, embed_concurrency=4, write_buffer=4, embedding_request_size=25)
     monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "w").close())
-    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": f"标题: 药品{i}", "meta": {"type": "table", "row": i + 2}} for i in range(total)])
+    monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": f"标题: 药品{i}", "meta": {"type": "table", "row": i + 2}} for i in range(total)])
     stub, state = _parallel_embed_stub()
     monkeypatch.setattr(pipeline, "embed_texts_detailed", stub)
 
@@ -460,7 +460,7 @@ def test_ingest_settings_from_page_take_effect(monkeypatch, client, auth_headers
     assert r.status_code == 200, r.text
     try:
         monkeypatch.setattr(pipeline, "download_file", lambda remote, local: open(local, "w").close())
-        monkeypatch.setattr(pipeline, "parse_document", lambda path, ft: [{"content": f"标题: 药品{i}", "meta": {}} for i in range(40)])
+        monkeypatch.setattr(pipeline, "parse_document", lambda path, ft, **_kw: [{"content": f"标题: 药品{i}", "meta": {}} for i in range(40)])
         stub, state = _parallel_embed_stub(sleep_seconds=0.05)
         monkeypatch.setattr(pipeline, "embed_texts_detailed", stub)
         pipeline.process_document(doc_id)
