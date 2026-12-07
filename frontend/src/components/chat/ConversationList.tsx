@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react'
-import type { ConversationRow } from '../../api'
-import { fromNow } from '../../utils/time'
+import type { BatchResult, ConversationRow } from '../../api'
 import InlineConfirm from '../ui/InlineConfirm'
+import ConversationItem from './ConversationItem'
 
-// 会话列表：搜索 + 新建 + 按更新时间倒序；当前会话高亮，悬停出现删除。
-// 改造后改为自绘列表（原实现用 antd List），不再有内建分页，改为"加载更多"。
+// 会话列表：搜索 + 新建 + 按更新时间倒序；当前会话高亮。
+// 会话管理（docs/15 CH-11）是可选能力：对话页传 onRename / onTogglePin / onExport / onBatchDelete，
+// 分享访客页与装配页调试不传，渲染结果与改造前完全一样。
 interface Props {
   conversations: ConversationRow[]
   total: number
@@ -15,6 +16,10 @@ interface Props {
   onNew: () => void
   onLoadMore: () => void
   onDelete: (id: number) => void
+  onRename?: (id: number, title: string) => Promise<boolean>
+  onTogglePin?: (id: number, pinned: boolean) => void
+  onExport?: (conversation: ConversationRow, format: 'markdown' | 'json') => void
+  onBatchDelete?: (ids: number[]) => Promise<BatchResult | void>
   agentSelector?: ReactNode
   /** 列表加载失败的原因。非空时显示错误态与重试入口，而不是"还没有会话"——
    *  接口 500 时显示空态会让用户以为历史会话被清空了（docs/07 第 3 节：三态互斥）。 */
@@ -23,8 +28,37 @@ interface Props {
   onRetry?: () => void
 }
 
-export default function ConversationList({ conversations, total, currentId, q, onSearch, onSelect, onNew, onLoadMore, onDelete, agentSelector, error, loading, onRetry }: Props) {
+export default function ConversationList({
+  conversations, total, currentId, q, onSearch, onSelect, onNew, onLoadMore, onDelete,
+  onRename, onTogglePin, onExport, onBatchDelete, agentSelector, error, loading, onRetry,
+}: Props) {
   const [keyword, setKeyword] = useState(q ?? '')
+  const [batchMode, setBatchMode] = useState(false)
+  const [selected, setSelected] = useState<Set<number>>(() => new Set())
+  // 只认当前列表里还在的勾选：搜索或刷新后看不见的会话不能被"删除所选"一起带走（确认框只有数量，看不出是哪几条）
+  const selectedIds = conversations.filter((c) => selected.has(c.id)).map((c) => c.id)
+  // 全选只覆盖已加载的这几条（见下面的文案）：判断是否已全选也按已加载条数算
+  const allSelected = conversations.length > 0 && selectedIds.length >= conversations.length
+
+  const toggleSelect = (id: number) => setSelected((prev) => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  const exitBatch = () => { setBatchMode(false); setSelected(new Set()) }
+  const deleteSelected = async () => {
+    if (!onBatchDelete || selectedIds.length === 0) return
+    const result = await onBatchDelete(selectedIds)
+    if (result) {
+      // 部分失败时把失败的留在勾选里，用户可以重试；全成功直接退出批量模式
+      const failedIds = new Set(result.failed.map((f) => f.id))
+      setSelected(failedIds)
+      if (failedIds.size === 0) exitBatch()
+    } else {
+      exitBatch()
+    }
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0 gap-2.5">
@@ -39,6 +73,16 @@ export default function ConversationList({ conversations, total, currentId, q, o
           className="flex-1 min-w-0 h-8 px-2.5 rounded-lg text-[12.5px] outline-none"
           style={{ background: 'var(--bg-soft-2)', border: '1px solid var(--border)', color: 'var(--fg)' }}
         />
+        {onBatchDelete && (
+          <button
+            type="button"
+            onClick={() => (batchMode ? exitBatch() : setBatchMode(true))}
+            className="h-8 px-2 rounded-lg text-[12px] shrink-0"
+            style={{ background: 'var(--bg-soft-2)', color: 'var(--fg-muted)', border: '1px solid var(--border)' }}
+          >
+            {batchMode ? '完成' : '批量'}
+          </button>
+        )}
         <button
           type="button"
           onClick={onNew}
@@ -50,6 +94,26 @@ export default function ConversationList({ conversations, total, currentId, q, o
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
         </button>
       </div>
+
+      {batchMode && onBatchDelete && (
+        <div className="flex shrink-0 items-center justify-between text-[12px]" style={{ color: 'var(--fg-muted)' }}>
+          {/* 列表是"加载更多"分页的，全选只能覆盖已加载的这几条 —— 文案要说清范围，免得以为把全部会话都选上了 */}
+          <button
+            type="button" style={{ color: 'var(--accent)' }}
+            onClick={() => setSelected(allSelected ? new Set() : new Set(conversations.map((c) => c.id)))}
+          >
+            {allSelected ? '取消全选' : `全选已加载（${conversations.length}）`}
+          </button>
+          <InlineConfirm
+            message={`删除选中的 ${selectedIds.length} 条会话？这些会话的全部消息与运行记录都会被删除。`}
+            confirmLabel="删除" danger onConfirm={() => { void deleteSelected() }}
+          >
+            <button type="button" disabled={selectedIds.length === 0} className="disabled:opacity-50" style={{ color: 'var(--danger, #DC2626)' }}>
+              删除所选（{selectedIds.length}）
+            </button>
+          </InlineConfirm>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto flex flex-col gap-0.5 min-h-0">
         {/* 三态互斥：错误 > 加载中 > 空。错误优先，否则接口挂了会被误读成"没有会话" */}
@@ -67,46 +131,21 @@ export default function ConversationList({ conversations, total, currentId, q, o
         ) : conversations.length === 0 ? (
           <div className="text-[12.5px] py-6 text-center" style={{ color: 'var(--fg-subtle)' }}>还没有会话</div>
         ) : null}
-        {conversations.map((c) => {
-          const active = c.id === currentId
-          return (
-            <div
-              key={c.id}
-              role="button"
-              tabIndex={0}
-              onClick={() => onSelect(c.id)}
-              onKeyDown={(e) => { if (e.key === 'Enter') onSelect(c.id) }}
-              className="group flex shrink-0 items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer text-[12.5px]"
-              style={{
-                background: active ? 'var(--accent-soft)' : 'transparent',
-                color: active ? 'var(--fg)' : 'var(--fg-muted)',
-              }}
-            >
-              <div className="min-w-0 flex-1">
-                <div className="truncate" style={{ fontWeight: active ? 550 : 400 }}>{c.title || '未命名会话'}</div>
-                <div className="text-[11px]" style={{ color: 'var(--fg-subtle)' }}>{fromNow(c.updated_at)}</div>
-              </div>
-              {/* 二次确认：删除会话会连带删掉整段对话记录，误点代价高。
-                  全站其他删除都走 InlineConfirm，这里之前是点一下就删（2026-11-08 修）。 */}
-              <InlineConfirm
-                message={`确定删除会话「${c.title || '未命名会话'}」？这条会话的全部消息与运行记录都会被删除。`}
-                confirmLabel="删除"
-                danger
-                onConfirm={() => onDelete(c.id)}
-              >
-                <button
-                  type="button"
-                  title="删除会话"
-                  aria-label="删除会话"
-                  className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded shrink-0 relative after:absolute after:-inset-2 after:content-['']"
-                  style={{ color: 'var(--danger, #DC2626)' }}
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" /></svg>
-                </button>
-              </InlineConfirm>
-            </div>
-          )
-        })}
+        {conversations.map((c) => (
+          <ConversationItem
+            key={c.id}
+            conversation={c}
+            active={c.id === currentId}
+            selected={selected.has(c.id)}
+            batchMode={batchMode}
+            onSelect={onSelect}
+            onToggleSelect={toggleSelect}
+            onDelete={onDelete}
+            onRename={onRename}
+            onTogglePin={onTogglePin}
+            onExport={onExport}
+          />
+        ))}
         {conversations.length < total && (
           <button type="button" onClick={onLoadMore} className="text-[12px] py-2 rounded-lg" style={{ color: 'var(--accent)' }}>
             加载更多（{conversations.length}/{total}）

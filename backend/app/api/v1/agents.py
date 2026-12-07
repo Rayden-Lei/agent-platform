@@ -17,7 +17,7 @@ from app.core.pagination import PageParams, SortParams, id_list_param, page_para
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas import AgentBriefOut, AgentDetailOut, AgentIn, AgentOut, AgentPublishOut, AgentUpdateIn, Page, PublishIn
-from app.services import agent_service
+from app.services import agent_service, feedback_service
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -107,6 +107,14 @@ def publish_agent(agent_id: int, data: PublishIn | None = Body(None), db: Sessio
 def offline_agent(agent_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """下线：对外入口 403「智能体已下线」，重新发布即恢复。返回 {id, status}。"""
     return agent_service.offline_agent(db, agent_id, user)
+
+
+@router.get("/{agent_id}/feedbacks")
+def list_agent_feedbacks(agent_id: int, params: PageParams = Depends(page_params),
+                         rating: Literal["like", "dislike"] | None = Query(None, description="只返回赞 / 踩"),
+                         db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """智能体收到的用户反馈（docs/15 CH-09）：分页 + rating 筛选，含回答摘要与评价人；API Key 与 caller 403。"""
+    return feedback_service.list_agent_feedbacks(db, agent_id, params, rating)
 
 
 @router.get("/{agent_id}/versions")

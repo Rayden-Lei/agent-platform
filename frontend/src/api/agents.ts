@@ -92,6 +92,19 @@ export const listAgents = (params?: PageQuery) => get<Page<AgentRow>>('/agents',
 export const listAvailableAgents = (params?: PageQuery) => get<Page<AgentBrief>>('/agents/available', params)
 // 单个可对话智能体：未发布或已下线 403、不存在 404；深链与超过一页时定位当前智能体
 export const getAvailableAgent = (id: number) => get<AgentBrief>(`/agents/available/${id}`)
+// 用户反馈（docs/15 CH-09）：管理面按智能体列出赞 / 踩，含回答摘要与评价人
+export interface AgentFeedbackRow {
+  id: number
+  message_id: number
+  conversation_id: number
+  rating: 'like' | 'dislike'
+  reasons: string[]
+  comment: string | null
+  answer_excerpt: string
+  rater: string
+  created_at: string
+}
+export const listAgentFeedbacks = (id: number, params?: PageQuery) => get<Page<AgentFeedbackRow>>(`/agents/${id}/feedbacks`, params)
 export const getAgent = (id: number) => get<AgentDetail>(`/agents/${id}`)
 export const createAgent = (data: AgentInput) => post<AgentRow>('/agents', data)
 export const updateAgent = (id: number, data: AgentUpdateInput) => put<AgentRow>(`/agents/${id}`, data)

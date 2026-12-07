@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 import { MessageSquare, Plus } from 'lucide-react'
 import Button from '../components/ui/Button'
 import {
-  chatAgentStream, chatModelStream, chatWorkflowStream, deleteConversation, getConversation,
+  chatAgentStream, chatModelStream, chatWorkflowStream, getConversation,
   getWorkflowParameters, listConversations, listMessages, type ChatTransport, type ConversationRow, type WorkflowVariableDecl,
 } from '../api'
 import { visibleNavItems } from '../constants/nav'
@@ -17,6 +17,8 @@ import ConversationList from '../components/chat/ConversationList'
 import AgentPicker from '../components/chat/AgentPicker'
 import { Tabs, TabsList, TabsTrigger } from '../components/shadcn/tabs'
 import { useChatStream } from '../components/chat/useChatStream'
+import { useConversationActions } from '../components/chat/useConversationActions'
+import { useMessageFeedback } from '../components/chat/useMessageFeedback'
 import { toChatMessages } from '../components/chat/messages'
 import { CHAT_MESSAGE_MAX_CHARS, FULL_CAPABILITIES, type ChatCapabilities, type Msg } from '../components/chat/types'
 import { errorText } from '../utils/errors'
@@ -267,17 +269,12 @@ export default function Chat() {
   )
 
   const newConversation = () => { setQuery({ conversation: undefined }); setMessages([]); setShowList(false) }
-  const removeConversation = async (id: number) => {
-    // 失败必须有提示：之前 await 裸奔，请求失败是未捕获 rejection，
-    // 界面上没有任何反馈，用户会以为已经删掉了
-    try {
-      await deleteConversation(id)
-      if (conversationId === id) newConversation()
-      loadConversations(1)
-    } catch (e) {
-      toast.error(errorText(e, '删除会话失败'))
-    }
-  }
+  // 会话管理（docs/15 CH-11）与回答反馈（docs/15 CH-09）：逻辑在 hook 里，这里只做接线
+  const convActions = useConversationActions({
+    reload: () => loadConversations(1),
+    onDeleted: (id) => { if (id === conversationId) newConversation() },
+  })
+  const feedback = useMessageFeedback(setMessages, conversationId)
 
   const sidebar = (
     <div className="h-full min-h-0 shrink-0 rounded-xl border border-border bg-card p-3" style={{ width: isMobile ? '100%' : 240 }}>
@@ -287,7 +284,9 @@ export default function Chat() {
         onSelect={(id) => { setQuery({ conversation: String(id) }); setShowList(false) }}
         onNew={newConversation}
         onLoadMore={() => loadConversations(convPage + 1, true)}
-        onDelete={removeConversation}
+        onDelete={convActions.remove}
+        onRename={convActions.rename} onTogglePin={convActions.togglePin}
+        onExport={convActions.download} onBatchDelete={convActions.runBatchDelete}
         agentSelector={agentSelector}
       />
     </div>
@@ -334,6 +333,7 @@ export default function Chat() {
         agentName={currentName}
         inputPlaceholder={inputPlaceholder}
         onSend={stream.send} onStop={stream.stop} onRegenerate={stream.regenerate}
+        onFeedback={feedback.submit} onClearFeedback={feedback.clear} feedbackPendingIds={feedback.pendingIds}
       />
     </div>
   )

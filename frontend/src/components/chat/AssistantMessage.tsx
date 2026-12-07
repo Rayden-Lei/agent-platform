@@ -2,9 +2,10 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import AnswerMarkdown from './AnswerMarkdown'
 import ContextCards from './ContextCards'
+import FeedbackButtons from './FeedbackButtons'
 import ThinkingTrace from './ThinkingTrace'
 import ToolList from './ToolList'
-import type { ChatCapabilities, Msg } from './types'
+import type { ChatCapabilities, FeedbackPayload, Msg } from './types'
 import { copyText } from '../../utils/clipboard'
 import { formatCost, formatNumber } from '../../utils/format'
 import { formatDuration, fromNow } from '../../utils/time'
@@ -19,6 +20,10 @@ interface Props {
   onShowDetails?: (msg: Msg) => void
   agentName?: string
   onRegenerate?: () => void
+  // 回答反馈（仅登录对话页传；分享页 / 装配页调试不传则完全不渲染）
+  onFeedback?: (payload: FeedbackPayload) => void
+  onClearFeedback?: () => void
+  feedbackDisabled?: boolean
 }
 
 const ICON = {
@@ -47,7 +52,7 @@ function ToolButton({ label, onClick, icon, accent }: { label: string; onClick: 
   )
 }
 
-export default function AssistantMessage({ msg, streaming, capabilities, onShowDetails, agentName = '智枢', onRegenerate }: Props) {
+export default function AssistantMessage({ msg, streaming, capabilities, onShowDetails, agentName = '智枢', onRegenerate, onFeedback, onClearFeedback, feedbackDisabled }: Props) {
   const hasContent = msg.content.length > 0
   const usageText = capabilities.showUsage && msg.usage?.total_tokens
     ? `${formatNumber(msg.usage.total_tokens)} tokens`
@@ -122,6 +127,9 @@ export default function AssistantMessage({ msg, streaming, capabilities, onShowD
             <ToolButton label="重新生成" onClick={onRegenerate} icon={ICON.retry} />
           )}
           <ToolButton label="复制回答" onClick={() => copyText(msg.content)} icon={ICON.copy} />
+          {onFeedback && onClearFeedback && (
+            <FeedbackButtons value={msg.feedback} disabled={feedbackDisabled} onSubmit={onFeedback} onClear={onClearFeedback} />
+          )}
         </div>
       )}
     </div>

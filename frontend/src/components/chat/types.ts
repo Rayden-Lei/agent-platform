@@ -1,4 +1,4 @@
-import type { DebugMetrics, KbUnsearchable, PromptInfo, TraceStep } from '../../api'
+import type { DebugMetrics, KbUnsearchable, MessageFeedback, PromptInfo, TraceStep } from '../../api'
 
 // 转出给同目录组件用（ThinkingTrace 直接从这里取类型，与 Citation / ToolStep 同一入口）
 export type { KbUnsearchable }
@@ -69,4 +69,13 @@ export interface Msg {
   prompt?: PromptInfo
   trace?: TraceStep[]
   metrics?: DebugMetrics
+  // 助手回答的赞 / 踩（仅登录对话页有；分享页与调试面板不显示）
+  feedback?: MessageFeedback | null
+}
+
+// 回答反馈的一次提交：rating 必填，dislike 可带原因与补充说明
+export interface FeedbackPayload {
+  rating: 'like' | 'dislike'
+  reasons?: string[]
+  comment?: string
 }

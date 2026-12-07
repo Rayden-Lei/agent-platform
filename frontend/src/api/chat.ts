@@ -1,6 +1,6 @@
 import type { AgentInput } from './agents'
 import { clearLoginAndRedirect } from './client'
-import { del, get, type Page, type PageQuery } from './core'
+import { batchAction, del, downloadFile, get, put, type Page, type PageQuery } from './core'
 
 // ===== 会话与消息（docs/04 4.6）=====
 export interface ConversationRow {
@@ -12,11 +12,18 @@ export interface ConversationRow {
   target_name: string | null // 归属对象当时的名字；对象删除后仍保留，列表里不至于只剩一个数字
   title: string | null
   summary: string | null // 更早消息的持久化摘要，用于排查模型"记错上下文"
+  // 置顶（列表接口新增，服务端已把置顶排在最前）。可选：分享访客页的会话是访客专用结构，
+  // 没有置顶能力，前端据此合成 ConversationRow 时不带这两项。
+  pinned?: boolean
+  pinned_at?: string | null
   message_count: number
   created_at: string
   updated_at: string
 }
 export interface ChatTokenUsage { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
+export type FeedbackRating = 'like' | 'dislike'
+// 助手回答的赞 / 踩（docs/15 CH-09）：reasons 是原因代码（见 constants/feedback.ts），comment 是补充说明
+export interface MessageFeedback { rating: FeedbackRating; reasons: string[]; comment: string | null }
 export interface MessageRow {
   id: number
   role: 'user' | 'assistant' | string
@@ -25,6 +32,7 @@ export interface MessageRow {
   citations: unknown[]
   token_usage: ChatTokenUsage | null
   reasoning: string | null
+  feedback?: MessageFeedback | null
   created_at: string
 }
 
@@ -32,6 +40,22 @@ export const listConversations = (params?: PageQuery) => get<Page<ConversationRo
 export const getConversation = (id: number) => get<ConversationRow>(`/conversations/${id}`)
 export const listMessages = (id: number) => get<MessageRow[]>(`/conversations/${id}/messages`)
 export const deleteConversation = (id: number) => del(`/conversations/${id}`)
+// 改标题 / 置顶（docs/15 CH-11）：两个字段至少给一个，返回结构同列表项
+export const updateConversation = (id: number, data: { title?: string; pinned?: boolean }) =>
+  put<ConversationRow>(`/conversations/${id}`, data)
+// 批量删除：逐条独立执行，别人的 id 进 failed，不影响自己的
+export const batchDeleteConversations = (ids: number[]) => batchAction('/conversations', ids, 'delete')
+// 导出单个会话：文件名用会话标题（去掉路径分隔符），服务端响应头里另有同名的 RFC 5987 文件名
+export const exportConversation = (id: number, format: 'markdown' | 'json', title?: string | null) => {
+  const ext = format === 'json' ? 'json' : 'md'
+  const name = (title || `conversation-${id}`).replace(/[\\/:*?"<>|]/g, '_')
+  return downloadFile(`/conversations/${id}/export`, `${name}.${ext}`, { format })
+}
+// 回答反馈（docs/15 CH-09）：同一消息只有一条，重复提交是 upsert；DELETE 幂等
+export const saveMessageFeedback = (conversationId: number, messageId: number, data: { rating: FeedbackRating; reasons: string[]; comment?: string | null }) =>
+  put<MessageFeedback>(`/conversations/${conversationId}/messages/${messageId}/feedback`, data)
+export const clearMessageFeedback = (conversationId: number, messageId: number) =>
+  del(`/conversations/${conversationId}/messages/${messageId}/feedback`)
 
 // ===== 对话流式接口（SSE，docs/04 第 5 节）=====
 // axios 不支持浏览器端 SSE 流式读取，此处用 fetch 直连；凭据读取、401 与错误文案的口径与 client 拦截器、utils/errors 一致。

@@ -20,6 +20,7 @@ import AgentOverview from '../components/agents/AgentOverview'
 import AgentStatsTab from '../components/agents/AgentStatsTab'
 import AgentVersionsTab from '../components/agents/AgentVersionsTab'
 import AgentConversationsTab from '../components/agents/AgentConversationsTab'
+import AgentFeedbackTab from '../components/agents/AgentFeedbackTab'
 import RunsTable from '../components/runs/RunsTable'
 import Badge from '../components/ui/Badge'
 import Button from '../components/ui/Button'
@@ -137,6 +138,7 @@ export default function AgentDetail() {
           { key: 'stats', label: '运行统计', children: <AgentStatsTab agentId={agent.id} /> },
           { key: 'runs', label: '运行记录', children: <RunsTable filters={{ agent_id: agent.id }} /> },
           { key: 'conversations', label: '我的会话', children: <AgentConversationsTab agentId={agent.id} /> },
+          { key: 'feedbacks', label: '用户反馈', children: <AgentFeedbackTab agentId={agent.id} /> },
           { key: 'versions', label: agent.published_version ? `版本历史（线上 v${agent.published_version}）` : '版本历史', children: <AgentVersionsTab agent={agent} onChanged={() => reload(true)} /> },
         ] : []}
       />

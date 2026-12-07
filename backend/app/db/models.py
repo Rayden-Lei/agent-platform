@@ -358,6 +358,10 @@ class Conversation(Base, TimestampMixin):
     end_user: Mapped[str | None] = mapped_column(String(64), nullable=True)  # Key 背后的终端用户标识（调用方传），或分享公开模式的访客 id；不传为空
     share_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("agent_shares.id", ondelete="CASCADE"), nullable=True)  # channel=share 时的分享链接
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 标题来源（docs/15 CH-11）：auto = 建会话时自动取首句；user = 用户在对话页改过，之后自动起标题不覆盖
+    title_source: Mapped[str] = mapped_column(String(16), nullable=False, default="auto", server_default="auto")
+    # 置顶时间（docs/15 CH-11）：非空即置顶，列表按它倒序排在最前；取消置顶置空
+    pinned_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     # 对话摘要持久化（FR-031）：summary 覆盖 id ≤ summary_upto_message_id 的更早消息，按批增量折叠，不再每轮重算
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_upto_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -384,6 +388,27 @@ class Message(Base):
     # 模型思维链（reasoning_content 全文，可空）：回答下方的"思考过程"折叠行，刷新后要能回看
     reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False, index=True)
+
+
+class MessageFeedback(Base, TimestampMixin):
+    """助手回答的赞 / 踩（docs/15 CH-09）：一条消息最多一条反馈，由会话主人在对话页评价。
+
+    message_id 唯一约束兜底"同一消息只有一条记录"（服务层 upsert，并发重复提交不新增行）；
+    随消息 / 会话删除级联消失。reasons 用 JSONB 存原因代码，白名单在 feedback_service 校验。
+    """
+
+    __tablename__ = "message_feedbacks"
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_message_feedbacks_message_id"),
+        CheckConstraint("rating IN ('like', 'dislike')", name="ck_message_feedbacks_rating"),
+        Index("ix_message_feedbacks_conversation_id", "conversation_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    message_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    rating: Mapped[str] = mapped_column(String(16), nullable=False)
+    reasons: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    comment: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class Run(Base):

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import AssistantMessage from './AssistantMessage'
 import ErrorBoundary from '../common/ErrorBoundary'
-import type { ChatCapabilities, Msg } from './types'
+import type { ChatCapabilities, FeedbackPayload, Msg } from './types'
 import { fromNow } from '../../utils/time'
 
 // 消息流：用户消息右对齐实色块，助手消息平铺不套气泡；新消息到达自动滚到底。
@@ -22,12 +22,16 @@ interface Props {
   agentName?: string
   onShowDetails?: (msg: Msg) => void
   onRegenerate?: () => void
+  onFeedback?: (msg: Msg, payload: FeedbackPayload) => void
+  onClearFeedback?: (msg: Msg) => void
+  /** 正在提交反馈的消息 id：只禁用这几条的赞 / 踩，别的回答不受影响 */
+  feedbackPendingIds?: ReadonlySet<number>
 }
 
 // 距底部多少像素内算"还贴着底"：留一点余量，不然滚轮一格就掉出吸附
 const STICK_THRESHOLD = 48
 
-export default function MessageList({ messages, sending, isMobile, loading, emptyHint, capabilities, agentName, onShowDetails, onRegenerate }: Props) {
+export default function MessageList({ messages, sending, isMobile, loading, emptyHint, capabilities, agentName, onShowDetails, onRegenerate, onFeedback, onClearFeedback, feedbackPendingIds }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   // 是否跟随底部；用户手动上滚后置 false，回到底部附近恢复
   const stickRef = useRef(true)
@@ -124,6 +128,9 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
                 onShowDetails={onShowDetails}
                 agentName={agentName}
                 onRegenerate={isStreaming ? undefined : onRegenerate}
+                onFeedback={isStreaming || !onFeedback ? undefined : (payload) => onFeedback(m, payload)}
+                onClearFeedback={isStreaming || !onClearFeedback ? undefined : () => onClearFeedback(m)}
+                feedbackDisabled={!!m.id && !!feedbackPendingIds?.has(m.id)}
               />
             </ErrorBoundary>
           </div>

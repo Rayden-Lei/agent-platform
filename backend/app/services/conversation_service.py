@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 
 from sqlalchemy import func
@@ -7,7 +8,7 @@ from app.core.exceptions import BizError
 from app.core.limits import TOOL_RESULT_PREVIEW_CHARS, TOOL_RESULT_STORE_CHARS
 from app.core.pagination import PageParams, paginate
 from app.db.session import rows_to_dict
-from app.db.models import Agent, ApiKey, Conversation, Message, ModelConfig, User, Workflow
+from app.db.models import Agent, ApiKey, Conversation, Message, MessageFeedback, ModelConfig, User, Workflow
 
 # 三种对话类型（docs/17 §3.1）：模型对话、智能体对话、工作流对话。
 # 定义放在会话模块：kind 是会话的列，归属判定、列表过滤、序列化都在这里，别处按 kind 分支时引用它。
@@ -92,7 +93,9 @@ def owned_conversations(db: Session, caller: Caller, kind: str | None = None, ta
         query = query.filter(getattr(Conversation, TARGET_COLUMN[kind]) == target_id)
     if q:
         query = query.filter(Conversation.title.ilike(f"%{q}%"))
-    return query.order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+    # 置顶的在前（pinned_at DESC，NULL 排最后），其余仍按最近活跃倒序；id 作副键保证翻页稳定。
+    # 改标题 / 置顶时显式保留 updated_at，不动"最近消息"语义（见 update_conversation）。
+    return query.order_by(Conversation.pinned_at.desc().nullslast(), Conversation.updated_at.desc(), Conversation.id.desc())
 
 
 def list_conversations(db: Session, caller: Caller, params: PageParams, kind: str | None = None, target_id: int | None = None,
@@ -151,6 +154,7 @@ def _serialize(db: Session, rows: list[Conversation]) -> list[dict]:
         "id": c.id, "kind": c.kind, "target_id": getattr(c, TARGET_COLUMN[c.kind], None),
         "target_name": names.get((c.kind, getattr(c, TARGET_COLUMN[c.kind], None))),
         "title": c.title, "summary": c.summary,
+        "pinned": c.pinned_at is not None, "pinned_at": c.pinned_at.isoformat() if c.pinned_at else None,
         "message_count": int(counts.get(c.id, 0)),
         "created_at": c.created_at.isoformat(), "updated_at": c.updated_at.isoformat(),
     } for c in rows]
@@ -177,6 +181,12 @@ def _tool_calls_for_display(tool_calls: list, full: bool) -> list:
 # 一次能返回几十 MB —— 页面会卡死，服务端也要把整份数据读进内存再序列化。
 # 取最近 N 条而不是最早 N 条：打开会话要看的是最近的对话，往前翻是次要需求。
 MESSAGES_MAX = 500
+
+# 会话标题（docs/15 CH-11）：用户改名时去首尾空白后 1～100 字，超出的由路由层 422。
+TITLE_MAX_LENGTH = 100
+
+# 会话导出上限（docs/15 CH-11）：超过这个条数不导出，避免一次把超长会话整段读进内存再拼字符串。
+EXPORT_MAX_MESSAGES = 2000
 
 
 def list_messages(db: Session, conversation_id: int, caller: Caller, full_tool_results: bool = False,
@@ -207,6 +217,7 @@ def serialize_messages(db: Session, conversation_id: int, full_tool_results: boo
         db.query(Message).filter(Message.conversation_id == conversation_id)
         .order_by(Message.id.desc()).limit(cap).all()
     ))
+    feedbacks = feedback_map(db, [m.id for m in rows])
     return [
         {
             "id": m.id,
@@ -217,14 +228,92 @@ def serialize_messages(db: Session, conversation_id: int, full_tool_results: boo
             "token_usage": m.token_usage or None,
             # 思维链全文随历史返回：刷新后"思考过程"折叠行才能回放（空串归 None，前端按有无内容决定渲染）
             "reasoning": m.reasoning or None,
+            # 助手回答的赞 / 踩（docs/15 CH-09）：一次 IN 查出整页，不在循环里逐条查库；user 消息恒为 None
+            "feedback": feedbacks.get(m.id),
             "created_at": m.created_at.isoformat(),
         }
         for m in rows
     ]
 
 
+def feedback_map(db: Session, message_ids: list[int]) -> dict[int, dict]:
+    """一批消息的反馈，返回 {消息 id: {rating, reasons, comment}}；空集合不发查询。
+
+    对话页消息列表与管理面对话日志共用，避免同一条回答在两处口径不一致。
+    """
+    if not message_ids:
+        return {}
+    rows = db.query(MessageFeedback).filter(MessageFeedback.message_id.in_(message_ids)).all()
+    return {f.message_id: {"rating": f.rating, "reasons": f.reasons or [], "comment": f.comment} for f in rows}
+
+
+def update_conversation(db: Session, conversation_id: int, caller: Caller, title: str | None = None,
+                        pinned: bool | None = None) -> dict:
+    """改会话标题 / 置顶（docs/15 CH-11）：归属校验与 GET 详情完全相同，不属于调用方 404。
+
+    updated_at 显式写回自身：改标题、置顶不能把会话顶到"最近活跃"排序的最前面
+    （默认排序键是 updated_at，列上的 onupdate 会把它刷新成 now()）。
+    标题改过记 title_source=user；pinned=true 写当前时间，false 清空。
+    """
+    conv = get_owned_conversation(db, conversation_id, caller)
+    values: dict = {"updated_at": Conversation.updated_at}
+    if title is not None:
+        values["title"] = title
+        values["title_source"] = "user"
+    if pinned is not None:
+        values["pinned_at"] = func.now() if pinned else None
+    # Query.update 会带上列默认值（updated_at 的 onupdate），这里必须显式给出当前列值把它压住。
+    db.query(Conversation).filter(Conversation.id == conv.id).update(values, synchronize_session=False)
+    db.commit()
+    db.refresh(conv)
+    return _serialize(db, [conv])[0]
+
+
 def delete_conversation(db: Session, conversation_id: int, caller: Caller) -> None:
-    """删除会话（消息随外键 CASCADE 级联删除），先校验会话归属。"""
+    """删除会话（消息与反馈随外键 CASCADE 级联删除），先校验会话归属。"""
     conv = get_owned_conversation(db, conversation_id, caller)
     db.delete(conv)
     db.commit()
+
+
+def _doc_names(citations: list | None) -> list[str]:
+    """回答引用的文档名（去重保序）：markdown 导出在正文后列一行，没有引用返回空列表。"""
+    names: list[str] = []
+    for item in citations or []:
+        name = item.get("doc_name") if isinstance(item, dict) else None
+        if name and name not in names:
+            names.append(str(name))
+    return names
+
+
+def export_conversation(db: Session, conversation_id: int, caller: Caller, fmt: str = "markdown") -> dict:
+    """导出单个会话（docs/15 CH-11）：归属校验与详情 / 消息接口同一个 Caller，别人的 404。
+
+    超过 EXPORT_MAX_MESSAGES 条返回 400，不截断也不分批：导出的是整段对话，截断会误导使用者。
+    返回 {content, media_type, filename, title}，Content-Disposition 由路由拼（中文名走 RFC 5987）。
+    """
+    conv = get_owned_conversation(db, conversation_id, caller)
+    total = db.query(func.count(Message.id)).filter(Message.conversation_id == conv.id).scalar() or 0
+    if total > EXPORT_MAX_MESSAGES:
+        raise BizError(400, f"会话消息超过 {EXPORT_MAX_MESSAGES} 条，无法导出")
+    messages = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.asc()).all()
+    title = conv.title or "未命名会话"
+    conversation = _serialize(db, [conv])[0]
+    if fmt == "json":
+        payload = {
+            "conversation": conversation,
+            "messages": [{"role": m.role, "content": m.content, "created_at": m.created_at.isoformat(),
+                          "citations": m.citations or []} for m in messages],
+        }
+        return {"content": json.dumps(payload, ensure_ascii=False, indent=2), "media_type": "application/json; charset=utf-8",
+                "filename": f"{title}.json", "title": title}
+    target = conversation.get("target_name") or "-"
+    lines = [f"# {title}", "", f"对话对象：{target} · 创建时间：{conv.created_at.isoformat()}", ""]
+    for m in messages:
+        role = "用户" if m.role == "user" else "助手"
+        lines += [f"### {role} · {m.created_at.isoformat()}", "", m.content or "", ""]
+        docs = _doc_names(m.citations)
+        if m.role == "assistant" and docs:
+            lines += ["引用文档：" + "、".join(docs), ""]
+    return {"content": "\n".join(lines).rstrip() + "\n", "media_type": "text/markdown; charset=utf-8",
+            "filename": f"{title}.md", "title": title}
