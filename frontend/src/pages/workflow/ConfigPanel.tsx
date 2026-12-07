@@ -2,7 +2,7 @@ import { CircleCheck, CircleX, Play, Trash2, TriangleAlert } from 'lucide-react'
 import { Label } from '@/components/shadcn/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import NodeConfigForm, { type NodeFormValues } from './NodeConfigForm'
-import { EDGE_BRANCHES } from './edgeBranches'
+import { branchSpec } from './edgeBranches'
 import VariableFormFields from '../../components/workflows/VariableFormFields'
 import type { WorkflowVariableDecl } from '../../api'
 import type { OptionSource } from '../../hooks/useOptionSearch'
@@ -15,6 +15,8 @@ interface Props {
   selectedNode: any
   selectedEdge: any
   edgeSourceType?: string
+  // 来源节点配了"失败时走失败分支"（on_error=branch）：连线面板给成功 / 失败两路分支值
+  edgeSourceErrorBranch?: boolean
   nodeError?: string // 当前节点表单校验不过的原因（不写回节点、保存会被拦）
   nodeValues: NodeFormValues
   onNodeChange: (patch: Partial<NodeFormValues>) => void
@@ -56,8 +58,9 @@ function Notice({ tone, title, detail }: { tone: 'success' | 'warning' | 'error'
 }
 
 export default function ConfigPanel(p: Props) {
-  // 来源节点有分支（条件 / 循环 / 审核）时连线面板给下拉；旧图里拼错的值（如 True）单独提示，免得下拉显示成空白
-  const branch = p.edgeSourceType ? EDGE_BRANCHES[p.edgeSourceType] : undefined
+  // 来源节点有分支（条件 / 循环 / 审核 / 配了失败分支的动作节点）时连线面板给下拉；
+  // 旧图里拼错的值（如 True）单独提示，免得下拉显示成空白
+  const branch = branchSpec(p.edgeSourceType, !!p.edgeSourceErrorBranch)
   const staleLabel = !!branch && !!p.edgeLabel && !branch.options.some((o) => o.value === p.edgeLabel)
   return (
     <div className="flex min-h-0 flex-col">

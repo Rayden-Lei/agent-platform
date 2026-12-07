@@ -572,6 +572,9 @@ class RunNode(Base):
     node_id: Mapped[str] = mapped_column(String(64), nullable=False)
     node_type: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    # 第几次尝试（docs/15 WF-10）：配了失败重试的节点每次尝试各留一条日志，从 1 开始；
+    # 没有失败处理的节点恒为 1，与加这一列之前完全一致
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     input: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     output: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

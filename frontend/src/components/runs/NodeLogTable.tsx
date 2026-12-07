@@ -20,10 +20,16 @@ export default function NodeLogTable({ nodes }: Props) {
     return <span className="text-[13.5px] text-muted-foreground">这次运行没有节点日志（对话类运行不产生节点日志）。</span>
   }
   const durations = nodes.filter((n) => n.duration_ms !== null).map((n) => ({ x: `${n.node_id}（${NODE_TYPE_LABEL[n.node_type] ?? n.node_type}）`, value: n.duration_ms ?? 0 }))
+  // 配了失败重试的节点会留下多条日志：同一节点有多条（或有 attempt > 1 的）时逐行标出第几次尝试，
+  // 否则一条 failed、一条 success 看上去像重复记录
+  const rowsPerNode = new Map<string, number>()
+  nodes.forEach((n) => rowsPerNode.set(n.node_id, (rowsPerNode.get(n.node_id) ?? 0) + 1))
+  const showAttempt = (n: RunNodeRow) => n.attempt > 1 || (rowsPerNode.get(n.node_id) ?? 0) > 1
   const columns: DataColumn<RunNodeRow>[] = [
     { key: 'node_id', header: '节点', primary: true, width: 160, cell: (n) => <span className="font-medium">{n.node_id}</span> },
     { key: 'node_type', header: '类型', width: 110, hideOnMobile: true, cell: (n) => NODE_TYPE_LABEL[n.node_type] ?? n.node_type },
     { key: 'status', header: '状态', width: 100, cell: (n) => <StatusTag domain="nodeStatus" value={n.status} /> },
+    { key: 'attempt', header: '尝试', width: 80, hideOnMobile: true, cell: (n) => (showAttempt(n) ? `第 ${n.attempt} 次` : '-') },
     { key: 'duration_ms', header: '耗时', width: 100, align: 'right', cell: (n) => formatDuration(n.duration_ms) },
     { key: 'started_at', header: '开始', width: 170, hideOnMobile: true, cell: (n) => <TimeCell value={n.started_at} /> },
     {

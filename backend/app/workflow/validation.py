@@ -173,6 +173,73 @@ def _validate_branch_edges(graph: dict) -> list[str]:
     return errors
 
 
+def _validate_error_handling(graph: dict) -> list[str]:
+    """动作节点的失败处理配置（docs/15 WF-10）：取值越界、类型不对、选了默认输出却没给值都是结构错误。
+
+    解析规则只有一份（error_policy.parse_error_handling，运行时同一套），这里只把 BizError 收成清单；
+    非动作节点上的 error_handling 按"忽略"处理，不报错（编辑器也不显示）。
+    """
+    from app.core.exceptions import BizError
+    from app.workflow.error_policy import parse_error_handling
+
+    errors: list[str] = []
+    for node in (graph or {}).get("nodes") or []:
+        try:
+            parse_error_handling(node.get("type"), node.get("config") or {}, node.get("id"))
+        except BizError as e:
+            errors.append(str(e.detail))
+    return errors
+
+
+def _validate_error_branch_edges(graph: dict) -> list[str]:
+    """失败分支（when=error）的连线规则（docs/15 WF-10），与条件 / 循环 / 审核的分支规则互不重叠。
+
+    - error 边只能出现在 on_error=branch 的动作节点上：别的节点画了它也永远不会被走到，静默失效；
+    - on_error=branch 的节点必须有且只有一条失败分支、至多一条普通出边：少画一条就永远走不到那一侧；
+    - 并行分支内的节点不支持失败分支：分支链必须线性汇聚到同一个汇聚节点，多一路出口会破坏汇聚结构。
+    """
+    from app.core.exceptions import BizError
+    from app.workflow.error_policy import parse_error_handling
+
+    nodes = {n.get("id"): n for n in (graph or {}).get("nodes") or [] if n.get("id")}
+    branch_ids: set[str] = set()
+    errors: list[str] = []
+    for nid, node in nodes.items():
+        try:
+            policy = parse_error_handling(node.get("type"), node.get("config") or {}, nid)
+        except BizError:
+            continue  # 配置本身的错误由 _validate_error_handling 报，这里不重复
+        if policy is not None and policy.on_error == "branch":
+            branch_ids.add(nid)
+    inside_parallel = set(branch_predecessors(graph))
+    for nid in branch_ids:
+        if nid in inside_parallel:
+            errors.append(f"节点 {nid} 在并行分支内，不支持失败分支（on_error=branch），请改用默认输出")
+    outgoing: dict[str, list[dict]] = defaultdict(list)
+    for e in (graph or {}).get("edges") or []:
+        outgoing[e.get("from")].append(e)
+    # 一条出边都没有的失败分支节点也要查：只遍历 outgoing 会漏掉它，运行时失败一路落到 END、整条运行按成功收尾
+    for src in list(outgoing) + sorted(branch_ids - set(outgoing), key=str):
+        es = outgoing.get(src, [])
+        error_edges = [e for e in es if e.get("when") == "error"]
+        if error_edges and src not in branch_ids:
+            errors.append(f"节点 {src} 有失败分支（when=error）连线，但它没有配置「失败时走失败分支」")
+            continue
+        if src not in branch_ids:
+            continue
+        normal = [e for e in es if e.get("when") != "error"]
+        if len(error_edges) > 1:
+            errors.append(f"节点 {src} 有 {len(error_edges)} 条失败分支（error）连线，只能有一条")
+        if not error_edges:
+            errors.append(f"节点 {src} 配置了走失败分支，但缺少失败分支（when=error）连线")
+        if len(normal) > 1:
+            errors.append(f"节点 {src} 配置了走失败分支时，普通出边最多一条（当前 {len(normal)} 条）")
+        bad = [e.get("when") for e in normal if e.get("when") not in (None, "", "ok")]
+        if bad:
+            errors.append(f"节点 {src} 的出边分支值只能是 ok（成功）或 error（失败分支），收到 {bad[0]!r}")
+    return errors
+
+
 def _is_ref(value) -> bool:
     """节点 id / 连线端点能当字典键用：缺省，或字符串 / 整数（存量图里有整数 id）。"""
     return value is None or (isinstance(value, (str, int)) and not isinstance(value, bool))
@@ -220,6 +287,8 @@ def validate_graph(graph: dict) -> list[str]:
     errors.extend(_validate_io_declarations(graph))
     errors.extend(_validate_loop_and_condition_config(graph))
     errors.extend(_validate_branch_edges(graph))
+    errors.extend(_validate_error_handling(graph))
+    errors.extend(_validate_error_branch_edges(graph))
     errors.extend(_validate_parallel_structure(graph))
     return errors
 

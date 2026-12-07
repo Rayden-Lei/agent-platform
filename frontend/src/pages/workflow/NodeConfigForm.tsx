@@ -2,6 +2,8 @@ import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
 import type { OptionSource } from '../../hooks/useOptionSearch'
 import { REF_CONFIGURABLE } from './palette'
+import { ACTION_NODE_TYPES } from './edgeBranches'
+import ErrorHandlingFields from './ErrorHandlingFields'
 import { Choices, DeclarationList, Field, NumberInput, TextArea } from './formControls'
 
 // 节点配置表单：按节点类型渲染控件；config ↔ 表单值的双向转换也放在这里，
@@ -25,6 +27,12 @@ export function configToFormValues(config: any) {
     argValues: Object.fromEntries(
       Object.entries(c.args || {}).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]),
     ) as Record<string, string>,
+    // 失败处理（docs/15 WF-10）：没配时是引擎默认值（不重试、失败终止、HTTP 30 秒）
+    retryCount: c.error_handling?.max_retries ?? 0,
+    retryInterval: c.error_handling?.retry_interval_ms ?? 1000,
+    timeoutS: c.error_handling?.timeout_s ?? 30,
+    onError: c.error_handling?.on_error ?? 'fail',
+    defaultOutputStr: c.error_handling?.default_output !== undefined ? JSON.stringify(c.error_handling.default_output, null, 2) : '',
   }
 }
 
@@ -69,6 +77,28 @@ export function collectNodeConfig(nodeType: string, vals: any, toolParams?: any)
   if (REF_CONFIGURABLE.includes(nodeType)) {
     if (vals.input_ref) config.input_ref = vals.input_ref
     if (vals.output_field) config.output_field = vals.output_field
+  }
+  // 失败处理：只有动作节点写这个键；全部取默认值时不写，存量图的 config 保持不变
+  if (ACTION_NODE_TYPES.includes(nodeType)) {
+    const eh: Record<string, unknown> = {}
+    const retries = Number(vals.retryCount)
+    if (Number.isFinite(retries) && retries > 0) eh.max_retries = Math.trunc(retries)
+    const interval = Number(vals.retryInterval)
+    if (Number.isFinite(interval) && interval !== 1000) eh.retry_interval_ms = Math.trunc(interval)
+    const timeout = Number(vals.timeoutS)
+    if (nodeType === 'http' && Number.isFinite(timeout) && timeout !== 30) eh.timeout_s = timeout
+    const onError = vals.onError || 'fail'
+    if (onError !== 'fail') eh.on_error = onError
+    if (onError === 'default') {
+      const text = String(vals.defaultOutputStr ?? '').trim()
+      if (!text) return { error: '选择使用默认输出时必须填写默认输出', field: 'defaultOutputStr' }
+      try {
+        eh.default_output = JSON.parse(text)
+      } catch {
+        return { error: '默认输出 JSON 格式错误', field: 'defaultOutputStr' }
+      }
+    }
+    if (Object.keys(eh).length) config.error_handling = eh
   }
   // 汇聚节点输出是 {分支末节点 id: 输出} 字典，只允许用 output_field 从中取字段
   if (nodeType === 'join' && vals.output_field) config.output_field = vals.output_field
@@ -200,6 +230,9 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
         <Field label="输入引用(可选)"><Input value={values.input_ref ?? ''} onChange={(e) => onChange({ input_ref: e.target.value })} placeholder="留空=上游输出；如 {{input}} 或 {{node_xxx.字段}}；并行分支内不能用 {{output}}" className="h-8 text-[12.5px]" /></Field>
         <Field label="输出字段(可选)"><Input value={values.output_field ?? ''} onChange={(e) => onChange({ output_field: e.target.value })} placeholder="留空=完整输出；如 data.items" className="h-8 text-[12.5px]" /></Field>
       </>)}
+      {ACTION_NODE_TYPES.includes(nodeType) && (
+        <ErrorHandlingFields nodeType={nodeType} values={values} onChange={onChange} errorField={errorField} />
+      )}
       {nodeType === 'join' && (<>
         <p className={`m-0 ${HINT}`}>等全部分支完成后输出 {'{分支末节点 id: 输出}'}，后续节点默认以它为输入。</p>
         <Field label="输出字段(可选)"><Input value={values.output_field ?? ''} onChange={(e) => onChange({ output_field: e.target.value })} placeholder="如 node_xxx.data 从汇聚字典中取字段" className="h-8 text-[12.5px]" /></Field>

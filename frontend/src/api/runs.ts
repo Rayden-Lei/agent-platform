@@ -36,6 +36,7 @@ export interface RunNodeRow {
   node_id: string
   node_type: string
   status: string
+  attempt: number // 第几次尝试：配了失败重试的节点每次尝试各一条日志，从 1 开始
   error: string | null
   input: string | null // 引擎写的 JSON 文本快照，超过 WORKFLOW_NODE_LOG_MAX_CHARS（默认 2 万字）截断
   output: string | null

@@ -3,6 +3,9 @@
 export interface BranchOption { value: string; label: string }
 interface BranchSpec { title: string; hint: string; options: BranchOption[] }
 
+// 可配失败处理（docs/15 WF-10）的动作节点类型：与后端 error_policy.ACTION_NODE_TYPES 一致
+export const ACTION_NODE_TYPES = ['agent', 'tool', 'kb_retrieval', 'code', 'http']
+
 export const EDGE_BRANCHES: Record<string, BranchSpec> = {
   condition: {
     title: '条件分支',
@@ -21,10 +24,29 @@ export const EDGE_BRANCHES: Record<string, BranchSpec> = {
   },
 }
 
+// 配了 on_error=branch 的动作节点：出边分"成功"与"失败分支"两路，成功可以不填（when 为空即普通出边）
+export const ERROR_BRANCH: BranchSpec = {
+  title: '失败分支',
+  hint: 'error 连向失败时要走的节点（必须恰好一条）；另一条是成功时的路径，不画则成功后流程结束。',
+  options: [{ value: 'ok', label: '成功（不填）' }, { value: 'error', label: '失败分支（error）' }],
+}
+
+/** 节点是否配了"失败时走失败分支"（on_error=branch）。只读 data.config，不依赖节点 id。 */
+export function isErrorBranchNode(node: { data?: { config?: { error_handling?: { on_error?: unknown } } } } | null | undefined): boolean {
+  return node?.data?.config?.error_handling?.on_error === 'branch'
+}
+
+/** 连线面板该用哪组分支值：失败分支节点给成功 / 失败两路，其余按节点类型查表（普通连线没有）。 */
+export function branchSpec(sourceType: string | undefined, errorBranch: boolean): BranchSpec | undefined {
+  if (errorBranch && sourceType && ACTION_NODE_TYPES.includes(sourceType)) return ERROR_BRANCH
+  return sourceType ? EDGE_BRANCHES[sourceType] : undefined
+}
+
 /** 新连线的分支值：来源节点有分支时，取第一个还没被它其他出边占用的值（没填的出边按默认值算）。
- * 不自动填的话，从条件节点拉出的两条线都按 true 算，保存时才被后端拦下；值都占满或来源节点没有分支时返回 undefined。 */
-export function nextBranchLabel(sourceType: string | undefined, sourceId: string, edges: { source: string; label?: unknown }[]): string | undefined {
-  const spec = sourceType ? EDGE_BRANCHES[sourceType] : undefined
+ * 不自动填的话，从条件节点拉出的两条线都按 true 算，保存时才被后端拦下；值都占满或来源节点没有分支时返回 undefined。
+ * 失败分支节点已有一条成功连线时，第二条连线自动标成 error。 */
+export function nextBranchLabel(sourceType: string | undefined, sourceId: string, edges: { source: string; label?: unknown }[], errorBranch = false): string | undefined {
+  const spec = branchSpec(sourceType, errorBranch)
   if (!spec) return undefined
   const used = new Set(edges.filter((e) => e.source === sourceId).map((e) => (typeof e.label === 'string' && e.label) || spec.options[0].value))
   return spec.options.find((o) => !used.has(o.value))?.value

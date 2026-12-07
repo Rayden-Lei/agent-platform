@@ -108,6 +108,8 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     running: { label: '运行中', color: 'processing' },
     success: { label: '成功', color: 'success' },
     failed: { label: '失败', color: 'error' },
+    // 节点失败但被 on_error=default / branch 接住，运行继续（docs/15 WF-10）
+    exception: { label: '异常（已处理）', color: 'warning' },
     awaiting_review: { label: '待审核', color: 'warning' },
   },
   provider: {

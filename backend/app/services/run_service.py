@@ -532,6 +532,7 @@ def _node_dict(n: RunNode) -> dict:
     duration = int((n.finished_at - n.started_at).total_seconds() * 1000) if n.started_at and n.finished_at else None
     return {
         "id": n.id, "node_id": n.node_id, "node_type": n.node_type, "status": n.status, "error": n.error,
+        "attempt": n.attempt,  # 第几次尝试：配了失败重试的节点每次尝试各一条日志（docs/15 WF-10）
         "input": (n.input or {}).get("data"), "output": (n.output or {}).get("data"),
         "input_original_length": _original_length(n.input), "output_original_length": _original_length(n.output),
         "started_at": _iso(n.started_at), "finished_at": _iso(n.finished_at), "duration_ms": duration,

@@ -31,7 +31,7 @@ from app.tools.langchain_tools import build_tools
 from app.tools.permission import ToolCallContext
 from app.tools.schema import check_tool_args
 from app.core import outbound
-from app.workflow import cancel
+from app.workflow import cancel, error_policy
 from app.workflow.checkpointer import new_saver
 from app.workflow.io_contract import end_outputs
 from app.workflow.safe_eval import ConditionSyntaxError, evaluate
@@ -88,6 +88,8 @@ class WorkflowState(TypedDict, total=False):
     # 每个审核节点的结论（approved / rejected），有驳回分支的审核节点按它路由
     review_decisions: Annotated[dict, _merge_dict]
     node_outputs: Annotated[dict, _merge_dict]
+    # 动作节点的本次结果（ok / error），on_error=branch 的节点靠它走条件边；循环里多次执行以最近一次为准
+    node_routes: Annotated[dict, _merge_dict]
     steps: Annotated[list, operator.add]
     # 每个智能体节点按模型累计的 token 用量，收尾时据此折算成本（runs.token_usage / runs.cost）。
     # 2026-11-18 前工作流运行从不写这两列，运营统计里工作流的 token 与成本恒为 0。
@@ -175,19 +177,27 @@ def _log_payload(value: Any) -> dict:
 
 
 def _start_node(run_id: int | None, node_id: str, node_type: str, input_data: Any = None) -> int:
-    """节点开始：写入 running 状态日志，返回 RunNode.id。每个节点都必须调用。"""
+    """节点开始：写入 running 状态日志，返回 RunNode.id。每个节点都必须调用。
+
+    attempt 取包装器写入的当前尝试序号（没配失败处理的节点恒为 1，见 error_policy）；
+    同时把本次尝试的日志 id 记进 contextvars，失败收尾时据此把状态改成 exception。
+    """
     if not run_id:
+        # 试运行不建运行记录：记 0 表示"节点确实开始了，只是没有日志行"，失败后处理照常生效
+        error_policy.note_attempt_rn_id(0)
         return 0
     db = SessionLocal()
     try:
         rn = RunNode(
             run_id=run_id, node_id=node_id, node_type=node_type, status="running",
+            attempt=error_policy.current_attempt(),
             input=_log_payload(input_data),
             started_at=datetime.now(timezone.utc),
         )
         db.add(rn)
         db.commit()
         db.refresh(rn)
+        error_policy.note_attempt_rn_id(rn.id)
         return rn.id
     finally:
         db.close()
@@ -222,6 +232,14 @@ def _node_failed(rn_id: int, run_id: int | None, node_id: str, node_type: str, e
     """
     _finish_node(rn_id, "failed", error=str(exc))
     logger.exception("工作流节点执行失败 run_id=%s node_id=%s type=%s", run_id, node_id, node_type)
+
+
+def _mark_node_exception(rn_id: int, output: Any, error: str) -> None:
+    """把最终失败但被 on_error=default / branch 接住的那次尝试改成 exception（运行继续）。
+
+    这次尝试的日志此前已由 _node_failed 写成 failed，这里覆盖成"异常（已处理）"并补上策略给出的输出。
+    """
+    _finish_node(rn_id, "exception", output=output, error=error)
 
 
 def _extract_field(value: Any, field: str | None) -> Any:
@@ -579,14 +597,17 @@ def _make_code_node(config: dict, run_id: int, node_id: str, default_ref: str | 
 def _make_http_node(config: dict, run_id: int, node_id: str, default_ref: str | None = None) -> Callable:
     """HTTP 节点工厂：按 config.url/method 调用外部接口（GET 参数走 query，其余走 JSON body）。
 
-    30 秒超时；非 2xx 响应 raise_for_status 抛异常走失败分支；响应按纯文本返回，
-    需要结构化取数时配合节点的 output_field 提取。
+    超时取 error_handling.timeout_s（默认 30 秒，docs/15 WF-10；此前写死 30）；非 2xx 响应
+    raise_for_status 抛异常走失败分支；响应按纯文本返回，需要结构化取数时配合节点的 output_field 提取。
     """
     url = _require_str(config, "url")
     method = config.get("method", "POST")
     # 出站白名单：与工具行同一套规则（空名单 = 拒绝）。地址由有编辑权限的人填，
     # 不给白名单就等于平台代他访问任意内网地址（2026-11-14 审计的 SSRF）
     allowed_hosts = config.get("allowed_hosts") or []
+    # 配置已由图校验拦过；这里再解析一次拿超时，坏配置直接 400 而不是带着默认值跑
+    policy = error_policy.parse_error_handling("http", config, node_id)
+    timeout_s = policy.timeout_s if policy else error_policy.DEFAULT_TIMEOUT_S
 
     def run(state: WorkflowState) -> dict:
         input_val = _get_node_input(state, config, default_ref)
@@ -595,7 +616,7 @@ def _make_http_node(config: dict, run_id: int, node_id: str, default_ref: str | 
             # 走公共出站闸门：先校验主机（拒内网、查白名单），再手工跟重定向并逐跳复核。
             # 不能直接 follow_redirects=True —— 对方 302 到 169.254.169.254 会绕过首跳检查。
             payload = {"params": {"input": input_val}} if str(method).upper() == "GET" else {"json": {"input": input_val}}
-            resp = outbound.request_with_checked_redirects(url, allowed=allowed_hosts, method=method, timeout=30, **payload)
+            resp = outbound.request_with_checked_redirects(url, allowed=allowed_hosts, method=method, timeout=timeout_s, **payload)
             resp.raise_for_status()
             raw = resp.text
             out = _finalize_node_output(node_id, raw, config)
@@ -833,6 +854,11 @@ def _branch_mapping(routes: dict[str, str], source_type: str, by_id: dict) -> di
     return {b: routes[b] if routes.get(b) in by_id else END for b in BRANCH_VALUES[source_type][1]}
 
 
+def _error_branch_mapping(routes: dict[str, str], by_id: dict) -> dict[Hashable, str]:
+    """on_error=branch 节点的两路（成功 ok / 失败 error）→ 目标节点。没画的那一路接到 END，与 _branch_mapping 同口径。"""
+    return {value: routes[value] if routes.get(value) in by_id else END for value in ("ok", "error")}
+
+
 def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None = None,
                    checkpointer: BaseCheckpointSaver | None = None):
     """把数据库 graph JSON（nodes/edges）编译成 LangGraph 可执行图。
@@ -879,32 +905,51 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
     branching_reviews = {rid for rid, routes in review_routes.items() if "rejected" in routes}
     body_first = {lid: _loop_body_first(lid, routes.get("loop"), start_ids, edges) for lid, routes in loop_routes.items()}
 
+    # 失败处理（docs/15 WF-10）：解析在 error_policy，这里只接线。on_error=branch 的节点出边不直连，
+    # 改成"成功 / 失败"两路的条件边（失败分支 when=error）
+    policies: dict[str, error_policy.ErrorPolicy] = {}
+    for n in nodes:
+        policy = error_policy.parse_error_handling(n.get("type"), n.get("config") or {}, n["id"])
+        if policy is not None:
+            policies[n["id"]] = policy
+    branch_ids = {nid for nid, policy in policies.items() if policy.on_error == "branch"}
+    error_routes: dict[str, dict[str, str]] = {}
+    for e in edges:
+        if e.get("from") in branch_ids:
+            error_routes.setdefault(e.get("from"), {})["error" if e.get("when") == "error" else "ok"] = e.get("to")
+
     g = StateGraph(WorkflowState)
     for n in nodes:
         ntype, nid, config = n.get("type"), n["id"], n.get("config") or {}
-        # 每个节点都套一层取消检查（WF-05）：命中后不再写节点日志、不再往下跑。
         if ntype == "kb_retrieval":
             # 知识库检索节点需要携带触发者角色做权限过滤
-            g.add_node(nid, _guarded(run_id, _make_kb_node(config, run_id, nid, role, default_ref=default_refs.get(nid))))
+            node_fn = _make_kb_node(config, run_id, nid, role, default_ref=default_refs.get(nid))
         elif ntype == "agent":
             # 智能体节点检索它绑定的知识库，同样按触发者角色过滤
-            g.add_node(nid, _guarded(run_id, _make_agent_node(config, run_id, nid, role, default_ref=default_refs.get(nid))))
+            node_fn = _make_agent_node(config, run_id, nid, role, default_ref=default_refs.get(nid))
         elif ntype == "join":
-            g.add_node(nid, _guarded(run_id, _make_join_node(config, run_id, nid, join_preds.get(nid, []))))
+            node_fn = _make_join_node(config, run_id, nid, join_preds.get(nid, []))
         elif ntype == "loop":
-            g.add_node(nid, _guarded(run_id, _make_loop_node(config, run_id, nid, default_ref=default_refs.get(nid),
-                                                             body_first=body_first.get(nid, False))))
+            node_fn = _make_loop_node(config, run_id, nid, default_ref=default_refs.get(nid),
+                                      body_first=body_first.get(nid, False))
         elif ntype == "human_review":
-            g.add_node(nid, _guarded(run_id, _make_review_node(config, run_id, nid, default_ref=default_refs.get(nid),
-                                                               has_reject_branch=nid in branching_reviews)))
+            node_fn = _make_review_node(config, run_id, nid, default_ref=default_refs.get(nid),
+                                        has_reject_branch=nid in branching_reviews)
         else:
-            builder = NODE_BUILDERS.get(ntype, _make_start_node)
-            g.add_node(nid, _guarded(run_id, builder(config, run_id, nid, default_ref=default_refs.get(nid))))
+            node_fn = NODE_BUILDERS.get(ntype, _make_start_node)(config, run_id, nid, default_ref=default_refs.get(nid))
+        policy = policies.get(nid)
+        if policy is not None:
+            # 重试与失败后处理包在节点函数外面（日志仍由各节点函数按 _start_node 写）
+            node_fn = error_policy.wrap_with_error_handling(
+                node_fn, policy=policy, node_type=ntype, node_id=nid, run_id=run_id,
+                mark_exception=_mark_node_exception)
+        # 每个节点都套一层取消检查（WF-05）：命中后不再写节点日志、不再往下跑。
+        g.add_node(nid, _guarded(run_id, node_fn))
 
     for e in edges:
         src, dst = e.get("from"), e.get("to")
-        if src in cond_ids or src in loop_ids or src in branching_reviews:
-            # 条件/循环节点与带驳回分支的审核节点的边已在上面收集，跳过以免重复连接
+        if src in cond_ids or src in loop_ids or src in branching_reviews or src in branch_ids:
+            # 条件/循环节点、带驳回分支的审核节点、走失败分支的动作节点的边已在上面收集，跳过以免重复连接
             continue
         if dst in join_ids:
             # 汇聚节点的入边下面按列表一次性连：逐条 add_edge 会让 join 在每条分支完成时各跑一次
@@ -931,6 +976,11 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
         # 画了驳回分支的审核节点按结论二选一；没画通过分支（只画了驳回）时，通过就是流程结束
         g.add_conditional_edges(rid, lambda s, _id=rid: (s.get("review_decisions") or {}).get(_id, "approved"),
                                 _branch_mapping(review_routes[rid], "human_review", by_id))
+
+    for nid in branch_ids:
+        # 走失败分支的动作节点：按节点自己写下的结果（ok / error）二选一，没画的那一路流程结束
+        g.add_conditional_edges(nid, lambda s, _id=nid: (s.get("node_routes") or {}).get(_id, "ok"),
+                                _error_branch_mapping(error_routes.get(nid, {}), by_id))
 
     # 把 start/end 节点接到图的入口与出口；同类型多个时全部接入
     for sid in start_ids:

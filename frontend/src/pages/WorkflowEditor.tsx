@@ -8,7 +8,7 @@ import { testRunWorkflow } from '../api'
 import { PaletteList, paletteOf, startVariablesOf, toGraph, type FlowEdgeType, type FlowNodeType } from './workflow/palette'
 import { nodeTypes } from './workflow/FlowNode'
 import ConfigPanel from './workflow/ConfigPanel'
-import { nextBranchLabel } from './workflow/edgeBranches'
+import { isErrorBranchNode, nextBranchLabel } from './workflow/edgeBranches'
 import EditorHeader from './workflow/EditorHeader'
 import { DeleteNodesModal, useDeleteConfirm } from './workflow/DeleteNodesConfirm'
 import { useNodeOptions } from './workflow/useNodeOptions'
@@ -95,9 +95,9 @@ function EditorInner() {
     event.preventDefault()
     addNode(event.dataTransfer.getData('application/reactflow'), screenToFlowPosition({ x: event.clientX, y: event.clientY }))
   }
-  // 从节点拖线到另一节点：来源是条件 / 循环 / 审核节点时自动填第一个还没用过的分支值（edgeBranches.ts）
+  // 从节点拖线到另一节点：来源是条件 / 循环 / 审核节点、或配了失败分支的动作节点时自动填第一个还没用过的分支值（edgeBranches.ts）
   const onConnect = useCallback((conn: Connection) => setEdges((eds) => addEdge<FlowEdgeType>(
-    { ...conn, label: nextBranchLabel(getNode(conn.source)?.data?.nodeType as string | undefined, conn.source, eds) }, eds)), [setEdges, getNode])
+    { ...conn, label: nextBranchLabel(getNode(conn.source)?.data?.nodeType as string | undefined, conn.source, eds, isErrorBranchNode(getNode(conn.source))) }, eds)), [setEdges, getNode])
 
   const onNodeClick = (_: React.MouseEvent, node: FlowNodeType) => selectNode(node)
   const onEdgeClick = (_: React.MouseEvent, edge: FlowEdgeType) => selectEdge(edge)
@@ -143,14 +143,17 @@ function EditorInner() {
   // 开始节点声明的输入变量：测试运行区按它生成输入框
   const startVariables = useMemo(() => startVariablesOf(nodes), [nodes])
 
-  // 连线的来源节点类型：决定连线配置面板给哪组分支值（条件 / 循环 / 审核；并行与普通连线没有分支值）
-  const edgeSourceType = selectedEdge ? nodes.find((n) => n.id === selectedEdge.source)?.data?.nodeType : null
+  // 连线的来源节点：决定连线配置面板给哪组分支值（条件 / 循环 / 审核 / 配了失败分支的动作节点；
+  // 并行与普通连线没有分支值）
+  const edgeSourceNode = selectedEdge ? nodes.find((n) => n.id === selectedEdge.source) : undefined
+  const edgeSourceType = edgeSourceNode?.data?.nodeType
 
   const configContent = (
     <ConfigPanel
       selectedNode={selectedNode}
       selectedEdge={selectedEdge}
       edgeSourceType={edgeSourceType ?? undefined}
+      edgeSourceErrorBranch={isErrorBranchNode(edgeSourceNode)}
       nodeError={nodes.find((n) => n.id === selectedNode?.id)?.data.configError as string | undefined}
       nodeValues={nodeValues}
       onNodeChange={onNodeChange}
