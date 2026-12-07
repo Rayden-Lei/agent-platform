@@ -129,13 +129,24 @@ def _collect_candidates(db, kb_id: int, query: str, top_k: int, mode: str, spec,
     timings["embed_ms"] = int((time.perf_counter() - started) * 1000)
     candidates: dict = {}
 
+    # 停用的文档整篇不参与检索（docs/15 KB-04）：先一次查出本库停用文档的 id，再以 NOT IN 过滤，
+    # 不在向量扫描里 join documents —— 那是检索主链路上最重的一条查询，join 会改变执行计划与索引选择。
+    # 每次检索只多这一条很小的查询（按 kb_id 索引，通常 0 行）。
+    disabled_docs = [doc_id for (doc_id,) in db.query(Document.id).filter(
+        Document.kb_id == kb_id, Document.is_enabled.is_(False))]
+
     # 1. 向量召回（保留排名）
     # 只在库自己维度那一列上算距离，并要求该列非空：一行只有一列有值，别的维度列是 NULL，
     # 不过滤会把这些"没有本维度向量"的行按 NULL 距离排进来，变成一堆与查询无关的垃圾结果。
+    # 停用的切片与停用文档的切片也放进同一个 WHERE：LIMIT 之前过滤，HNSW 索引扫描时一并判掉，
+    # 不会出现"先取 top_k 再过滤、结果不够数"。
     dist = column.cosine_distance(vec)
+    conds = [DocumentChunk.kb_id == kb_id, column.is_not(None), DocumentChunk.is_enabled.is_(True)]
+    if disabled_docs:
+        conds.append(DocumentChunk.doc_id.not_in(disabled_docs))
     stmt = (select(DocumentChunk, dist)
             .options(*embedding_dims.defer_options())
-            .where(DocumentChunk.kb_id == kb_id, column.is_not(None))
+            .where(*conds)
             .order_by(dist).limit(top_k * 3))
     started = time.perf_counter()
     vector_rows = db.execute(stmt).all()
@@ -163,7 +174,10 @@ def _collect_candidates(db, kb_id: int, query: str, top_k: int, mode: str, spec,
                 # 换过模型还没重建），不属于本库的检索空间。只过滤向量一路的话，
                 # 这类切片会从关键词一路混进结果，用户看到的是"向量分 0 却排在结果里"的垃圾命中。
                 conds = [DocumentChunk.kb_id == kb_id, column.is_not(None),
+                         DocumentChunk.is_enabled.is_(True),
                          DocumentChunk.content.ilike(f"%{kw}%")]
+                if disabled_docs:
+                    conds.append(DocumentChunk.doc_id.not_in(disabled_docs))
                 # 候选只用来拼关键词命中，向量列一条都不加载（一条 1536 维 6KB，上百条候选在远程库上是纯浪费）
                 stmt = select(DocumentChunk).options(*embedding_dims.defer_options()).where(*conds).limit(top_k * 2)
                 return [(chunk.id, chunk, kw) for chunk in db2.execute(stmt).scalars()]

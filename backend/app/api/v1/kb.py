@@ -6,6 +6,7 @@
 
 from datetime import datetime, timezone
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import StreamingResponse
@@ -20,7 +21,7 @@ from app.core.pagination import PageParams, SortParams, id_list_param, page_para
 from app.db.models import User
 from app.db.session import get_db
 from app.rag.pipeline import schedule_processing
-from app.services import kb_service
+from app.services import chunk_service, kb_service
 
 router = APIRouter(prefix="/knowledge-bases", tags=["kb"])
 
@@ -83,6 +84,38 @@ class KbBatchIn(BatchIn[Literal["delete"]]):
 
 class DocumentBatchIn(BatchIn[Literal["delete", "reprocess"]]):
     """action 只接受 delete / reprocess，其余值 422。"""
+
+
+class DocumentUpdateIn(BaseModel):
+    """文档启停（docs/15 KB-04）：只接受 is_enabled，缺了 422（不给默认值，避免空请求被当成"启用"）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    is_enabled: bool
+
+
+class ChunkCreateIn(BaseModel):
+    """人工新增切片：正文去首尾空白后 1～8000 字，空或超长 422。"""
+
+    model_config = ConfigDict(extra="forbid")
+    content: str = Field(min_length=1, max_length=chunk_service.CHUNK_CONTENT_MAX)
+
+
+class ChunkUpdateIn(BaseModel):
+    """编辑切片：content 与 is_enabled 至少给一个（都没给 422）；content 变化才重算向量。"""
+
+    model_config = ConfigDict(extra="forbid")
+    content: str | None = Field(None, min_length=1, max_length=chunk_service.CHUNK_CONTENT_MAX)
+    is_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one(self):
+        if self.content is None and self.is_enabled is None:
+            raise ValueError("至少提供 content 或 is_enabled 之一")
+        return self
+
+
+class ChunkBatchIn(BatchIn[Literal["enable", "disable", "delete"]]):
+    """切片批量：action 只接受 enable / disable / delete，其余值 422。"""
 
 
 @router.get("")
@@ -230,6 +263,34 @@ def list_documents(
                                      needs_rebuild=needs_rebuild)
 
 
+@router.get("/{kb_id}/documents/{doc_id}")
+def get_document(kb_id: int, doc_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """单篇文档详情：与列表项同形（含 is_enabled、manual_chunk_count），给前端文档二级页用。
+    知识库不可见 404「知识库不存在」，文档不属于该库 404「文档不存在」。"""
+    return kb_service.get_document(db, kb_id, doc_id, user)
+
+
+@router.put("/{kb_id}/documents/{doc_id}")
+def update_document(kb_id: int, doc_id: int, data: DocumentUpdateIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """文档启停（docs/15 KB-04）：停用后整篇不参与检索，切片与处理进度保留；写审计 enable / disable。"""
+    return kb_service.set_document_enabled(db, kb_id, doc_id, data.is_enabled, user)
+
+
+@router.get("/{kb_id}/documents/{doc_id}/download")
+def download_document(kb_id: int, doc_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """下载原文件（docs/15 KB-04）：从 MinIO 流式返回，不整块读进内存；对象不存在 404「原文件不存在」。
+
+    Content-Disposition 同时给 ASCII 兜底名与 RFC 5987 的 filename*（UTF-8 百分号编码），
+    中文文件名在现代浏览器里不会乱码。Content-Type 按 file_type 给。下载写审计。
+    """
+    info = kb_service.document_download(db, kb_id, doc_id, user)
+    ext = info["file_type"] or "bin"
+    fallback = f"document-{doc_id}.{ext}"
+    disposition = f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(info['name'], safe='')}"
+    return StreamingResponse(info["stream"], media_type=info["media_type"],
+                             headers={"Content-Disposition": disposition})
+
+
 @router.get("/{kb_id}/rebuild-status")
 def rebuild_status(kb_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """需要重建的切片：{kb_id, stale_documents, stale_chunks, by_reason: {degraded, other_dim, other_model}}。
@@ -272,9 +333,46 @@ def reprocess_document(kb_id: int, doc_id: int,  db: Session = Depends(get_db), 
 
 
 @router.get("/{kb_id}/documents/{doc_id}/chunks")
-def list_chunks(kb_id: int, doc_id: int, params: PageParams = Depends(page_params), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
-    """指定文档的分块列表（分页），用于查看解析结果。"""
-    return kb_service.list_document_chunks(db, kb_id, doc_id, user, params)
+def list_chunks(
+    kb_id: int,
+    doc_id: int,
+    params: PageParams = Depends(page_params),
+    q: str | None = Query(None, max_length=200, description="正文包含匹配（按字面量，% _ \\ 不当通配符）"),
+    is_enabled: bool | None = Query(None, description="按启停筛选"),
+    source: Literal["parsed", "manual"] | None = Query(None, description="按来源筛选：解析产物 / 人工新增"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "developer")),
+):
+    """指定文档的分块列表（分页，按 id 升序）：可搜正文、按启停与来源筛选，用于查看与维护解析结果。"""
+    return chunk_service.list_chunks(db, kb_id, doc_id, user, params, q, is_enabled, source)
+
+
+@router.post("/{kb_id}/documents/{doc_id}/chunks")
+def create_chunk(kb_id: int, doc_id: int, data: ChunkCreateIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """人工新增一条切片：同步向量化后写库（source=manual），返回新切片。
+    文档处理中 400；内容空或超 8000 字 422；向量服务降级时响应 embedding_degraded=true。"""
+    return chunk_service.create_chunk(db, kb_id, doc_id, data.content, user)
+
+
+# 固定路径必须声明在 /{chunk_id} 之前
+@router.post("/{kb_id}/documents/{doc_id}/chunks/batch")
+def batch_chunks(kb_id: int, doc_id: int, data: ChunkBatchIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """批量启用 / 停用 / 删除切片：逐条独立执行并返回成功与失败清单（docs/15 KB-04）。"""
+    return run_batch(db, data.unique_ids(),
+                     lambda chunk_id: chunk_service.apply_batch_action(db, kb_id, doc_id, chunk_id, data.action, user))
+
+
+@router.put("/{kb_id}/documents/{doc_id}/chunks/{chunk_id}")
+def update_chunk(kb_id: int, doc_id: int, chunk_id: int, data: ChunkUpdateIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """编辑切片：content 变化才重算向量；is_enabled 只改启停。切片不属于该文档 404「切片不存在」。"""
+    return chunk_service.update_chunk(db, kb_id, doc_id, chunk_id, data.content, data.is_enabled, user)
+
+
+@router.delete("/{kb_id}/documents/{doc_id}/chunks/{chunk_id}")
+def delete_chunk(kb_id: int, doc_id: int, chunk_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """删除一条切片；写审计 delete。"""
+    chunk_service.delete_chunk(db, kb_id, doc_id, chunk_id, user)
+    return {"code": 0, "message": "ok"}
 
 
 @router.delete("/{kb_id}/documents/{doc_id}")

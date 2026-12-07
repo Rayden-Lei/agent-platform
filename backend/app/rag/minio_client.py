@@ -87,6 +87,22 @@ def read_bytes(object_name: str, limit: int | None = None) -> bytes:
             response.release_conn()
 
 
+def iter_object(object_name: str, chunk_size: int = 64 * 1024):
+    """流式读取对象：逐块产出 bytes，读完（或调用方提前关闭生成器）时关闭并归还连接。
+
+    文档原文件下载用：上限 200MB，整块读进内存会随并发数把进程撑爆（与 read_bytes 的取舍相反）。
+    调用方应先用 stat_object 判存在，再把本生成器交给 StreamingResponse —— 生成器开始产出时
+    响应头已经发出，此时抛"对象不存在"只会表现为断流。
+    """
+    client = get_minio()
+    response = client.get_object(settings.MINIO_BUCKET, object_name)
+    try:
+        yield from response.stream(chunk_size)
+    finally:
+        response.close()
+        response.release_conn()
+
+
 def remove_object(object_name: str) -> None:
     """删对象。对象不存在时 MinIO 不报错（幂等），删技能时不必先查存在性。"""
     get_minio().remove_object(settings.MINIO_BUCKET, object_name)

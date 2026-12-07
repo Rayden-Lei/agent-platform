@@ -19,7 +19,7 @@ from app.config import settings
 from app.db.models import Document, DocumentChunk, KnowledgeBase
 from app.db.session import SessionLocal
 from app.rag import embedding_dims
-from app.rag.embeddings import embed_texts_detailed
+from app.rag.embeddings import EmbeddingResult, embed_texts_detailed
 from app.rag.minio_client import download_file
 from app.rag.parser import parse_document
 from app.services import embedding_model_service, settings_service
@@ -263,15 +263,20 @@ def resume_stalled_documents(schedule) -> list:
 
 
 def _resume_start(db, doc: Document, chunks: list, resume: bool) -> int:
-    """算出本次从第几片开始：续处理且总数一致就接着已入库的数量；否则清掉已有切片从 0 开始。"""
-    existing = db.query(func.count(DocumentChunk.id)).filter(DocumentChunk.doc_id == doc.id).scalar() or 0
+    """算出本次从第几片开始：续处理且总数一致就接着已入库的数量；否则清掉已有切片从 0 开始。
+
+    **只统计 / 只删除 source='parsed' 的切片**（docs/15 KB-04 / D-29）：人工新增的切片是独立资产，
+    算进"已入库数"会让续处理永远对不上总数、清掉又会丢用户手工补的内容。
+    """
+    parsed = DocumentChunk.source == "parsed"
+    existing = db.query(func.count(DocumentChunk.id)).filter(DocumentChunk.doc_id == doc.id, parsed).scalar() or 0
     if resume and existing and doc.chunk_total == len(chunks) and existing < len(chunks):
         logger.info("文档 %s 续处理：已入库 %d / %d 片，从第 %d 片继续", doc.id, existing, len(chunks), existing)
         return existing
     if existing:
         if resume:
             logger.warning("文档 %s 无法续处理（切片总数 %s → %d 或已完成），清掉 %d 片重来", doc.id, doc.chunk_total, len(chunks), existing)
-        db.query(DocumentChunk).filter(DocumentChunk.doc_id == doc.id).delete(synchronize_session=False)
+        db.query(DocumentChunk).filter(DocumentChunk.doc_id == doc.id, parsed).delete(synchronize_session=False)
         db.commit()
     return 0
 
@@ -300,6 +305,8 @@ def _write_batch(db, doc: Document, kb: KnowledgeBase, start: int, batch: list, 
             kb_id=doc.kb_id,
             content=chunk["content"],
             **{column: emb},
+            # 解析产物显式标来源：人工新增的是 manual，重新解析 / 续处理只重建 parsed（D-29）
+            source="parsed",
             meta={
                 **chunk["meta"],
                 "index": start + offset,
@@ -319,6 +326,67 @@ def _write_batch(db, doc: Document, kb: KnowledgeBase, start: int, batch: list, 
     doc.chunk_count = start + len(batch)
     doc.heartbeat_at = datetime.now(timezone.utc)
     db.commit()
+
+
+def _embed_checked(texts: list, spec) -> tuple[str, list, EmbeddingResult]:
+    """向量化一组文本，做与 _write_batch 同口径的检查：维度在支持集合内、条数与每条的维度都与声明一致。
+    返回 (维度列名, 向量列表, 向量化结果)。"""
+    result = embed_texts_detailed(texts, spec=spec)
+    if not embedding_dims.is_supported(result.dim):
+        raise ValueError(f"向量维度 {result.dim} 不受支持，无法入库：可选 {list(embedding_dims.SUPPORTED_DIMS)}")
+    if len(result.vectors) != len(texts):
+        raise ValueError(f"向量化结果条数 {len(result.vectors)} 与切片数 {len(texts)} 不一致，拒绝写库")
+    for vector in result.vectors:
+        if len(vector) != result.dim:
+            raise ValueError(f"向量维度是 {len(vector)}，与知识库模型声明的 {result.dim} 不一致")
+    return embedding_dims.column_name(result.dim), result.vectors, result
+
+
+def embed_chunk(content: str, spec) -> tuple[str, list, EmbeddingResult]:
+    """单条文本向量化（人工新增 / 编辑切片用）：返回 (维度列名, 向量, 向量化结果)。
+
+    与 _write_batch 同一套口径，不另写一套；向量服务降级成 hash 时照常入库并打 WARN，
+    由调用方用 set_chunk_vector 写进切片、并在响应里如实告知 embedding_degraded。
+    """
+    column, vectors, result = _embed_checked([content], spec)
+    if result.mode != "model":
+        logger.warning("人工切片使用 %s 向量入库（降级）", result.model)
+    return column, vectors[0], result
+
+
+def set_chunk_vector(chunk: DocumentChunk, column: str, vector: list, result: EmbeddingResult) -> None:
+    """把切片的向量换成新算的：先清空其他维度列再写当前维度列 —— 同一行只能有一列向量（见 models.DocumentChunk）。
+
+    换过维度后不清，旧维度留下的向量会在库切回旧维度时被当成有效向量检索出来。
+    meta 记下算向量用的后端（与 _write_batch 同名的三个键），重建检测（kb_service._rebuild_reason）据此判断要不要重建。
+    """
+    for name in embedding_dims.all_column_names():
+        if name != column:
+            setattr(chunk, name, None)
+    setattr(chunk, column, vector)
+    chunk.meta = {**(chunk.meta or {}), "embedding_mode": result.mode, "embedding_model": result.model,
+                  "embedding_dim": result.dim}
+
+
+# 重新解析时人工切片按批重算向量：人工切片通常只有几条，批大小只为防一篇文档手工补了几百条时单次请求过大
+MANUAL_REEMBED_BATCH = 64
+
+
+def _reembed_manual_chunks(db, doc: Document, spec) -> int:
+    """重新解析 / 续处理收尾时，把本文档的人工切片按库当前的向量模型重算，返回重算条数。
+
+    人工切片要保留（D-29），但向量不跟上的话，换过向量模型后它们既检索不到、又永远算在"待重建"里，
+    而且没有别的操作能修好。失败照常抛出：文档落 failed、可以重试，与解析切片向量化失败同一处理。
+    """
+    manual = (db.query(DocumentChunk).options(*embedding_dims.defer_options())
+              .filter(DocumentChunk.doc_id == doc.id, DocumentChunk.source == "manual")
+              .order_by(DocumentChunk.id).all())
+    for start in range(0, len(manual), MANUAL_REEMBED_BATCH):
+        batch = manual[start:start + MANUAL_REEMBED_BATCH]
+        column, vectors, result = _embed_checked([chunk.content for chunk in batch], spec)
+        for chunk, vector in zip(batch, vectors):
+            set_chunk_vector(chunk, column, vector, result)
+    return len(manual)
 
 
 def _embed_and_write(db, doc: Document, kb: KnowledgeBase, chunks: list, start_at: int, opts, degraded_models: set,
@@ -419,6 +487,10 @@ def _process_document(doc_id: int, resume: bool = False) -> None:
             degraded_models: set = set()
             started = time.perf_counter()
             written = _embed_and_write(db, doc, kb, chunks, start_at, opts, degraded_models, spec)
+            # 人工切片跟着库当前的向量模型重算（与下面置 ready 同一次提交）
+            reembedded = _reembed_manual_chunks(db, doc, spec)
+            if reembedded:
+                logger.info("文档 %s 的 %d 条人工切片已按当前向量模型重算", doc_id, reembedded)
             if degraded_models:
                 # 降级入库的切片检索质量不如真实向量，meta 里记下来，排查"检索不准"时能立刻定位
                 logger.warning("文档 %s 有切片使用 %s 向量入库（降级）", doc_id, "/".join(sorted(degraded_models)))

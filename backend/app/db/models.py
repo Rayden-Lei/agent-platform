@@ -259,6 +259,8 @@ class Document(Base):
     processing_node: Mapped[str | None] = mapped_column(String(128), nullable=True)  # 负责处理的节点（主机名）：共享库上多个后端只续本机的文档
     heartbeat_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)  # 每批提交时刷新；长时间不动即中断，可续处理
     resume_offset: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 本次处理从第几片接着做（续处理时非 0）
+    # 文档启停（docs/15 KB-04）：停用的文档整篇不参与检索，但切片与进度都保留，随时可再启用。
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
 class DocumentChunk(Base):
@@ -295,6 +297,12 @@ class DocumentChunk(Base):
     meta: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
+    # 人工干预（docs/15 KB-04）：停用的切片两路召回都不返回；source 区分解析产物与人工新增，
+    # 重新解析 / 续处理只重建 parsed，人工新增的（manual）保留（D-29）。
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="parsed")  # parsed / manual
+    updated_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
 
 class Workflow(Base, TimestampMixin):

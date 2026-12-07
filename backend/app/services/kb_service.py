@@ -18,7 +18,7 @@ from app.db.session import SessionLocal, rows_to_dict
 from app.db.models import Agent, AgentVersion, AuditLog, Document, DocumentChunk, EmbeddingModel, KnowledgeBase, User
 from app.rag import embedding_dims
 from app.rag.embeddings import MODE_HASH
-from app.rag.minio_client import remove_object, upload_file, upload_path
+from app.rag.minio_client import iter_object, remove_object, stat_object, upload_file, upload_path
 from app.rag.retriever import kb_allows, retrieve, retrieve_with_stats
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,21 @@ DOC_STATUSES = ("uploading", "parsing", "chunking", "ready", "failed")
 # 允许上传的扩展名：与 rag/parser.parse_document 能解析的一致（docs/15 KB-03，2026-09-29 前不校验）
 UPLOAD_EXTENSIONS = ("txt", "md", "markdown", "pdf", "docx", "csv", "xlsx", "png", "jpg", "jpeg", "webp", "bmp")
 FILENAME_MAX_CHARS = 200
+# 原文件下载的 Content-Type：按扩展名给，浏览器 / 下载器据此决定怎么打开；未知类型退回二进制流
+DOCUMENT_MEDIA_TYPES = {
+    "txt": "text/plain; charset=utf-8",
+    "md": "text/markdown; charset=utf-8",
+    "markdown": "text/markdown; charset=utf-8",
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "csv": "text/csv; charset=utf-8",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "bmp": "image/bmp",
+}
 # 访问权限页签逐个说明"谁能检索"的身份；None 是匿名访客（1C 的分享链接，检索时 role 为空）
 ACCESS_ROLES = {"admin": "admin", "developer": "developer", "caller": "caller", "anonymous": None}
 ACCESS_LOG_ACTIONS = ("create", "update_access")
@@ -43,7 +58,9 @@ EXPORT_FORMATS = ("csv", "jsonl")
 EXPORT_BATCH = 1000
 # CSV 的列头。切片序号那一列取的是切片 meta 里入库时记的 "index"（见 _chunk_index_expr），
 # 不是切片表上的列 —— 那张表没有序号列，序号写在 meta 里。
-EXPORT_HEADERS = ("doc_id", "doc_name", "chunk_index", "content", "meta")
+# 最后两列是人工干预新增的启停与来源（docs/15 KB-04）：导出是全量备份，停用的切片也在里面，
+# 值用 true / false 与 parsed / manual 稳定代码，不随界面文案变。
+EXPORT_HEADERS = ("doc_id", "doc_name", "chunk_index", "content", "meta", "启用", "来源")
 
 
 def visible_kb_filter(role: str | None):
@@ -419,10 +436,13 @@ def _audit_document(db: Session, user: User, action: str, doc: Document) -> None
     record_audit(db, user, action, "document", doc.id, detail={"kb_id": doc.kb_id, "name": doc.name})
 
 
-def _doc_dict(d: Document) -> dict:
+def _doc_dict(d: Document, manual_chunk_count: int = 0) -> dict:
     return {
         "id": d.id, "kb_id": d.kb_id, "name": d.name, "file_type": d.file_type, "status": d.status,
         "chunk_count": d.chunk_count, "chunk_total": d.chunk_total, "error": d.error,
+        "is_enabled": d.is_enabled,
+        # 人工新增的切片数单独给：chunk_count 仍只算解析产物（处理进度据此计算，见 pipeline._write_batch）
+        "manual_chunk_count": manual_chunk_count,
         "created_at": d.created_at.isoformat() if d.created_at else None,
         # 处理进度：前端按 chunk_count / chunk_total 算百分比，按 processing_started_at 算速度与剩余，按 finished_at 算总耗时
         "processing_started_at": d.processing_started_at.isoformat() if d.processing_started_at else None,
@@ -431,6 +451,19 @@ def _doc_dict(d: Document) -> dict:
         "resume_offset": d.resume_offset or 0,
         "processing_node": d.processing_node,
     }
+
+
+def _manual_chunk_counts(db: Session, doc_ids: list[int]) -> dict[int, int]:
+    """一页文档各自的人工切片数：一次分组查询，不逐篇查（docs/06 禁 N+1）。"""
+    if not doc_ids:
+        return {}
+    rows = (
+        db.query(DocumentChunk.doc_id, func.count(DocumentChunk.id))
+        .filter(DocumentChunk.doc_id.in_(doc_ids), DocumentChunk.source == "manual")
+        .group_by(DocumentChunk.doc_id)
+        .all()
+    )
+    return {doc_id: int(count) for doc_id, count in rows}
 
 
 REBUILD_REASONS = ("degraded", "other_dim", "other_model")
@@ -500,7 +533,10 @@ def list_documents(db: Session, kb_id: int, user: User, params: PageParams, stat
         query = query.filter(Document.created_at >= created_from)
     if created_to is not None:
         query = query.filter(Document.created_at < created_to)
-    return paginate(apply_sort(query, sort, DOC_SORTABLE, [Document.id.desc()]), params, _doc_dict)
+    page = paginate(apply_sort(query, sort, DOC_SORTABLE, [Document.id.desc()]), params)
+    counts = _manual_chunk_counts(db, [d.id for d in page["items"]])
+    page["items"] = [_doc_dict(d, counts.get(d.id, 0)) for d in page["items"]]
+    return page
 
 
 def _get_document(db: Session, kb_id: int, doc_id: int, role: str | None) -> Document:
@@ -510,6 +546,45 @@ def _get_document(db: Session, kb_id: int, doc_id: int, role: str | None) -> Doc
     if doc is None or doc.kb_id != kb_id:
         raise BizError(404, "文档不存在")
     return doc
+
+
+def get_document(db: Session, kb_id: int, doc_id: int, user: User) -> dict:
+    """单篇文档详情：与列表项同形（含 is_enabled 与 manual_chunk_count），给前端文档二级页用。"""
+    doc = _get_document(db, kb_id, doc_id, user.role)
+    return _doc_dict(doc, _manual_chunk_counts(db, [doc.id]).get(doc.id, 0))
+
+
+def set_document_enabled(db: Session, kb_id: int, doc_id: int, is_enabled: bool, user: User) -> dict:
+    """文档启停（docs/15 KB-04）：停用后整篇不参与检索，切片与处理进度原样保留，随时可再启用。
+    有变化才写审计（enable / disable，resource=document）；没变化原样返回。"""
+    doc = _get_document(db, kb_id, doc_id, user.role)
+    if doc.is_enabled == is_enabled:
+        return _doc_dict(doc, _manual_chunk_counts(db, [doc.id]).get(doc.id, 0))
+    doc.is_enabled = is_enabled
+    db.flush()
+    result = _doc_dict(doc, _manual_chunk_counts(db, [doc.id]).get(doc.id, 0))
+    record_audit(db, user, "enable" if is_enabled else "disable", "document", doc.id,
+                 detail={"kb_id": doc.kb_id, "name": doc.name})
+    return result
+
+
+def document_download(db: Session, kb_id: int, doc_id: int, user: User) -> dict:
+    """原文件下载（docs/15 KB-04）：从 MinIO 流式读取，返回文件名 / Content-Type / 字节流生成器。
+
+    对象不存在 404「原文件不存在」—— 先用 stat_object 判存在，不能等生成器开始产出再抛：
+    那时响应头已经发出，前端只会看到断流。流式返回，不把最大 200MB 的文件读进内存。
+    审计在开始流式输出前写（与知识库导出一致）。
+    """
+    doc = _get_document(db, kb_id, doc_id, user.role)
+    if not doc.file_path or stat_object(doc.file_path) is None:
+        raise BizError(404, "原文件不存在")
+    record_audit(db, user, "download", "document", doc.id, detail={"kb_id": doc.kb_id, "name": doc.name})
+    return {
+        "name": doc.name,
+        "file_type": doc.file_type,
+        "media_type": DOCUMENT_MEDIA_TYPES.get((doc.file_type or "").lower(), "application/octet-stream"),
+        "stream": iter_object(doc.file_path),
+    }
 
 
 def delete_document(db: Session, kb_id: int, doc_id: int, user: User) -> None:
@@ -533,12 +608,16 @@ def delete_document(db: Session, kb_id: int, doc_id: int, user: User) -> None:
 
 
 def prepare_reprocess(db: Session, kb_id: int, doc_id: int, user: User) -> Document:
-    """重新解析前的准备：只允许 ready / failed 的文档（处理中 400）；清掉旧切片与错误、状态回到 uploading。
-    实际解析由路由放进后台任务（process_document），与首次上传同一条管道。写审计 reprocess。"""
+    """重新解析前的准备：只允许 ready / failed 的文档（处理中 400）；清掉解析产物与错误、状态回到 uploading。
+    实际解析由路由放进后台任务（process_document），与首次上传同一条管道。写审计 reprocess。
+
+    只删 source='parsed' 的切片：人工新增的是独立资产，重新解析后保留（docs/15 KB-04 / D-29）。
+    解析切片按新原文重建，边界对不齐的旧内容不会和新内容并存。
+    """
     doc = _get_document(db, kb_id, doc_id, user.role)
     if doc.status not in ("ready", "failed"):
         raise BizError(400, "文档正在处理中，请稍后再试")
-    db.query(DocumentChunk).filter(DocumentChunk.doc_id == doc.id).delete(synchronize_session=False)
+    db.query(DocumentChunk).filter(DocumentChunk.doc_id == doc.id, DocumentChunk.source == "parsed").delete(synchronize_session=False)
     doc.status = "uploading"
     doc.error = None
     doc.chunk_count = 0
@@ -589,15 +668,6 @@ def apply_document_batch_action(db: Session, kb_id: int, doc_id: int, action: st
     return prepare_reprocess(db, kb_id, doc_id, user)
 
 
-def list_document_chunks(db: Session, kb_id: int, doc_id: int, user: User, params: PageParams) -> dict:
-    """分页列出文档切片，附带 doc_id / doc_name 供前端详情展示。"""
-    doc = _get_document(db, kb_id, doc_id, user.role)
-    query = db.query(DocumentChunk).filter(DocumentChunk.doc_id == doc_id).order_by(DocumentChunk.id)
-    page = paginate(query, params, lambda c: {"id": c.id, "content": c.content, "meta": c.meta or {}, "token_count": c.token_count})
-    # 分页信封之外附带文档信息，前端抽屉标题要用；total 即切片总数
-    return {**page, "doc_id": doc.id, "doc_name": doc.name}
-
-
 def search_kb(db: Session, kb_id: int, user: User, query: str, top_k: int, debug: bool = False) -> dict:
     """检索评测：知识库须对当前角色可见（否则 404，2026-10-05 前是 200 + kb_denied），按当前角色检索；
     debug=True 返回检索统计（命中数 / 权限拦截数），否则只返回命中片段。"""
@@ -623,7 +693,7 @@ def _chunk_index_expr():
 
 
 def _export_rows(kb_id: int) -> Iterator[tuple]:
-    """按 (doc_id, 切片序号) 升序流式取切片：doc_id / doc_name / 序号 / 内容 / meta。
+    """按 (doc_id, 切片序号) 升序流式取切片：doc_id / doc_name / 序号 / 内容 / meta / 启停 / 来源。
 
     自己开 SessionLocal：StreamingResponse 的生成器在路由返回之后才开始消费，此时请求作用域的
     db 已被 Depends 关闭。yield_per 分批取行，避免把整个库的切片一次性读进内存（最大的库十几万片）。
@@ -639,13 +709,15 @@ def _export_rows(kb_id: int) -> Iterator[tuple]:
                 index_expr.label("chunk_index"),
                 DocumentChunk.content,
                 DocumentChunk.meta,
+                DocumentChunk.is_enabled,
+                DocumentChunk.source,
             )
             .join(Document, Document.id == DocumentChunk.doc_id)
             .filter(DocumentChunk.kb_id == kb_id)
             .order_by(DocumentChunk.doc_id.asc(), index_expr.asc().nulls_last(), DocumentChunk.id.asc())
         )
-        for doc_id, doc_name, index, content, meta in query.yield_per(EXPORT_BATCH):
-            yield doc_id, doc_name, index, content, meta
+        for doc_id, doc_name, index, content, meta, is_enabled, source in query.yield_per(EXPORT_BATCH):
+            yield doc_id, doc_name, index, content, meta, is_enabled, source
     finally:
         db.close()
 
@@ -657,20 +729,23 @@ def _export_csv_stream(kb_id: int) -> Iterator[str]:
     单元格转义走 app.core.csv_export（运行记录、审计日志、知识库共用同一套规则）。
     """
     yield CSV_BOM + csv_line(EXPORT_HEADERS)
-    for doc_id, doc_name, index, content, meta in _export_rows(kb_id):
-        row = [doc_id, doc_name, index, content, json.dumps(meta or {}, ensure_ascii=False)]
+    for doc_id, doc_name, index, content, meta, is_enabled, source in _export_rows(kb_id):
+        row = [doc_id, doc_name, index, content, json.dumps(meta or {}, ensure_ascii=False),
+               "true" if is_enabled else "false", source]
         yield csv_line(row)
 
 
 def _export_jsonl_stream(kb_id: int) -> Iterator[str]:
     """流式产出 JSONL：每行一个 JSON 对象，meta 是对象（不是 CSV 里的字符串），ensure_ascii=False（中文原样可读）。"""
-    for doc_id, doc_name, index, content, meta in _export_rows(kb_id):
+    for doc_id, doc_name, index, content, meta, is_enabled, source in _export_rows(kb_id):
         row = {
             "doc_id": doc_id,
             "doc_name": doc_name,
             "chunk_index": index,
             "content": content,
             "meta": meta or {},
+            "is_enabled": is_enabled,
+            "source": source,
         }
         yield json.dumps(row, ensure_ascii=False) + "\n"
 

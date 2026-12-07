@@ -117,10 +117,12 @@ def test_export_csv_headers_rows_bom_and_filename(client, auth_headers, embeddin
         assert re.search(rf'filename="kb-{kb_id}-\d{{8}}\.csv"', disposition), disposition
 
         rows = _csv_rows(res.content)
-        assert rows[0] == ["doc_id", "doc_name", "chunk_index", "content", "meta"]
+        assert rows[0] == ["doc_id", "doc_name", "chunk_index", "content", "meta", "启用", "来源"]
         assert len(rows) == 3, "表头 + 2 行"
         assert [r[2] for r in rows[1:]] == ["0", "1"], "切片序号要按入库时记的 meta.index 排"
         assert rows[1][3] == PLAIN
+        assert [r[5] for r in rows[1:]] == ["true", "true"], "启停用稳定代码 true / false"
+        assert [r[6] for r in rows[1:]] == ["parsed", "parsed"], "来源用稳定代码 parsed / manual"
     finally:
         client.delete(f"{KB}/{kb_id}", headers=auth_headers)
 
@@ -194,7 +196,9 @@ def test_export_jsonl_one_object_per_line_with_meta_object(client, auth_headers,
             assert row["chunk_index"] == expected_index
             assert row["meta"] == {"index": expected_index, "embedding_mode": "model"}, "meta 必须是对象"
             assert isinstance(row["meta"], dict)
-            assert set(row) == {"doc_id", "doc_name", "chunk_index", "content", "meta"}
+            assert row["is_enabled"] is True, "启停导出布尔值"
+            assert row["source"] == "parsed", "来源导出稳定代码"
+            assert set(row) == {"doc_id", "doc_name", "chunk_index", "content", "meta", "is_enabled", "source"}
     finally:
         client.delete(f"{KB}/{kb_id}", headers=auth_headers)
 
@@ -308,6 +312,36 @@ def test_export_handles_chunk_without_index(client, auth_headers, embedding_mode
         assert len(rows) == 3
         assert rows[0][2] == "0", "有序号的那片排最前"
         assert [r[2] for r in rows[1:]] == ["", ""], "取不到序号就留空，不编造"
+    finally:
+        db.close()
+        client.delete(f"{KB}/{kb_id}", headers=auth_headers)
+
+
+def test_export_includes_disabled_and_manual_chunks(client, auth_headers, embedding_model):
+    """导出是全量备份：停用的切片与人工新增的切片都要在，并带上启停 / 来源两列。"""
+    kb_id = _create_kb(client, auth_headers, name="pytest-kb-export-" + _uid(), embedding_model=embedding_model)
+    db = SessionLocal()
+    try:
+        doc = Document(kb_id=kb_id, name="pytest-export.txt", file_path="pytest/unused.txt", file_type="txt", status="ready")
+        db.add(doc)
+        db.flush()
+        db.add(DocumentChunk(doc_id=doc.id, kb_id=kb_id, content="停用的解析切片", meta={"index": 0},
+                             is_enabled=False, source="parsed", token_count=1))
+        db.add(DocumentChunk(doc_id=doc.id, kb_id=kb_id, content="人工新增的切片", meta={"source": "manual"},
+                             is_enabled=True, source="manual", token_count=1))
+        db.commit()
+
+        res = _export(client, auth_headers, kb_id)
+        assert res.status_code == 200, res.text
+        rows = _csv_rows(res.content)[1:]
+        assert [(r[3], r[5], r[6]) for r in rows] == [
+            ("停用的解析切片", "false", "parsed"),
+            ("人工新增的切片", "true", "manual"),
+        ], "停用的切片也要导出，启停 / 来源用稳定代码"
+
+        res = _export(client, auth_headers, kb_id, {"format": "jsonl"})
+        lines = [json.loads(line) for line in res.content.decode("utf-8").split("\n") if line]
+        assert [(line["is_enabled"], line["source"]) for line in lines] == [(False, "parsed"), (True, "manual")]
     finally:
         db.close()
         client.delete(f"{KB}/{kb_id}", headers=auth_headers)
