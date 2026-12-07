@@ -62,6 +62,8 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     delete: { label: '删除', color: 'red' },
     upload: { label: '上传', color: 'blue' },
     reprocess: { label: '重新解析', color: 'orange' },
+    // 群机器人"测试发送"（docs/15 OP-11）
+    test: { label: '测试', color: 'blue' },
     resume: { label: '续处理', color: 'orange' },
     publish: { label: '发布', color: 'orange' },
     restore: { label: '恢复到草稿', color: 'orange' },
@@ -115,6 +117,8 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     schedule: { label: '定时任务', color: 'default' },
     run: { label: '运行记录', color: 'default' },
     audit_log: { label: '审计日志', color: 'default' },
+    // 告警推送的群机器人配置（docs/15 OP-11）
+    alert_webhook: { label: '群机器人', color: 'default' },
   },
   breaker: { open: { label: '熔断中', color: 'error' }, half_open: { label: '熔断探测中', color: 'warning' }, closed: { label: '正常', color: 'success' } },
   nodeStatus: {

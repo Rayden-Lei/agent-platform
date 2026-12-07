@@ -48,6 +48,7 @@ _DELETE_ORDER: list[tuple[str, str]] = [
     ("skills", "name"),
     ("mcp_servers", "name"),
     ("api_keys", "name"),
+    ("alert_webhooks", "name"),     # 群机器人配置（docs/15 OP-11）：名称带 pytest- 前缀，created_by 为 SET NULL
     ("users", "username"),           # 最后：上面这些都 RESTRICT 到它
 ]
 

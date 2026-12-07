@@ -13,17 +13,20 @@ import Button from '../components/ui/Button'
 import InlineConfirm from '../components/ui/InlineConfirm'
 import SettingsPanel, { type Draft } from '../components/system/SettingsPanel'
 import SystemStatusTab from '../components/system/SystemStatusTab'
+import AlertWebhooksTab from '../components/system/AlertWebhooksTab'
 import { errorText } from '../utils/errors'
 
-// 系统参数页（docs/15 OP-16）：两个页签 —— "系统参数"改运行时可调参数（docs/04 4.14），
-// "系统状态"把 /system/status 的依赖与降级信息卡片化。当前页签写进 URL（?tab=status），默认系统参数。
+// 系统参数页（docs/15 OP-16）：三个页签 —— "系统参数"改运行时可调参数（docs/04 4.14），
+// "系统状态"把 /system/status 的依赖与降级信息卡片化，"通知"配置群机器人 webhook（OP-11）。
+// 当前页签写进 URL（?tab=status / ?tab=notify），默认系统参数。
 const TABS: { tab?: string } = { tab: undefined }
 
 export default function SystemSettings() {
   const [query, setQuery] = useQueryState(TABS)
-  const tab = query.tab === 'status' ? 'status' : 'params'
   const role = useAuth((s) => s.user?.role)
   const canEdit = role === 'admin'
+  // 群机器人接口仅管理员可调：非管理员不显示"通知"页签，URL 带 ?tab=notify 也退回系统参数
+  const tab = query.tab === 'status' ? 'status' : query.tab === 'notify' && canEdit ? 'notify' : 'params'
   const setDirty = useUnsaved((s) => s.setDirty)
   const { data, loading, error, reload } = useAsyncData(getSystemSettings, [], { errorText: '参数加载失败' })
   const [draft, setDraft] = useState<Draft>({})
@@ -80,11 +83,13 @@ export default function SystemSettings() {
 
   const header = (
     <PageHeader
-      title={tab === 'params' ? '系统参数' : '系统状态'}
+      title={tab === 'params' ? '系统参数' : tab === 'status' ? '系统状态' : '通知'}
       icon={<Settings />}
       description={tab === 'params'
         ? '导入、检索与内置工具的运行参数，改完立刻生效，不用改配置文件重启后端。模型地址与密钥仍在服务端配置文件里。'
-        : '当前正在降级的能力、依赖的连通性与调度器注册情况。打开本页签时取一次，需要最新数据点刷新。'}
+        : tab === 'status'
+          ? '当前正在降级的能力、依赖的连通性与调度器注册情况。打开本页签时取一次，需要最新数据点刷新。'
+          : '把站内告警同时推送到飞书 / 钉钉 / 企业微信或自定义 Webhook。新告警（含超过静默期重新打开）推送一次，静默期内的重复只累加次数。'}
       extra={tab === 'params' ? (
         <>
           <Button variant="secondary" size="md" icon={<RefreshCw />} disabled={loading} onClick={() => reload()}>
@@ -98,11 +103,11 @@ export default function SystemSettings() {
             </InlineConfirm>
           )}
         </>
-      ) : (
+      ) : tab === 'status' ? (
         <Button variant="secondary" size="md" icon={<RefreshCw />} disabled={statusLoading} onClick={loadStatus}>
           {statusLoading ? '刷新中…' : '刷新'}
         </Button>
-      )}
+      ) : undefined}
     />
   )
 
@@ -111,13 +116,14 @@ export default function SystemSettings() {
       <div className="shrink-0">{header}</div>
       <Tabs
         value={tab}
-        onValueChange={(value) => setQuery({ tab: value === 'status' ? 'status' : undefined })}
+        onValueChange={(value) => setQuery({ tab: value === 'params' ? undefined : value })}
         className="flex min-h-0 flex-1 flex-col gap-3"
       >
         <div className="shrink-0">
           <TabsList>
             <TabsTrigger value="params">系统参数</TabsTrigger>
             <TabsTrigger value="status">系统状态</TabsTrigger>
+            {canEdit && <TabsTrigger value="notify">通知</TabsTrigger>}
           </TabsList>
         </div>
         {/* 只有页签面板滚动：页头与页签钉死（docs/07 第 1 节） */}
@@ -135,6 +141,11 @@ export default function SystemSettings() {
         <TabsContent value="status" className="min-h-0 flex-1 overflow-auto">
           <SystemStatusTab status={status} loading={statusLoading} error={statusError} onRetry={loadStatus} />
         </TabsContent>
+        {canEdit && (
+          <TabsContent value="notify" className="min-h-0 flex-1 overflow-auto">
+            <AlertWebhooksTab />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   )

@@ -21,6 +21,19 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
 from tests import cleanup  # noqa: E402
+from app.core import alert_webhook  # noqa: E402
+
+
+def _refuse_real_webhook_post(request):  # noqa: ARG001
+    """测试进程里禁止真的往群机器人发请求（docs/15 OP-11）。
+
+    任何用例触发告警（熔断、文档解析失败、调度器每分钟的运行超时评估……）时，库里若恰好留着启用的
+    webhook，后台线程就会真的 POST 出去。要测发送行为的用例自己 monkeypatch `_post`，结束后恢复成这里的拒绝桩。
+    """
+    raise RuntimeError("测试进程禁止真实发送群机器人 webhook：请在用例里 monkeypatch alert_webhook._post")
+
+
+alert_webhook._post = _refuse_real_webhook_post
 
 # 测试会话互斥锁（PostgreSQL advisory lock）的键：与调度器选主的键刻意不同。
 # 见 _acquire_session_lock：共享开发库上并发跑 pytest 会互相删数据，必须串行。

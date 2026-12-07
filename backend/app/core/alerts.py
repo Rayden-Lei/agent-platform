@@ -28,6 +28,7 @@ import math
 from sqlalchemy import text
 
 from app.config import settings
+from app.core import alert_webhook
 from app.db.models import ScheduledJob
 from app.db.session import SessionLocal
 
@@ -42,6 +43,8 @@ RULES: dict[str, tuple[str, str]] = {
     "document_parse_failed": ("文档解析失败", "warning"),
     "api_key_quota_80": ("API Key 配额即将用尽", "warning"),
     "api_key_quota_100": ("API Key 配额已用尽", "error"),
+    # 每分钟评估一次（scheduler 的 alert_eval 任务）：运行超过 STUCK_RUN_MINUTES 仍未结束
+    "run_stuck": ("运行超时未结束", "warning"),
 }
 
 # 字段长度与表结构一致：超长时截断，而不是让 INSERT 因 varchar 越界失败
@@ -83,6 +86,8 @@ def raise_alert(rule: str, dedupe_key: str, severity: str, title: str,
         logger.error("告警规则未登记，丢弃本次告警 rule=%s dedupe_key=%s", rule, dedupe_key)
         return None
     key = _cut(str(dedupe_key), _KEY_MAX)
+    alert_id = None
+    fresh_snapshot = None
     db = SessionLocal()
     try:
         result = db.execute(text("""
@@ -105,7 +110,7 @@ def raise_alert(rule: str, dedupe_key: str, severity: str, title: str,
                         ELSE alert_events.occurrences
                     END,
                     last_at = now()
-                RETURNING id
+                RETURNING id, occurrences
             ), reset_reads AS (
                 DELETE FROM alert_reads
                 WHERE alert_id IN (SELECT id FROM upsert)
@@ -114,21 +119,40 @@ def raise_alert(rule: str, dedupe_key: str, severity: str, title: str,
                       WHERE prev.last_at >= now() - make_interval(mins => :silence)
                   )
             )
-            SELECT id FROM upsert
+            -- fresh 与 reset_reads 同一口径：新告警，或已超过静默期重新打开（刚被清成未读）。
+            -- 群机器人推送只认 fresh，静默期内的重复只累加次数、不再打扰群里。
+            SELECT u.id, u.occurrences, NOT EXISTS (
+                SELECT 1 FROM prev WHERE prev.last_at >= now() - make_interval(mins => :silence)
+            ) AS fresh
+            FROM upsert u
         """), {
             "rule": rule, "key": key, "severity": severity,
             "title": _cut(title, _TITLE_MAX), "detail": detail,
             "link": _cut(link, _LINK_MAX), "silence": silence_minutes(),
         })
-        alert_id = result.scalar_one_or_none()
+        row = result.one_or_none()
         db.commit()
-        return alert_id
+        if row is not None:
+            alert_id = row[0]
+            if row[2]:
+                fresh_snapshot = {
+                    "id": alert_id, "rule": rule, "severity": severity,
+                    "title": _cut(title, _TITLE_MAX), "detail": detail,
+                    "link": _cut(link, _LINK_MAX), "occurrences": row[1],
+                }
     except Exception:
         db.rollback()
         logger.exception("告警写入失败（不影响原流程）rule=%s dedupe_key=%s", rule, key)
-        return None
     finally:
         db.close()
+    # 会话先关，再提交后台任务：推送是旁路，worker 线程自己开会话；测试里若把线程池换成同步执行，
+    # 这里关掉会话才不会与 worker 的查询抢同一条连接。
+    if fresh_snapshot is not None:
+        try:
+            alert_webhook.dispatch(fresh_snapshot)
+        except Exception:
+            logger.exception("告警推送提交失败（不影响原流程）rule=%s", rule)
+    return alert_id
 
 
 def _notify(rule: str, dedupe_key: str, severity: str, title: str,
@@ -197,3 +221,59 @@ def api_key_quota(key_id: int, key_name: str, percent: int, quota: int, used: in
              else f"API Key「{key_name}」配额已使用 80%")
     _notify(rule, str(key_id), RULES[rule][1], title,
             f"已用 {used} / 配额 {quota}", f"/api-keys?open={key_id}")
+
+
+def raise_stuck_runs(cutoff) -> int:
+    """每分钟评估"运行超时未结束"：把超过 STUCK_RUN_MINUTES 仍 running 的运行各写一条告警。
+
+    为什么是一条 INSERT … SELECT
+    ---------------------------
+    调度器每分钟跑一次，数据量取决于当前 running 的数量；如果先查再逐条 raise_alert，
+    就是 N 次往返、N 个事务，而且每条都要单独判静默期。这里用一条语句完成"筛选 + 去重 + 写入"：
+    - NOT EXISTS 与 ON CONFLICT 双保险：已有同规则同 dedupe_key 的运行不再插（同一运行只告警一次）；
+    - LIMIT 20 兜住异常场景（调度器停摆后一次补跑）不会把告警表刷爆；
+    - 返回的行再逐条 dispatch，那只是提交任务、不是 IO。
+
+    运行后来结束了也**不撤销**告警：告警本身是"当时超时"这一事实，历史列表要能解释。
+    """
+    minutes = int(settings.STUCK_RUN_MINUTES)
+    rows = []
+    db = SessionLocal()
+    try:
+        rows = db.execute(text("""
+            INSERT INTO alert_events
+                (rule, dedupe_key, severity, title, detail, link, occurrences, first_at, last_at)
+            SELECT 'run_stuck', r.id::text, :severity,
+                   '运行 #' || r.id || ' 超过 ' || CAST(:minutes AS text) || ' 分钟仍未结束',
+                   NULL, '/runs/' || r.id, 1, now(), now()
+            FROM runs r
+            WHERE r.status = 'running'
+              AND (r.started_at < :cutoff OR r.started_at IS NULL)
+              AND NOT EXISTS (
+                  SELECT 1 FROM alert_events a
+                  WHERE a.rule = 'run_stuck' AND a.dedupe_key = r.id::text
+              )
+            ORDER BY r.started_at NULLS FIRST, r.id
+            LIMIT 20
+            ON CONFLICT (rule, dedupe_key) DO NOTHING
+            RETURNING id, dedupe_key, title, detail, link, severity, occurrences
+        """), {"cutoff": cutoff, "minutes": minutes, "severity": RULES["run_stuck"][1]}).all()
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("运行超时评估失败（不影响调度器其它任务）")
+        return 0
+    finally:
+        db.close()
+
+    for row in rows:
+        try:
+            alert_webhook.dispatch({
+                "id": row[0], "rule": "run_stuck", "severity": row[5],
+                "title": row[2], "detail": row[3], "link": row[4],
+                "occurrences": row[6],
+            })
+        except Exception:
+            # dispatch 自己已兜底；这里再兜一层，保证一条坏数据不影响其余
+            logger.exception("运行超时告警推送提交失败 alert_id=%s", row[0])
+    return len(rows)

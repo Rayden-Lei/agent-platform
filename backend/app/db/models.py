@@ -740,3 +740,37 @@ class AlertRead(Base):
     alert_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("alert_events.id", ondelete="CASCADE"), primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     read_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AlertWebhook(Base, TimestampMixin):
+    """群机器人 webhook（docs/15 OP-11，D-42 选 B）：告警除了站内铃铛，还推到飞书 / 钉钉 / 企业微信 / 通用群。
+
+    为什么要加密 url
+    ----------------
+    钉钉机器人的 access_token、企业微信的 key 都在 URL 里 —— URL 本身就是凭据。
+    所以 url_enc 与 secret_enc 一样用 Fernet 加密落库，任何接口只给 scheme://host/…末4位 的掩码，
+    明文只在发送那一刻解密、用完即弃。
+
+    字段语义
+    --------
+    - kind：feishu / dingtalk / wecom / generic，决定报文与签名方式；
+    - min_severity：只推送级别 ≥ 它的告警（error > warning > info），避免全部群里收到 info；
+    - last_sent_at / last_status / last_error：最近一次真实发送的结果，供管理端排查"群里为什么没收到"；
+    - 全平台最多 10 条，由服务层在建前计数（不是库约束：上限是产品口径，不是数据完整性）。
+    """
+
+    __tablename__ = "alert_webhooks"
+    # 名称唯一由库兜底（并发建同名时服务层的预查拦不住）
+    __table_args__ = (UniqueConstraint("name", name="uq_alert_webhooks_name"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # feishu / dingtalk / wecom / generic
+    url_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    min_severity: Mapped[str] = mapped_column(String(16), nullable=False, default="warning", server_default="warning")
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    last_sent_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok / failed / skipped
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # 创建人只作留痕：删用户时置空，不连带删 webhook（群机器人是平台级配置，不属于某个人）
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))

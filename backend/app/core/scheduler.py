@@ -668,6 +668,7 @@ def get_scheduler() -> BackgroundScheduler:
             finally:
                 db.close()
             _register_retention_job(_scheduler)
+            _register_alert_eval_job(_scheduler)
         else:
             # 非主实例：一条 cron 都不注册，避免同一条任务被多进程重复触发。
             # 手动"立即执行"（trigger_now）仍然可用，它是一次性的、不产生周期性重复。
@@ -702,6 +703,29 @@ def _register_retention_job(sched: BackgroundScheduler) -> None:
     # 时区也显式传：03:10 是**配置时区**的凌晨 3:10，不是服务器系统时区的
     sched.add_job(_run, CronTrigger(hour=3, minute=10, timezone=_configured_timezone()),
                   id=RETENTION_JOB_ID, replace_existing=True, **_JOB_DEFAULTS)
+
+
+# 每分钟评估"运行超时未结束"的系统任务 id。与数据保留任务一样不是数字，remove_schedule_job 碰不到它。
+ALERT_EVAL_JOB_ID = "alert_eval"
+# 同一条运行只告警一次，所以每分钟评估一次足够；用 CronTrigger(minute="*") 对齐整分钟，
+# 比 IntervalTrigger(60s) 更稳定（重启后不会漂移到 :37 这种半分钟刻度）。
+def _register_alert_eval_job(sched: BackgroundScheduler) -> None:
+    """注册「运行超时未结束」评估任务（每分钟一次，仅主实例）。
+
+    判定线复用 run_service.stuck_cutoff()，与工作台"卡住的运行"同一口径 —— 各算一份迟早会
+    出现"工作台说有卡住的、这里却不告警"的错位。写入用 alerts.raise_stuck_runs 的一条 INSERT…SELECT。
+    """
+    from app.core import alerts
+
+    def _run() -> None:
+        try:
+            alerts.raise_stuck_runs(run_service.stuck_cutoff())
+        except Exception:
+            # 跑在调度线程里：失败只留 ERROR，不能让异常打断调度器主循环
+            logger.exception("运行超时评估失败")
+
+    sched.add_job(_run, CronTrigger(minute="*", timezone=_configured_timezone()),
+                  id=ALERT_EVAL_JOB_ID, replace_existing=True, **_JOB_DEFAULTS)
 
 
 def add_schedule_job(sj: ScheduledJob) -> None:
