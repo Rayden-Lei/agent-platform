@@ -174,7 +174,11 @@ class Tool(Base):
     # 工具名唯一（DB 约束，不是只靠服务层查重）：工作流 tool 节点按名字查工具，
     # 重名时那一查就无从判断该调哪一个。服务层的 _check_name_taken 只是给人一句好懂的 409，
     # 并发建同名工具时它是拦不住的 —— 唯一性必须由库兜底（rules/database.md）。
-    __table_args__ = (UniqueConstraint("name", name="uq_tools_name"),)
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_tools_name"),
+        # 按 MCP 服务统计与列出它同步下来的工具（mcp_service）；Alembic 接入前由历史脚本建，这里补声明免得模型与库漂移
+        Index("ix_tools_mcp_server_id", "mcp_server_id"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
@@ -428,6 +432,8 @@ class Run(Base):
         Index("ix_runs_source_started_at", "source", "started_at"),
         Index("ix_runs_api_key_started_at", "api_key_id", "started_at"),
         Index("ix_runs_share_started_at", "share_id", "started_at"),  # 分享链接的每日总量按它计数（docs/15 3.6）
+        # 工作台"卡住的运行""今日失败数"按 状态 + 时间窗 查；Alembic 接入前由历史脚本建，这里补声明免得模型与库漂移
+        Index("ix_runs_status_started_at", "status", "started_at"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     run_type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
@@ -557,6 +563,10 @@ class ShareQuotaUsage(Base):
 
 class ApiKey(Base):
     __tablename__ = "api_keys"
+    # 清理 / 巡检按到期时间扫，只覆盖设了有效期的 Key（部分索引）；Alembic 接入前由历史脚本建，这里补声明免得模型与库漂移
+    __table_args__ = (
+        Index("ix_api_keys_expires_at", "expires_at", postgresql_where=text("expires_at IS NOT NULL")),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(64), nullable=False)
