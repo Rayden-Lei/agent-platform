@@ -147,6 +147,88 @@ html, body, #root {
 .markdown-body th, .markdown-body td { border-color: var(--border); }
 .markdown-body th { background: var(--bg-soft-2); }
 
+/* ===== 围栏代码块（docs/15 CH-12、D-27）=====
+   顶栏是语言标签 + 复制按钮，代码体在 pre 里横向滚动；高亮配色取 styles/theme.css 里的 --hl-* 令牌
+   （浅色 / 深色两套，跟语义色放在一起）。不引入 highlight.js 自带的主题 CSS，避免又多一份要跟着主题切换的样式。 */
+.markdown-body .code-block {
+  margin: 0 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-soft-2);
+  overflow: hidden;
+}
+.markdown-body .code-block-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 10px;
+  background: var(--bg-soft);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-subtle);
+}
+.markdown-body .code-block-lang { font-family: 'SFMono-Regular', Consolas, monospace; }
+.markdown-body .code-block-copy {
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.markdown-body .code-block-copy:hover { color: var(--accent); background: var(--bg-elev); }
+/* 覆盖上面 .markdown-body pre 的默认背景 / 边框 / 内边距：底色与边框由 .code-block 负责 */
+.markdown-body .code-block-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.markdown-body .code-block-pre code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+}
+
+/* 高亮 token → 上面那组局部变量 */
+.markdown-body .hljs-comment, .markdown-body .hljs-quote { color: var(--hl-comment); font-style: italic; }
+.markdown-body .hljs-keyword, .markdown-body .hljs-selector-tag, .markdown-body .hljs-doctag { color: var(--hl-keyword); }
+.markdown-body .hljs-string, .markdown-body .hljs-regexp, .markdown-body .hljs-symbol, .markdown-body .hljs-bullet { color: var(--hl-string); }
+.markdown-body .hljs-number, .markdown-body .hljs-literal { color: var(--hl-number); }
+.markdown-body .hljs-title, .markdown-body .hljs-section, .markdown-body .hljs-selector-id, .markdown-body .hljs-selector-class { color: var(--hl-title); font-weight: 600; }
+.markdown-body .hljs-built_in, .markdown-body .hljs-type, .markdown-body .hljs-attr, .markdown-body .hljs-attribute,
+.markdown-body .hljs-meta, .markdown-body .hljs-name, .markdown-body .hljs-tag { color: var(--hl-builtin); }
+.markdown-body .hljs-variable, .markdown-body .hljs-template-variable, .markdown-body .hljs-params, .markdown-body .hljs-subst { color: var(--hl-variable); }
+.markdown-body .hljs-addition { color: var(--hl-addition); background: var(--hl-addition-bg); }
+.markdown-body .hljs-deletion { color: var(--hl-deletion); background: var(--hl-deletion-bg); }
+.markdown-body .hljs-emphasis { font-style: italic; }
+.markdown-body .hljs-strong { font-weight: 700; }
+
+/* ===== Markdown 表格横向滚动容器 =====
+   宽表格只在表格自身横滚，消息区与页面不出现横向滚动条（docs/15 CH-12）。
+   表格自身的外边距挪到容器上，滚动条的滚动范围不会带上一条空白。 */
+.markdown-body .markdown-table-scroll {
+  max-width: 100%;
+  margin: 0 0 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.markdown-body .markdown-table-scroll > table { margin: 0; }
+
 /* ===== 对话页 ===== */
 .assistant-bubble {
   background: #fff;
@@ -225,6 +307,8 @@ html, body, #root {
   .usage-footer a { display: inline-flex; align-items: center; min-height: 44px; }
   .citation-mark { display: inline-block; padding: 6px 6px; margin: -6px -2px; }
   .chat-input-bar button { min-width: 44px; min-height: 44px; }
+  /* 代码块的"复制"：桌面上是一行小字，触屏下撑到 44×44（docs/07 第 11 节、CH-14），顶栏随之变高 */
+  .markdown-body .code-block-copy { min-width: 44px; min-height: 44px; padding: 0 10px; }
 }
 
 /* ===== 页面深度优化：列表页 / 详情页骨架 ===== */

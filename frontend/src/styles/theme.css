@@ -234,6 +234,19 @@
   --warning-soft: rgba(217, 119, 6, 0.16);
   --info: #1D4ED8;
   --info-soft: rgba(37, 99, 235, 0.13);
+  /* 代码高亮（对话里的围栏代码块，docs/15 CH-12）：同样是跟配色方案无关的固定语义，只分浅色 / 深色。
+     在 --bg-soft-2 上实测对比度都 ≥ 4.5（keyword 5.12、comment 4.84）。新增深色主题时加进下面的深色块 */
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-number: #0550ae;
+  --hl-title: #8250df;
+  --hl-builtin: #0550ae;
+  --hl-variable: #953800;
+  --hl-comment: #64707d;
+  --hl-addition: #116329;
+  --hl-addition-bg: rgba(46, 160, 67, 0.12);
+  --hl-deletion: #82071e;
+  --hl-deletion-bg: rgba(248, 81, 73, 0.12);
 }
 /* 深色主题把语义色提亮、淡底加深，保证在深底上的对比度 */
 [data-theme="deep"],
@@ -246,6 +259,17 @@
   --warning-soft: rgba(251, 191, 36, 0.16);
   --info: #60A5FA;
   --info-soft: rgba(96, 165, 250, 0.16);
+  --hl-keyword: #ff7b72;
+  --hl-string: #a5d6ff;
+  --hl-number: #79c0ff;
+  --hl-title: #d2a8ff;
+  --hl-builtin: #79c0ff;
+  --hl-variable: #ffa657;
+  --hl-comment: #8b949e;
+  --hl-addition: #aff5b4;
+  --hl-addition-bg: rgba(46, 160, 67, 0.15);
+  --hl-deletion: #ffdcd7;
+  --hl-deletion-bg: rgba(248, 81, 73, 0.15);
 }
 
 

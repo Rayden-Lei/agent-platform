@@ -8,6 +8,7 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/shadcn/popover'
+import CodeBlock from './CodeBlock'
 import type { Citation } from './types'
 
 // 匹配回答里的引用标记 [1]、[2]、[1, 2]，但不匹配 markdown 链接 [text](url)。
@@ -77,6 +78,19 @@ export default function AnswerMarkdown({ content, citations }: { content: string
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false, output: 'html' }]]}
         components={{
+          // 围栏代码（有无语言都算）交给 CodeBlock：语言标签 + 复制 + 懒加载高亮；
+          // 行内代码不走这里，仍是普通 <code>（docs/15 CH-12）
+          pre({ children }) {
+            return <CodeBlock>{children}</CodeBlock>
+          },
+          // 宽表格只在表格内部横向滚动，不把消息区 / 页面撑出横向滚动条
+          table({ children }) {
+            return (
+              <div className="markdown-table-scroll">
+                <table>{children}</table>
+              </div>
+            )
+          },
           a({ href, children }) {
             // 拦截 citation:// 链接：拆出编号列表渲染成引用角标；普通链接照常新窗口打开
             if (typeof href === 'string' && href.startsWith('citation://')) {
