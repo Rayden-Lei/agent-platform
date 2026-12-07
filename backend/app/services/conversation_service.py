@@ -4,8 +4,9 @@ from dataclasses import dataclass
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.core.exceptions import BizError
-from app.core.limits import TOOL_RESULT_PREVIEW_CHARS, TOOL_RESULT_STORE_CHARS
+from app.core.limits import TOOL_RESULT_STORE_CHARS
 from app.core.pagination import PageParams, paginate
 from app.db.session import rows_to_dict
 from app.db.models import Agent, ApiKey, Conversation, Message, MessageFeedback, ModelConfig, User, Workflow
@@ -161,10 +162,10 @@ def _serialize(db: Session, rows: list[Conversation]) -> list[dict]:
 
 
 def _tool_calls_for_display(tool_calls: list, full: bool) -> list:
-    """工具调用记录按展示口径返回。库里的结果是按 STORE（8000）存的，历史接口默认只给 PREVIEW（200），
+    """工具调用记录按展示口径返回。库里的结果是按 STORE（8000）存的，历史接口默认只给 CHAT_TOOL_RESULT_MAX_CHARS，
     与实时 tool_result 事件、前端工具卡片同长，避免会话页把整份工具结果都拉下来；超出的标 truncated 与截断前长度。
     full=True 时返回库里那份（≤ STORE），只给平台人员排查用。"""
-    limit = TOOL_RESULT_STORE_CHARS if full else TOOL_RESULT_PREVIEW_CHARS
+    limit = TOOL_RESULT_STORE_CHARS if full else settings.CHAT_TOOL_RESULT_MAX_CHARS
     rows = []
     for tc in tool_calls or []:
         item = dict(tc)

@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.limits import TOOL_RESULT_STORE_CHARS
+
 
 def _split_csv(value: str) -> list[str]:
     """逗号分隔的环境变量 → 去空白、去空项的列表。"""
@@ -109,6 +111,11 @@ class Settings(BaseSettings):
     WORKFLOW_MAX_CONCURRENCY: int = 4
     # 单条对话消息的字符上限：挡住超长输入刷 token 与成本；超出 422，在写消息、建运行记录之前拒绝
     CHAT_MESSAGE_MAX_CHARS: int = 8000
+    # 对话里工具结果的展示长度（docs/15 CH-12）：智能体 / 模型 / 工作流对话的实时 tool_result 事件与历史消息接口的
+    # 默认返回都按它截断，实时看到的与重开会话看到的一样长。2026-12-07 前写死 200 字，页面上基本看不出工具返回了什么。
+    # 落库口径仍是 TOOL_RESULT_STORE_CHARS（8000），已落库的结果重开时也按新长度展示。
+    # 不配置时用 1000；取值 100～8000（上限与落库口径一致），越界启动即报错。
+    CHAT_TOOL_RESULT_MAX_CHARS: int = 1000
     # 非流式（blocking）对话的总超时秒数（docs/15 PB-10）：收齐全部事件才返回 JSON，
     # 所以必须有一个上界，否则上游一直不吐字时这个请求会挂到连接被中间设备掐断为止。
     # 取值要大于 MODEL_HTTP_TIMEOUT（单次模型调用 120 秒）+ 工具轮次，默认 300 秒；
@@ -220,6 +227,15 @@ class Settings(BaseSettings):
         超过一天则同一个故障在一天内不会再提醒。配错在启动时报错。"""
         if not 1 <= value <= 1440:
             raise ValueError(f"ALERT_SILENCE_MINUTES 必须在 1～1440 之间，收到 {value}")
+        return value
+
+    @field_validator("CHAT_TOOL_RESULT_MAX_CHARS")
+    @classmethod
+    def _check_chat_tool_result_max_chars(cls, value: int) -> int:
+        """100～8000：低于 100 等于没放开（还是看不出工具返回了什么）；
+        高于落库口径 TOOL_RESULT_STORE_CHARS 会让展示内容比库里保存的还长，历史回看直接对不上。配错启动即报错。"""
+        if not 100 <= value <= TOOL_RESULT_STORE_CHARS:
+            raise ValueError(f"CHAT_TOOL_RESULT_MAX_CHARS 必须在 100～{TOOL_RESULT_STORE_CHARS} 之间，收到 {value}")
         return value
 
     @field_validator("CORS_ORIGINS")

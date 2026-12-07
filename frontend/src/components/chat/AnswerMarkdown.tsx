@@ -8,13 +8,12 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/shadcn/popover'
+import { CITE_PATTERN } from '../../utils/citations'
 import CodeBlock from './CodeBlock'
 import type { Citation } from './types'
 
-// 匹配回答里的引用标记 [1]、[2]、[1, 2]，但不匹配 markdown 链接 [text](url)。
-// 仅当存在 citations 时才开启转换，避免无来源时误改正文。
-// 注意：数学公式的 \[ ... \] 定界符会被这里误判成 [数字]，所以下面先做保护再替换。
-const CITE_PATTERN = /(?<!\])\[(\d+(?:\s*,\s*\d+)*)\](?!\()/g
+// 引用角标的正则统一放在 utils/citations.ts（朗读也按同一口径去掉角标）；这里只在存在 citations 时启用转换。
+// 注意：数学公式的 \[ ... \] 定界符会被这个正则误判成 [数字]，所以下面先做保护再替换。
 
 // 把正文里的 [1]、[1, 2] 等引用标记替换为 citation:// 协议链接，交给下方 a 渲染分支转成角标
 function toCitationLinks(content: string): string {

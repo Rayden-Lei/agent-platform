@@ -6,6 +6,7 @@ import FeedbackButtons from './FeedbackButtons'
 import ThinkingTrace from './ThinkingTrace'
 import ToolList from './ToolList'
 import type { ChatCapabilities, FeedbackPayload, Msg } from './types'
+import { useSpeech } from '../../hooks/useSpeech'
 import { copyText } from '../../utils/clipboard'
 import { formatCost, formatNumber } from '../../utils/format'
 import { formatDuration, fromNow } from '../../utils/time'
@@ -24,11 +25,17 @@ interface Props {
   onFeedback?: (payload: FeedbackPayload) => void
   onClearFeedback?: () => void
   feedbackDisabled?: boolean
+  /** 本条消息的朗读标识（有真实 id 用 id，调试面板没有 id 时用列表索引的负数）；为空则不提供朗读 */
+  speechId?: number
 }
 
 const ICON = {
   copy: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15V5a2 2 0 012-2h10" /></svg>,
   retry: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1015.5-6.2M21 3v6h-6" /></svg>,
+  // 扬声器：朗读入口
+  speak: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z" /><path d="M15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13" /></svg>,
+  // 方块：停止朗读
+  stopSpeaking: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>,
 }
 
 // 元信息之间的分隔点：用伪元素级别的独立 span，换行时不会孤零零留在行尾
@@ -52,8 +59,12 @@ function ToolButton({ label, onClick, icon, accent }: { label: string; onClick: 
   )
 }
 
-export default function AssistantMessage({ msg, streaming, capabilities, onShowDetails, agentName = '智枢', onRegenerate, onFeedback, onClearFeedback, feedbackDisabled }: Props) {
+export default function AssistantMessage({ msg, streaming, capabilities, onShowDetails, agentName = '智枢', onRegenerate, onFeedback, onClearFeedback, feedbackDisabled, speechId }: Props) {
   const hasContent = msg.content.length > 0
+  const speech = useSpeech()
+  // 只朗读完整回答：流式过程中内容还在变，读半截再重来不如等答完（也避免和"正在生成"抢注意力）
+  const speaking = speechId != null && speech.currentId === speechId
+  const canSpeak = speech.available && hasContent && !streaming && speechId != null
   const usageText = capabilities.showUsage && msg.usage?.total_tokens
     ? `${formatNumber(msg.usage.total_tokens)} tokens`
     : ''
@@ -127,6 +138,14 @@ export default function AssistantMessage({ msg, streaming, capabilities, onShowD
             <ToolButton label="重新生成" onClick={onRegenerate} icon={ICON.retry} />
           )}
           <ToolButton label="复制回答" onClick={() => copyText(msg.content)} icon={ICON.copy} />
+          {canSpeak && speechId != null && (
+            <ToolButton
+              label={speaking ? '停止朗读' : '朗读'}
+              onClick={() => (speaking ? speech.stop() : speech.speak(speechId, msg.content))}
+              icon={speaking ? ICON.stopSpeaking : ICON.speak}
+              accent={speaking}
+            />
+          )}
           {onFeedback && onClearFeedback && (
             <FeedbackButtons value={msg.feedback} disabled={feedbackDisabled} onSubmit={onFeedback} onClear={onClearFeedback} />
           )}

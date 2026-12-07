@@ -11,7 +11,7 @@
 - 实时：_agent_events 边产出边把结果累积进 StreamState（落库用），EventStream 只负责信封
 - 重放：reduce_events 把一段事件序列还原成消息字段，校验"事件流能重建消息"这条契约
 
-result 全文的边界：事件里的 content 是展示口径（TOOL_RESULT_PREVIEW_CHARS），落库的
+result 全文的边界：事件里的 content 是展示口径（settings.CHAT_TOOL_RESULT_MAX_CHARS，默认 1000），落库的
 tool_calls.result 是 TOOL_RESULT_STORE_CHARS，所以重建只能还原**展示视图**；result 的完整内容
 以落库为准（docs/04 第 5 节）。这条差异是刻意的：不为了"完全一致"把 8000 字塞进每一帧。
 """
@@ -90,7 +90,7 @@ def apply_event(state: StreamState, event: dict, *, stored_result: str | None = 
     - prompt / trace：调试专用，不属于消息内容，落到这里直接忽略。
 
     stored_result：实时路径传落库口径的工具结果（TOOL_RESULT_STORE_CHARS），不传时用事件里的
-    展示口径（TOOL_RESULT_PREVIEW_CHARS）。只有实时路径能拿到全文——重放只有事件里那份，
+    展示口径（settings.CHAT_TOOL_RESULT_MAX_CHARS，默认 1000）。只有实时路径能拿到全文——重放只有事件里那份，
     这是"事件可重建展示视图、全文以落库为准"的边界（见模块开头）。
     """
     type_ = event.get("type")

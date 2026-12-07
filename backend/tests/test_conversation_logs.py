@@ -16,12 +16,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app.config import settings
 from app.db.models import Agent, AgentShare, ApiKey, AuditLog, Conversation, Message, ModelConfig, User, Workflow
 from app.db.session import SessionLocal
 from app.services.api_key_service import hash_key
 
 LOGS = "/api/v1/conversation-logs"
-PREVIEW = 200  # core.limits.TOOL_RESULT_PREVIEW_CHARS
+PREVIEW = settings.CHAT_TOOL_RESULT_MAX_CHARS  # 展示口径（默认 1000），与实时 tool_result 事件同长
 LONG_RESULT = "R" * 1200  # > PREVIEW 且 < STORE(8000)，截断与完整两档都能看出差别
 BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 # 隔离用的标题前缀：开发库是共享的，列表是全局的，不加这一条会把别人真实的会话也算进来。
@@ -245,7 +246,7 @@ def test_bad_enum_and_page_are_422(client, auth_headers):
 # ---------- 消息：工具结果两档 + 审计 ----------
 
 def test_tool_results_truncated_by_default_and_full_on_demand(client, auth_headers, conversations):
-    """默认与实时事件同长（200 字）并标出截断前长度；带 full_tool_results 取库里那份。"""
+    """默认与实时事件同长（CHAT_TOOL_RESULT_MAX_CHARS）并标出截断前长度；带 full_tool_results 取库里那份。"""
     short = client.get(f"{LOGS}/{conversations['share']}/messages", headers=auth_headers)
     assert short.status_code == 200, short.text
     rows = short.json()

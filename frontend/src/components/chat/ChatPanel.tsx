@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import ChatInput from './ChatInput'
 import MessageList from './MessageList'
+import { useSpeech } from '../../hooks/useSpeech'
 import { MINIMAL_CAPABILITIES, type ChatCapabilities, type FeedbackPayload, type Msg } from './types'
 
 // 对话面板：头部插槽 + 消息流 + 输入条。登录对话页、装配页的调试面板、分享访客页共用（docs/15 FR-044）。
@@ -34,6 +35,21 @@ export default function ChatPanel({
   onFeedback, onClearFeedback, feedbackPendingIds,
 }: Props) {
   const caps = { ...MINIMAL_CAPABILITIES, ...capabilities }
+  const { stop: stopSpeaking } = useSpeech()
+  // 切换会话（消息整批换掉）时停掉朗读：切到另一个会话还念着上一段的回答会让人以为读错了内容
+  const speechHead = messages[0] ? `${messages[0].id ?? ''}:${messages[0].content.slice(0, 20)}` : ''
+  useEffect(() => {
+    stopSpeaking()
+  }, [speechHead, stopSpeaking])
+  // 离开页面（组件卸载、关标签页 / 切走被回收）时也停：不留一条看不见的朗读在后台继续读
+  useEffect(() => {
+    const onPageHide = () => stopSpeaking()
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      stopSpeaking()
+    }
+  }, [stopSpeaking])
   return (
     <div
       className="flex-1 flex flex-col min-w-0 min-h-0 rounded-xl overflow-hidden"

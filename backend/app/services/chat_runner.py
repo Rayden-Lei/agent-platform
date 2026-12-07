@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from app.config import settings
 from app.core.audit import record_audit
 from app.core.exceptions import BizError
-from app.core.limits import TOOL_RESULT_PREVIEW_CHARS, TOOL_RESULT_STORE_CHARS
+from app.core.limits import TOOL_RESULT_STORE_CHARS
 from app.core.request_context import get_client_ip, get_request_id
 from app.db.models import Run, User
 from app.db.session import SessionLocal
@@ -284,8 +284,9 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
         apply_event(state, citations_event)
         yield citations_event
         try:
+            # 下发给前端的工具结果长度走配置（默认 1000，docs/15 CH-12）；落库口径仍是 TOOL_RESULT_STORE_CHARS
             async for event in _agent_events(ctx, state, events, started, run_id=turn.run_id,
-                                             tool_result_chars=TOOL_RESULT_PREVIEW_CHARS, trace=False):
+                                             tool_result_chars=settings.CHAT_TOOL_RESULT_MAX_CHARS, trace=False):
                 yield event
             usage = state.usage()
             assistant_msg = await run_in_threadpool(chat_service.save_assistant_message, db, turn.conversation_id, state.content, state.citations,
@@ -365,8 +366,9 @@ async def stream_model(turn: ModelTurn) -> AsyncGenerator[dict, None]:
         apply_event(state, citations_event)
         yield citations_event
         try:
+            # 展示长度与智能体对话同一个配置（core/limits 的说明）：实时与历史一样长
             async for event in _agent_events(ctx, state, events, started, run_id=turn.run_id,
-                                             tool_result_chars=TOOL_RESULT_PREVIEW_CHARS, trace=False, source="model"):
+                                             tool_result_chars=settings.CHAT_TOOL_RESULT_MAX_CHARS, trace=False, source="model"):
                 yield event
             usage = state.usage()
             assistant_msg = await run_in_threadpool(chat_service.save_assistant_message, db, turn.conversation_id, state.content, [],

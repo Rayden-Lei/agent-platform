@@ -18,8 +18,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.core.exceptions import BizError
-from app.core.limits import TOOL_RESULT_PREVIEW_CHARS
 from app.runtime.workflow_config import load_version_config, resolve_live_config
 from app.services import chat_turn, workflow_service
 from app.services.conversation_service import KIND_WORKFLOW, Caller
@@ -161,7 +161,7 @@ def node_step(graph: dict, node_id: str, delta: dict) -> dict:
     detail = _node_detail(node_type, node.get("config") or {})
     name = f"{label}·{detail}" if detail else label
     raw = delta if isinstance(delta, str) else json.dumps(delta, ensure_ascii=False, default=str)
-    return {"label": name, "preview": raw[:TOOL_RESULT_PREVIEW_CHARS], "status": "done", "line": label}
+    return {"label": name, "preview": raw[:settings.CHAT_TOOL_RESULT_MAX_CHARS], "status": "done", "line": label}
 
 
 def reply_of(output: Any) -> str:

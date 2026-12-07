@@ -14,7 +14,7 @@ from app.core.exceptions import BizError
 from app.db.models import Conversation, Message, Run
 from app.db.session import SessionLocal
 from app.services import chat_service, conversation_service
-from app.services.chat_runner import TOOL_RESULT_PREVIEW_CHARS, TOOL_RESULT_STORE_CHARS
+from app.services.chat_runner import TOOL_RESULT_STORE_CHARS
 from tests.fakes import FAKE_MODEL, ScriptedModel
 from tests.fakes import AnswerModel as _AnswerModel
 from tests.fakes import ToolLoopModel as _ToolLoopModel
@@ -176,8 +176,9 @@ def test_conversation_row_belongs_to_the_agent_it_was_created_with(client, auth_
 
 
 def test_tool_result_store_keeps_more_than_preview(client, auth_headers, make_agent, monkeypatch):
-    """下发与落库的截断长度分开（2026-10-26）：tool_result 事件与调用链仍是 200 字（前端卡片不变），
-    messages.tool_calls 保留到 8000 字，事后排查能看到工具实际返回了什么。"""
+    """下发与落库的截断长度分开（2026-10-26）：tool_result 事件按 CHAT_TOOL_RESULT_MAX_CHARS 截断
+    （2026-12-07 起可配，默认 1000，原先写死 200），messages.tool_calls 保留到 8000，
+    事后排查能看到工具实际返回了什么。"""
     agent = make_agent()
     long_text = "结果" * 4500  # 9000 字符，超过两个上限
 
@@ -196,7 +197,8 @@ def test_tool_result_store_keeps_more_than_preview(client, auth_headers, make_ag
     done = events[-1]
     assert done["type"] == "done"
     tool_result = next(e for e in events if e["type"] == "tool_result")
-    assert tool_result["content"] == long_text[:TOOL_RESULT_PREVIEW_CHARS]
+    assert tool_result["content"] == long_text[:settings.CHAT_TOOL_RESULT_MAX_CHARS]
+    assert len(tool_result["content"]) == settings.CHAT_TOOL_RESULT_MAX_CHARS
     db = SessionLocal()
     try:
         answer = db.query(Message).filter(Message.conversation_id == done["conversation_id"], Message.role == "assistant").one()
@@ -229,7 +231,8 @@ def test_history_tool_results_default_to_preview_and_full_is_admin_only(client, 
         return next(m for m in rows if m["role"] == "assistant")["tool_calls"][0]
 
     preview = _tool_call(f"/api/v1/conversations/{conv_id}/messages")
-    assert len(preview["result"]) == TOOL_RESULT_PREVIEW_CHARS and preview["result_truncated"] is True
+    # 历史接口默认与实时事件同长（同一个配置），重开会话看到的工具结果不会比实时的短
+    assert len(preview["result"]) == settings.CHAT_TOOL_RESULT_MAX_CHARS and preview["result_truncated"] is True
     assert preview["result_chars"] == TOOL_RESULT_STORE_CHARS
 
     full = _tool_call(f"/api/v1/conversations/{conv_id}/messages?full_tool_results=true")
