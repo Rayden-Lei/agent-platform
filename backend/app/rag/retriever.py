@@ -1,9 +1,13 @@
 import logging
+import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.config import settings
 from app.core.exceptions import BizError
 from app.db.models import Document, DocumentChunk, EmbeddingModel, KnowledgeBase
 from app.db.session import SessionLocal
@@ -15,6 +19,106 @@ from app.services.settings_service import runtime_value
 logger = logging.getLogger(__name__)
 
 RRF_K = 60  # RRF 倒排融合常数
+
+# 精确兜底的行数上限：1024 维一行约 4KB，2 万行约 80MB 的精确距离计算，单次约百毫秒量级；
+# 更大的库在 HNSW 里本来就占候选多数，一般不会不够数。超过上限不兜底，只记一条 INFO。
+_EXACT_FALLBACK_MAX_ROWS = 20000
+
+# pgvector 扩展版本（进程内成功探测一次后缓存）。None 表示没装 pgvector 或解析不了 —— 按"不支持迭代扫描"处理。
+# 探测本身要连库，所以放在模块级缓存里：每次检索都查一次 pg_extension 等于给主链路多加一次往返。
+# 只缓存**成功**的探测结果：失败（连不上 / 权限不足）只记下时刻，60 秒后下一次检索再试，
+# 否则一次抖动就让整个进程在 0.8 环境上静默退化成"只有 ef_search"。
+_PGVECTOR_VERSION: tuple[int, ...] | None = None
+_PGVECTOR_PROBE_OK = False
+_PGVECTOR_PROBE_FAILED_AT: float | None = None
+_PGVECTOR_PROBE_LOCK = threading.Lock()
+_PGVECTOR_PROBE_RETRY_SECONDS = 60.0
+_PGVECTOR_VERSION_RE = re.compile(r"^\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?")
+
+# 可替换的时钟：单测要验证"60 秒窗口后重探"又不真的 sleep。
+_probe_clock = time.monotonic
+
+# 迭代扫描从 0.8.0 起才有（hnsw.iterative_scan / hnsw.max_scan_tuples）；
+# 0.6/0.7 只有 hnsw.ef_search，下发这两个参数会直接报"unrecognized configuration parameter"。
+ITERATIVE_SCAN_MIN_VERSION = (0, 8, 0)
+
+
+def _parse_pgvector_version(raw) -> tuple[int, ...] | None:
+    """extversion 字符串 → 整数元组（"0.8.7" → (0, 8, 7)）；解析不了返回 None。
+
+    只认开头的数字段：真实版本可能带后缀（"0.8.0-beta"），后缀不影响能力判断。
+    """
+    if not raw:
+        return None
+    matched = _PGVECTOR_VERSION_RE.match(str(raw))
+    if not matched:
+        return None
+    return tuple(int(part) if part is not None else 0 for part in matched.groups())
+
+
+def _query_extversion(db) -> str | None:
+    """在给定的会话里查一次 pgvector 的 extversion；没装 vector 扩展时返回 None。
+
+    单独成函数是为了让"探测失败"能被单测精确替换（只换这一个调用，不换整个会话）。
+    必须在调用方的保存点里执行：失败只回滚到保存点，不能把检索事务变成 aborted。
+    """
+    return db.execute(text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")).scalar()
+
+
+def pgvector_version(db) -> tuple[int, ...] | None:
+    """本实例 pgvector 扩展版本；未探测成功（失败窗口内 / 没装 / 解析不了）返回 None。
+
+    调用方按"不支持迭代扫描"处理，只设 hnsw.ef_search —— 精确兜底与版本无关，仍然会生效。
+
+    为什么用检索自己的会话 + 保存点：另开 SessionLocal 要多占一条连接（对话主链路按库并发检索，
+    连接数是硬成本），而且探测失败会让当前事务进入 aborted，随后的向量查询跟着报错；
+    在保存点里执行则失败只回滚这一小段，检索照常继续。
+
+    缓存策略：成功（查询成功，包括"没装 pgvector"）永久缓存；失败不缓存，只记下时刻，
+    60 秒内按"未知"处理、不重探，窗口过后下一次检索再试。WARNING 每个失败窗口只打一次 ——
+    每次检索都刷一条同样的日志，等于把真正的故障淹没。
+    """
+    global _PGVECTOR_VERSION, _PGVECTOR_PROBE_OK, _PGVECTOR_PROBE_FAILED_AT
+    if _PGVECTOR_PROBE_OK:
+        return _PGVECTOR_VERSION
+    with _PGVECTOR_PROBE_LOCK:
+        # 双重检查：并发首批请求里后到的线程等锁时，前一个可能已经探测成功。
+        if _PGVECTOR_PROBE_OK:
+            return _PGVECTOR_VERSION
+        now = _probe_clock()
+        if _PGVECTOR_PROBE_FAILED_AT is not None and now - _PGVECTOR_PROBE_FAILED_AT < _PGVECTOR_PROBE_RETRY_SECONDS:
+            return None
+        try:
+            with db.begin_nested():
+                raw = _query_extversion(db)
+        except SQLAlchemyError as e:
+            _PGVECTOR_PROBE_FAILED_AT = now
+            logger.warning("pgvector 版本探测失败，按不支持迭代扫描处理（本次只设 hnsw.ef_search）：%s", e)
+            return None
+        _PGVECTOR_VERSION = _parse_pgvector_version(raw)
+        _PGVECTOR_PROBE_OK = True
+        _PGVECTOR_PROBE_FAILED_AT = None
+        if _PGVECTOR_VERSION is None:
+            logger.warning("pgvector 版本无法解析（extversion=%r），按不支持迭代扫描处理：只设 hnsw.ef_search", raw)
+        return _PGVECTOR_VERSION
+
+
+def _apply_hnsw_settings(db) -> bool:
+    """在检索所在事务里设置 HNSW 扫描参数，返回本次是否启用了迭代扫描。
+
+    SET LOCAL 只影响当前事务，事务结束自动失效 —— 不能用不带 LOCAL 的 SET：
+    连接会回到连接池被别的请求复用，参数会泄漏出去。
+
+    数值直接拼进 SQL 是因为 SET 不支持绑定参数；值只来自已校验范围的配置（config.py 的
+    field_validator），不来自请求，int() 再拼一遍是防止别处 monkeypatch 塞进字符串。
+    """
+    db.execute(text(f"SET LOCAL hnsw.ef_search = {int(settings.RAG_HNSW_EF_SEARCH)}"))
+    version = pgvector_version(db)
+    if version is None or version < ITERATIVE_SCAN_MIN_VERSION:
+        return False
+    db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+    db.execute(text(f"SET LOCAL hnsw.max_scan_tuples = {int(settings.RAG_HNSW_MAX_SCAN_TUPLES)}"))
+    return True
 
 
 def kb_allows(role: str | None, kb: KnowledgeBase | None, kb_scope: list | None = None) -> bool:
@@ -112,8 +216,36 @@ def _rrf_fuse(candidates: dict) -> None:
         c["score"] = round(rrf, 6)
 
 
+def _count_kb_rows(db, conds) -> int:
+    """按与向量查询完全相同的 WHERE 数本库符合条件的行数（精确 COUNT，不走 HNSW）。
+
+    只用来判断"HNSW 到底漏没漏"：COUNT 等于已返回行数说明没漏（库本来就少 / 索引已经给全），
+    不该再跑一次精确查询。
+    """
+    return db.execute(select(func.count()).select_from(DocumentChunk).where(*conds)).scalar() or 0
+
+
+def _run_exact_vector_query(db, stmt) -> list:
+    """关掉索引扫描，在同一个事务里重跑同一条向量查询（精确距离排序）。
+
+    HNSW 不支持位图扫描：enable_indexscan=off 后规划器只能走 kb_id 等普通索引的位图扫描
+    （或顺序扫描）+ 精确距离排序，过滤条件在排序之前生效，不会因为"候选先被别的库占满"而漏行。
+
+    必须在 finally 里恢复原值：SET LOCAL 活到事务结束，不恢复的话同一事务里后面的关键词召回
+    也被关掉索引扫描。查询失败时也一样要恢复 —— 所以查询本身包在保存点里：真实数据库错误会
+    把整个事务置为 aborted，不先回滚到保存点，恢复语句自己就会报 InFailedSqlTransaction。
+    """
+    previous = db.execute(text("SELECT current_setting('enable_indexscan')")).scalar()
+    try:
+        db.execute(text("SELECT set_config('enable_indexscan', 'off', true)"))
+        with db.begin_nested():
+            return db.execute(stmt).all()
+    finally:
+        db.execute(text("SELECT set_config('enable_indexscan', :previous, true)"), {"previous": previous})
+
+
 def _collect_candidates(db, kb_id: int, query: str, top_k: int, mode: str, spec, column,
-                        timings: dict | None = None) -> list:
+                        timings: dict | None = None, diag: dict | None = None) -> list:
     """召回候选池：向量 + 关键词两路召回，保留各自排名，RRF 倒排融合。
 
     spec 是知识库绑定的向量模型配置，column 是它维度对应的切片列（embedding_dims.orm_column）：
@@ -122,6 +254,10 @@ def _collect_candidates(db, kb_id: int, query: str, top_k: int, mode: str, spec,
 
     mode="vector" 时跳过关键词召回，只走向量一路；其余取值（hybrid）两路都走。
     调用前必须已过 kb_allows：无权的库根本不进这里，连查询向量化都不做。
+
+    diag 不为 None 时回填本次向量一路的诊断值（vector_candidates / iterative_scan / exact_fallback），
+    供 retrieve_with_stats 透出。为什么不塞进 timings：timings 是"各阶段耗时（毫秒）"，
+    把计数混进去会让调用方分不清哪个能当耗时读。
     """
     timings = timings if timings is not None else {}
     started = time.perf_counter()
@@ -138,19 +274,55 @@ def _collect_candidates(db, kb_id: int, query: str, top_k: int, mode: str, spec,
     # 1. 向量召回（保留排名）
     # 只在库自己维度那一列上算距离，并要求该列非空：一行只有一列有值，别的维度列是 NULL，
     # 不过滤会把这些"没有本维度向量"的行按 NULL 距离排进来，变成一堆与查询无关的垃圾结果。
-    # 停用的切片与停用文档的切片也放进同一个 WHERE：LIMIT 之前过滤，HNSW 索引扫描时一并判掉，
-    # 不会出现"先取 top_k 再过滤、结果不够数"。
+    #
+    # 停用的切片与停用文档的切片也放进同一个 WHERE —— 但**不能**指望"LIMIT 之前过滤就不会不够数"
+    # （2026-12-07 更正，docs/15 KB-10）：HNSW 索引只按"该维度列非空"建、不含 kb_id，
+    # 扫描时先按 ef_search 取近似近邻、再套 WHERE 逐行判掉。别的库切片多、本库切片少时，
+    # 这 ef_search 个候选里本库的行不够，返回条数就少于 LIMIT，极端情况下一条都没有 ——
+    # 小库在大实例里"检索不到"，且不报错。对策：
+    #   - 所有版本：把 hnsw.ef_search 提到配置值（默认 100，pgvector 默认只有 40），候选池更宽；
+    #   - pgvector ≥ 0.8：再开 hnsw.iterative_scan=relaxed_order，过滤耗尽候选时继续往图里扫，
+    #     直到凑够 LIMIT 或到达 hnsw.max_scan_tuples 上限；
+    #   - 以上两条仍不够数时（取回行数 < LIMIT 且 COUNT 证明确实漏了）：在上限内关掉索引扫描
+    #     重跑一次精确查询。ef_search 上限只有 1000、迭代扫描也有 max_scan_tuples，大实例里
+    #     必然有补不齐的时候；精确兜底与 pgvector 版本无关，0.6 云服务器也靠它补齐。
+    # 3072 维没有 ANN 索引，走顺序扫描，结果本来就是精确的：COUNT 等于返回数，不会触发重跑。
+    iterative_scan = _apply_hnsw_settings(db)
     dist = column.cosine_distance(vec)
     conds = [DocumentChunk.kb_id == kb_id, column.is_not(None), DocumentChunk.is_enabled.is_(True)]
     if disabled_docs:
         conds.append(DocumentChunk.doc_id.not_in(disabled_docs))
+    limit = top_k * 3
     stmt = (select(DocumentChunk, dist)
             .options(*embedding_dims.defer_options())
             .where(*conds)
-            .order_by(dist).limit(top_k * 3))
+            .order_by(dist).limit(limit))
     started = time.perf_counter()
     vector_rows = db.execute(stmt).all()
+    exact_fallback = None
+    if len(vector_rows) < limit:
+        total = _count_kb_rows(db, conds)
+        if total > len(vector_rows):
+            if total <= _EXACT_FALLBACK_MAX_ROWS:
+                exact_rows = _run_exact_vector_query(db, stmt)
+                exact_fallback = "used"
+                if len(exact_rows) > len(vector_rows):
+                    vector_rows = exact_rows
+            else:
+                exact_fallback = "skipped_too_large"
+                logger.info("向量召回精确兜底跳过：kb_id=%s 符合条件的行数 %s 超过上限 %s（HNSW 已返回 %s 条）",
+                            kb_id, total, _EXACT_FALLBACK_MAX_ROWS, len(vector_rows))
     timings["vector_ms"] = int((time.perf_counter() - started) * 1000)
+    # relaxed_order 下 HNSW 允许"大致有序"地吐行（它按批返回、每批内部有序，批间可能倒挂），
+    # 不重排的话 vector_rank 会按错误的距离顺序编号，RRF 融合出来的排名就不可信。
+    # 距离已在 SQL 里算好，这里只按它做一次内存排序，代价是 O(n log n)、n 最多 top_k*3。
+    vector_rows = sorted(vector_rows, key=lambda row: row[1])
+    if diag is not None:
+        diag["vector_candidates"] = len(vector_rows)
+        diag["iterative_scan"] = iterative_scan
+        # "used"：本次真的重跑了精确查询；"skipped_too_large"：确实漏了但库太大，按上限跳过；
+        # None：没触发（HNSW 已经给全，或库本来就少于请求数）
+        diag["exact_fallback"] = exact_fallback
     for rank, (chunk, distance) in enumerate(vector_rows, start=1):
         candidates[chunk.id] = {
             "chunk": chunk,
@@ -334,7 +506,8 @@ def retrieve_with_stats(kb_id: int, query: str, top_k: int | None = None, mode: 
             # 无权检索这个库：不召回、不做查询向量化；kb_denied 让评测页与调用方能区分"没命中"和"没权限"
             return {"items": [], "stats": {
                 "query": query, "keywords": [], "candidate_count": 0, "acl_rejected": 0, "returned": 0,
-                "top_score": 0.0, "mean_score": 0.0, "lexical_hit_count": 0, "rerank_mode": None, "timings": {}, "kb_denied": True,
+                "top_score": 0.0, "mean_score": 0.0, "lexical_hit_count": 0, "rerank_mode": None, "timings": {},
+                "vector_candidates": 0, "iterative_scan": False, "exact_fallback": None, "kb_denied": True,
             }}
         try:
             spec, column = _kb_vector(db, kb)
@@ -344,10 +517,12 @@ def retrieve_with_stats(kb_id: int, query: str, top_k: int | None = None, mode: 
             return {"items": [], "stats": {
                 "query": query, "keywords": [], "candidate_count": 0, "acl_rejected": 0, "returned": 0,
                 "top_score": 0.0, "mean_score": 0.0, "lexical_hit_count": 0, "rerank_mode": None, "timings": {},
+                "vector_candidates": 0, "iterative_scan": False, "exact_fallback": None,
                 "kb_denied": False, "kb_unsearchable": str(e),
             }}
         timings: dict = {}
-        candidates = _collect_candidates(db, kb_id, query, top_k, mode, spec, column, timings=timings)
+        diag: dict = {}
+        candidates = _collect_candidates(db, kb_id, query, top_k, mode, spec, column, timings=timings, diag=diag)
         keywords = extract_keywords(query)
         started = time.perf_counter()
         ranked, rejected = _rank_and_authorize(query, candidates, role, kb, keywords=keywords, kb_scope=kb_scope)
@@ -367,6 +542,12 @@ def retrieve_with_stats(kb_id: int, query: str, top_k: int | None = None, mode: 
             "rerank_mode": (rerank_status()["mode"] if candidates else None),
             # 各阶段耗时（毫秒）：评测页据此看慢在哪一段
             "timings": timings,
+            # 向量一路实际取回的行数：与本库实际切片数对比就能看出 HNSW 过滤是否吃掉了候选
+            "vector_candidates": diag.get("vector_candidates", 0),
+            # 本次是否启用了 pgvector ≥ 0.8 的迭代扫描（< 0.8 或探测失败时为 False，只设了 ef_search）
+            "iterative_scan": bool(diag.get("iterative_scan", False)),
+            # 精确兜底：used / skipped_too_large / None（没触发）；没走向量一路的分支为 None
+            "exact_fallback": diag.get("exact_fallback"),
             "kb_denied": False,
             "kb_unsearchable": None,
         }

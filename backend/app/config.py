@@ -73,6 +73,14 @@ class Settings(BaseSettings):
     # RAG 查询改写：默认关闭。开启后每条消息多一次模型调用（DeepSeek 类模型实测 4～9 秒），只在召回质量明显不足时打开
     RAG_QUERY_REWRITE_ENABLED: bool = False
     RAG_QUERY_REWRITE_TIMEOUT_SECONDS: int = 3
+    # HNSW 扫描宽度（docs/15 KB-10）。pgvector 的 HNSW 索引先按 ef_search 取近邻、再套 WHERE 过滤：
+    # 别的知识库切片多、本库切片少时，候选里本库的行不够，返回条数会少于 LIMIT（小库在大实例里"检索不到"）。
+    # 100 比 pgvector 默认的 40 宽一倍多，配合下面的迭代扫描把"过滤后不够数"压下去。
+    # 不配时用 100；调大会让单次检索更慢，取值 10～1000，越界启动即报错。
+    RAG_HNSW_EF_SEARCH: int = 100
+    # pgvector ≥ 0.8 的迭代扫描上限：过滤把候选耗尽时，允许 HNSW 继续往图里扫到这么多行再收手。
+    # 不配时用 20000；pgvector < 0.8 不认识这个参数，版本探测到低版本时不会下发。取值 1000～1000000。
+    RAG_HNSW_MAX_SCAN_TUPLES: int = 20000
     # 单个上传文件的大小上限（MB），超出 413。使用者真实导入过 40MB 级的 xlsx，留足余量；
     # 前面有 nginx 时 client_max_body_size 要设成同值（nginx 默认 1MB）
     KB_UPLOAD_MAX_MB: int = 200
@@ -236,6 +244,24 @@ class Settings(BaseSettings):
         高于落库口径 TOOL_RESULT_STORE_CHARS 会让展示内容比库里保存的还长，历史回看直接对不上。配错启动即报错。"""
         if not 100 <= value <= TOOL_RESULT_STORE_CHARS:
             raise ValueError(f"CHAT_TOOL_RESULT_MAX_CHARS 必须在 100～{TOOL_RESULT_STORE_CHARS} 之间，收到 {value}")
+        return value
+
+    @field_validator("RAG_HNSW_EF_SEARCH")
+    @classmethod
+    def _check_rag_hnsw_ef_search(cls, value: int) -> int:
+        """10～1000：小于 10 时过滤后几乎必然不够数（HNSW 一次只取十来个候选），
+        大于 1000 让单次检索的扫描代价随实例总切片数线性上涨，失去"索引"的意义。配错启动即报错。"""
+        if not 10 <= value <= 1000:
+            raise ValueError(f"RAG_HNSW_EF_SEARCH 必须在 10～1000 之间，收到 {value}")
+        return value
+
+    @field_validator("RAG_HNSW_MAX_SCAN_TUPLES")
+    @classmethod
+    def _check_rag_hnsw_max_scan_tuples(cls, value: int) -> int:
+        """1000～1000000：低于 1000 时迭代扫描几乎补不回被过滤掉的候选；
+        高于一百万等于放弃上限，一个极端过滤条件的查询会扫遍全表。配错启动即报错。"""
+        if not 1000 <= value <= 1_000_000:
+            raise ValueError(f"RAG_HNSW_MAX_SCAN_TUPLES 必须在 1000～1000000 之间，收到 {value}")
         return value
 
     @field_validator("CORS_ORIGINS")
