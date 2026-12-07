@@ -88,7 +88,9 @@ export default function Schedules() {
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-[#B45309]" />
           <div className="text-[13px]">
             <div className="font-medium">调度器未运行，所有定时任务都不会触发</div>
-            <div className="text-muted-foreground">{scheduler.reason || '请检查后端 SCHEDULER_ENABLED 配置或进程日志'}</div>
+            {/* 调度器随应用启动、没有开关配置项（旧文案让人去查不存在的 SCHEDULER_ENABLED，docs/15 OP-12）；
+                没给原因时多半是启动阶段出错，只能看后端启动日志 */}
+            <div className="text-muted-foreground">{scheduler.reason || '调度器随后端启动，没有启动成功：请查看后端启动日志里的调度器报错'}</div>
           </div>
         </div>
       ) : undefined}
