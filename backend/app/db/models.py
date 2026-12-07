@@ -695,3 +695,44 @@ class LlmCall(Base):
     truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
 
+
+class AlertEvent(Base):
+    """一条站内告警（docs/15 OP-11）：按「规则 + 对象」唯一，同一对象重复触发只累加次数、不刷屏。
+
+    - `dedupe_key` 是事件对象的 id（模型 / 定时任务 / 文档 / API Key），与 `rule` 组成唯一键；
+    - `occurrences` 是累计发生次数（静默期内 +1，超静默期只刷新内容与 last_at，不清零）；
+    - `first_at / last_at` 是首次与最近一次触发时间，列表按 `last_at DESC` 排序；
+    - `link` 是前端可直接跳转的站内路径（模型 / 定时任务 / 文档 / Key 的详情或列表抽屉）。
+    已读状态按用户分开记在 alert_reads（告警本身没有归属人，所有 admin / developer 共用一张列表）。
+    """
+
+    __tablename__ = "alert_events"
+    __table_args__ = (
+        UniqueConstraint("rule", "dedupe_key", name="uq_alert_events_rule_dedupe"),
+        # 列表与未读计数都按 last_at 倒序：排序与保留期清理（last_at < cutoff）共用这个索引
+        Index("ix_alert_events_last_at", text("last_at DESC")),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    rule: Mapped[str] = mapped_column(String(32), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)  # error / warning / info
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    link: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    occurrences: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    first_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False)
+    last_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AlertRead(Base):
+    """某个用户把某条告警标为已读（docs/15 OP-11）：主键 (alert_id, user_id)，重复标已读幂等。
+
+    超静默期重新触发时服务端会删掉该告警的全部已读记录，使它重新变成未读；
+    告警被保留期清掉时已读记录随外键级联删除。
+    """
+
+    __tablename__ = "alert_reads"
+    alert_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("alert_events.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    read_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)

@@ -22,6 +22,7 @@ from app.rag import embedding_dims
 from app.rag.embeddings import EmbeddingResult, embed_texts_detailed
 from app.rag.minio_client import download_file
 from app.rag.parser import parse_document
+from app.core import alerts
 from app.services import embedding_model_service, settings_service
 
 logger = logging.getLogger(__name__)
@@ -474,8 +475,11 @@ def _process_document(doc_id: int, resume: bool = False) -> None:
                 doc.chunk_count = 0
                 doc.error = _empty_parse_error(doc.file_type)
                 doc.finished_at = datetime.now(timezone.utc)
+                doc_name, kb_id, parse_error = doc.name, doc.kb_id, doc.error
                 db.commit()
                 logger.warning("文档 %s 解析后无有效切片，标记为 failed：%s", doc_id, doc.error)
+                # 站内告警（docs/15 OP-11）：旁路写，失败只记 ERROR，不影响文档状态
+                alerts.document_parse_failed(doc_id, doc_name, kb_id, parse_error)
                 return
 
             # 向量化与写库流水化：线程池按 embed_concurrency 并发请求向量服务，主线程按批的先后顺序写库提交。
@@ -512,6 +516,9 @@ def _process_document(doc_id: int, resume: bool = False) -> None:
             failed_doc.status = "failed"
             failed_doc.error = str(e)[:1000]
             failed_doc.finished_at = datetime.now(timezone.utc)
+            doc_name, kb_id, parse_error = failed_doc.name, failed_doc.kb_id, failed_doc.error
             db.commit()
+            # 站内告警（docs/15 OP-11）：旁路写，失败只记 ERROR；文档状态已经落库，不受影响
+            alerts.document_parse_failed(doc_id, doc_name, kb_id, parse_error)
     finally:
         db.close()

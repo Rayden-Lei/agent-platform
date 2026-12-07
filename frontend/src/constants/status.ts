@@ -3,7 +3,7 @@
 export type StatusDomain =
   | 'run' | 'runType' | 'runSource' | 'agent' | 'workflow' | 'document' | 'enabled' | 'role'
   | 'toolType' | 'auditAction' | 'auditResource' | 'breaker' | 'nodeStatus' | 'provider' | 'visibility' | 'thinking'
-  | 'chunkSource' | 'scheduleFire'
+  | 'chunkSource' | 'scheduleFire' | 'alertSeverity'
 
 export interface StatusMeta { label: string; color: string }
 
@@ -43,6 +43,12 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     failed: { label: '失败', color: 'error' },
     skipped: { label: '已跳过', color: 'default' },
     missed: { label: '错过', color: 'warning' },
+  },
+  // 站内告警级别（docs/15 OP-11）：error 红、warning 橙、info 蓝，与全站语义色一致
+  alertSeverity: {
+    error: { label: '错误', color: 'error' },
+    warning: { label: '警告', color: 'warning' },
+    info: { label: '提示', color: 'processing' },
   },
   role: { admin: { label: '管理员', color: 'red' }, developer: { label: '开发者', color: 'blue' }, caller: { label: '调用者', color: 'default' } },
   // MCP 工具（docs/17 §5）是从外部服务器同步来的，与内置、HTTP 并列成第三种来源

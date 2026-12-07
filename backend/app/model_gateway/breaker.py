@@ -17,6 +17,7 @@ import openai
 
 from app.config import settings
 from app.core.exceptions import BizError
+from app.core import alerts
 
 logger = logging.getLogger(__name__)
 
@@ -110,10 +111,15 @@ def record_failure(model_id: int, name: str, exc: BaseException) -> bool:
     """记录一次失败，返回是否计入连续失败。
 
     半开探测遇到不计数的错误（如 401）：上游可达只是配置有问题，按恢复处理，关闭熔断。
+    打开熔断时另写一条站内告警（docs/15 OP-11）：**出锁之后再写**——这段代码跑在对话热路径上，
+    在锁内做数据库 IO 会让所有并发请求一起等一次写库；告警是旁路，写失败只记 ERROR。
     """
     threshold = settings.MODEL_BREAKER_FAIL_THRESHOLD
+    opened = False
+    opened_failures = 0
     with _lock:
         b = _breaker(model_id, name)
+        was_open = b.state == STATE_OPEN
         b.probe_in_flight = False
         if threshold <= 0 or not counts_as_failure(exc):
             if b.state == STATE_HALF_OPEN:
@@ -125,11 +131,19 @@ def record_failure(model_id: int, name: str, exc: BaseException) -> bool:
         if b.state == STATE_HALF_OPEN or b.consecutive_failures >= threshold:
             b.state = STATE_OPEN
             b.opened_at = _clock()
+            # 只在"转为 open 的那一刻"告警：已在 open 时后续失败仍会走到这里（原逻辑每次打 WARN），
+            # 但不再重复触发告警
+            opened = not was_open
+            opened_failures = b.consecutive_failures
             logger.warning(
                 "模型熔断打开 model_id=%s name=%s 连续失败=%s 最近错误=%s: %s",
                 model_id, name, b.consecutive_failures, type(exc).__name__, str(exc)[:200],
             )
-        return True
+    if opened:
+        # 锁已经释放：告警用独立短会话写，失败只记 ERROR，不影响本次调用结果
+        alerts.model_breaker_opened(model_id, name, opened_failures,
+                                           f"{type(exc).__name__}: {str(exc)[:200]}")
+    return True
 
 
 def status() -> list[dict]:

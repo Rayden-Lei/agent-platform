@@ -185,6 +185,9 @@ class Settings(BaseSettings):
     # 定时任务触发记录的保留天数（docs/15 OP-12）：每次触发一条（成功 / 失败 / 跳过 / 错过），
     # 按 created_at 清理，与 llm_calls 等同一套夜间保留期任务（03:10）。默认 30 天，至少 1 天。
     SCHEDULE_FIRE_RETENTION_DAYS: int = 30
+    # 站内告警（docs/15 OP-11）的静默期（分钟）：同一「规则 + 对象」在静默期内重复触发只累加次数、
+    # 不重复打扰（已读状态保持不变）；超过静默期视为一次新事件，重新变成未读。默认 30，取值 1～1440。
+    ALERT_SILENCE_MINUTES: int = 30
     # 工作流节点日志里输入 / 输出各保留多少字符（docs/15 WF-09）。2026-12-06 前写死 500，
     # 排查时看不到完整的上游输出；超出时截断并在日志里标注原长度，不静默截掉。
     WORKFLOW_NODE_LOG_MAX_CHARS: int = 20000
@@ -208,6 +211,15 @@ class Settings(BaseSettings):
         """至少 1 天：0 或负数会让保留期清理把刚写的触发记录也删掉（每天 03:10 跑一次，等于记录不见）。"""
         if value < 1:
             raise ValueError(f"SCHEDULE_FIRE_RETENTION_DAYS 必须 ≥ 1，收到 {value}")
+        return value
+
+    @field_validator("ALERT_SILENCE_MINUTES")
+    @classmethod
+    def _check_alert_silence(cls, value: int) -> int:
+        """静默期限定 1～1440 分钟：0 或负数等于"没有静默期"（每条告警都重新未读、天天刷屏），
+        超过一天则同一个故障在一天内不会再提醒。配错在启动时报错。"""
+        if not 1 <= value <= 1440:
+            raise ValueError(f"ALERT_SILENCE_MINUTES 必须在 1～1440 之间，收到 {value}")
         return value
 
     @field_validator("CORS_ORIGINS")

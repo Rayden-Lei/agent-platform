@@ -32,6 +32,7 @@ from app.core.exceptions import BizError
 from app.core.pagination import PageParams, paginate
 from app.db.models import ScheduleFire, ScheduledJob
 from app.db.session import SessionLocal
+from app.core import alerts
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,7 @@ def finish_fire(fire_id: int, status: str, reason: str | None = None, run_id: in
         if fire is None:
             logger.warning("触发记录 %s 已不存在，跳过终态写回（status=%s）", fire_id, status)
             return
+        schedule_id = fire.schedule_id
         fire.status = status
         fire.reason = reason
         fire.run_id = run_id
@@ -97,6 +99,9 @@ def finish_fire(fire_id: int, status: str, reason: str | None = None, run_id: in
         db.commit()
     finally:
         db.close()
+    # 失败 / 跳过写站内告警（docs/15 OP-11）：提交之后、独立短会话，失败只记 ERROR，不影响触发记录本身
+    if status in ("failed", "skipped"):
+        alerts.schedule_fire(schedule_id, status, reason)
 
 
 def _record_not_run(schedule_id: int, fire_at: datetime, status: str, reason: str) -> int | None:
@@ -122,13 +127,25 @@ def _record_not_run(schedule_id: int, fire_at: datetime, status: str, reason: st
 
 
 def record_missed(schedule_id: int, fire_at: datetime, reason: str) -> int | None:
-    """错过触发（超出 misfire_grace_time，APScheduler 放弃了这次）：status=missed。冲突返回 None。"""
-    return _record_not_run(schedule_id, fire_at, "missed", reason)
+    """错过触发（超出 misfire_grace_time，APScheduler 放弃了这次）：status=missed。冲突返回 None。
+
+    插入成功才写告警：冲突说明这一分钟已有人处理过（别的进程跑过 / 已记过），不重复告警。
+    """
+    fire_id = _record_not_run(schedule_id, fire_at, "missed", reason)
+    if fire_id is not None:
+        alerts.schedule_fire(schedule_id, "missed", reason)
+    return fire_id
 
 
 def record_skipped(schedule_id: int, fire_at: datetime, reason: str) -> int | None:
-    """计划触发被拦下没有执行（如上一次还没跑完、max_instances=1）：status=skipped。冲突返回 None。"""
-    return _record_not_run(schedule_id, fire_at, "skipped", reason)
+    """计划触发被拦下没有执行（如上一次还没跑完、max_instances=1）：status=skipped。冲突返回 None。
+
+    插入成功才写告警（口径同 record_missed）。
+    """
+    fire_id = _record_not_run(schedule_id, fire_at, "skipped", reason)
+    if fire_id is not None:
+        alerts.schedule_fire(schedule_id, "skipped", reason)
+    return fire_id
 
 
 def link_run(fire_id: int, run_id: int) -> None:

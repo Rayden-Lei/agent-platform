@@ -13,6 +13,7 @@ import { roleLabel } from '../constants/status'
 import SideNav from './layout/SideNav'
 import RequireRole from './layout/RequireRole'
 import DegradedBanner from './layout/DegradedBanner'
+import AlertBell from './layout/AlertBell'
 import ForcePasswordModal from './layout/ForcePasswordModal'
 import AppearanceMenu from './theme/AppearanceMenu'
 import Button from './ui/Button'
@@ -106,6 +107,8 @@ export default function AppLayout() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {/* 站内通知只对 admin / developer（caller 调接口是 403，不渲染入口） */}
+            {(user?.role === 'admin' || user?.role === 'developer') && <AlertBell />}
             <DegradedBanner />
             <AppearanceMenu />
             {/* 用户信息：头像取用户名首字母，点开是个人中心与退出登录（docs/15 OP-03） */}

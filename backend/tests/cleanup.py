@@ -122,6 +122,12 @@ def purge_test_rows(db: Session, since: datetime) -> dict[str, int]:
     if calls:
         deleted["llm_calls"] = calls
 
+    # 告警（docs/15 OP-11）同样没有"名字"列，但标题里带着对象名（「pytest-…」）：按它 + 时间窗回收。
+    # 不清的话熔断 / 定时任务 / 文档解析 / 配额相关的用例每跑一轮都会在开发库留下一串告警，铃铛里全是测试数据
+    alerts = purge_alert_events(db, since)
+    if alerts:
+        deleted["alert_events"] = alerts
+
     # 工作流 checkpoint（2026-11-15 换成 Postgres checkpointer 之后）：引擎直接跑图的用例
     # （test_workflow_engine / test_workflow_parallel / test_outbound_security）用 engine-test-*、
     # par-test-* 这类 thread_id，它们不对应任何运行记录，会永久堆在 checkpoints 表里。
@@ -288,3 +294,16 @@ def purge_llm_calls(db: Session, since: datetime) -> int:
         savepoint.commit()
     return removed
 
+
+def purge_alert_events(db: Session, since: datetime) -> int:
+    """回收本次会话产生的告警（docs/15 OP-11）。
+
+    判据：标题里带 pytest- 标记，且创建于本次会话开始之后。不要求标记紧跟在「后面：
+    文档告警的对象名是文件名，个别用例的文件名带路径（如 /tmp/pytest-legacy-xxx.txt），按开头匹配会漏清。
+    告警没有被别的表引用（只有 alert_reads 引用它，ON DELETE CASCADE 一并带走），一条 DELETE 即可。
+    """
+    result = db.execute(
+        text("delete from alert_events where title like :pattern and created_at >= :since"),
+        {"pattern": "%" + TEST_PREFIX + "%", "since": since},
+    )
+    return int(result.rowcount or 0)

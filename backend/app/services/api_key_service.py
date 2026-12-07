@@ -4,7 +4,7 @@ import logging
 import secrets
 from datetime import datetime, timezone
 
-from sqlalchemy import or_
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -16,6 +16,7 @@ from app.core.rate_limiter import RateLimitResult
 from app.core.request_context import get_client_ip
 from app.db.session import rows_to_dict
 from app.db.models import Agent, ApiKey, KnowledgeBase, User, Workflow
+from app.core import alerts
 from app.services import kb_service
 
 
@@ -62,7 +63,8 @@ def authenticate(db: Session, raw_key: str) -> tuple[User, ApiKey, RateLimitResu
 
     判定顺序：Key 有效 → 未过期 → 归属账号可用 → 来源 IP 白名单 → 限流 → 扣配额。
     白名单与限流放在扣配额之前：被拒绝、被限流的请求不消耗配额。
-    扣配额用带前置条件的 UPDATE（quota 为空表示不限，否则 used < quota）并按影响行数判断，并发请求下不会超扣。
+    扣配额用带前置条件的 UPDATE … RETURNING（quota 为空表示不限，否则 used < quota），没有返回行即配额用尽，
+    并发请求下不会超扣；返回的新 used 同时用于配额告警的阈值判断。
     """
     ak = db.query(ApiKey).filter(ApiKey.key_hash == hash_key(raw_key)).first()
     if ak is None or not ak.is_enabled:
@@ -95,14 +97,25 @@ def authenticate(db: Session, raw_key: str) -> tuple[User, ApiKey, RateLimitResu
         raise rate_limiter.limit_exceeded(rate_limit)
 
     # quota 为空 = 不限次数（docs/15 PB-11）：此前 0 被页面当成"不限"，而 used < quota 让 0 变成"一次都调不了"
-    consumed = (
-        db.query(ApiKey)
-        .filter(ApiKey.id == ak.id, or_(ApiKey.quota.is_(None), ApiKey.used < ApiKey.quota))
-        .update({ApiKey.used: ApiKey.used + 1, ApiKey.last_used_at: datetime.now(timezone.utc)}, synchronize_session=False)
-    )
+    # 扣减用一条带前置条件的 UPDATE + RETURNING 拿回新的 used（并发下不会超扣，也省掉一次查询）；
+    # 新 used 恰好落在配额阈值（80% / 100%）时才写站内告警（docs/15 OP-11），不是每次请求都写库
+    quota, key_id, key_name = ak.quota, ak.id, ak.name
+    new_used = db.execute(
+        update(ApiKey)
+        .where(ApiKey.id == ak.id, or_(ApiKey.quota.is_(None), ApiKey.used < ApiKey.quota))
+        .values(used=ApiKey.used + 1, last_used_at=datetime.now(timezone.utc))
+        .returning(ApiKey.used)
+    ).scalar_one_or_none()
     db.commit()
-    if not consumed:
+    if new_used is None:
         raise BizError(429, "API Key 配额已用尽")
+    if quota is not None:
+        warn_at, full_at = alerts.quota_thresholds(quota)
+        # 100% 优先判：小配额下 80% 与 100% 可能重合（如 quota=1），只提醒"已用尽"这一条
+        if new_used == full_at:
+            alerts.api_key_quota(key_id, key_name, 100, quota, new_used)
+        elif new_used == warn_at:
+            alerts.api_key_quota(key_id, key_name, 80, quota, new_used)
     # commit 之后 user 与 ak 都已过期（SessionLocal 是默认 expire_on_commit=True），
     # 再访问 user.role / ak.quota 会各自触发一次 SELECT —— 等于每个 Key 请求多两次查询。
     # 显式 refresh 一次把两者拉回来，比让调用方在后面陆续触发更省，也避免它在不同 session 里
