@@ -66,9 +66,24 @@ def models_usage(days: int = Depends(_days), model_id: int | None = Query(None),
 
 
 @router.get("/agents")
-def agents_usage(days: int = Depends(_days), agent_id: int | None = Query(None), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
-    """按智能体聚合的运行指标、会话数与消息数。"""
-    return stats_service.agent_usage(db, days, agent_id)
+def agents_usage(
+    days: int = Depends(_days),
+    agent_id: int | None = Query(None),
+    sort: Literal["runs", "success_rate", "total_tokens", "total_cost", "conversations", "last_run_at"] = Query("runs"),
+    order: Literal["asc", "desc"] = Query("desc"),
+    limit: int | None = Query(None, ge=1, le=100, description="只取前 N 个；不传时保持原有行为（不限量）"),
+    mine: bool = Query(False, description="true 时只统计当前用户创建的智能体"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "developer")),
+):
+    """按智能体聚合的运行指标、会话数与消息数；支持白名单排序、限量与只看我创建的（docs/15 OP-19）。"""
+    return stats_service.agent_usage(db, days, agent_id, sort=sort, order=order, limit=limit, mine=mine, user=user)
+
+
+@router.get("/agents/{agent_id}/engagement")
+def agent_engagement(agent_id: int, days: int = Depends(_days), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """智能体运营分析（docs/15 OP-07）：活跃 / 新增用户、会话轮数、满意度、首字耗时与来源拆分。"""
+    return stats_service.agent_engagement(db, agent_id, days)
 
 
 @router.get("/workflows")

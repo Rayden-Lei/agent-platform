@@ -6,6 +6,7 @@ import ChartCard from '../charts/ChartCard'
 import TrendLine from '../charts/TrendLine'
 import { STATUS_SERIES_LABEL } from '../charts/theme'
 import StatCards from '../layout/StatCards'
+import AgentEngagementSection from './AgentEngagementSection'
 import { compactNumber, formatCost, formatNumber, formatPercent } from '../../utils/format'
 import { formatDuration } from '../../utils/time'
 
@@ -49,6 +50,8 @@ export default function AgentStatsTab({ agentId, workflowId }: Props) {
           </TabsList>
         </Tabs>
       </div>
+      {/* 使用情况只在智能体维度有意义（工作流统计没有用户 / 满意度 / 首字口径） */}
+      {agentId ? <AgentEngagementSection agentId={agentId} days={days} /> : null}
       <StatCards items={items} loading={usage.loading && !usage.data} cols={4} />
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-[14fr_10fr]">
         <ChartCard title="运行趋势（按状态）" loading={daily.loading && !daily.data} error={daily.error} onRetry={() => daily.reload()} empty={!hasData} emptyText="区间内没有运行">

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { MessageSquare, Plus, Network, Upload } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../store/auth'
-import { getDailyRunStats, getModelUsage, getStatsOverview, listAvailableAgents, listConversations, OPTIONS_PAGE } from '../api'
+import { getAgentUsage, getDailyRunStats, getModelUsage, getStatsOverview, listAvailableAgents, listConversations, OPTIONS_PAGE } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
 import ErrorState from '../components/common/ErrorState'
 import Button from '../components/ui/Button'
@@ -13,6 +13,8 @@ import TodoPanel from '../components/dashboard/TodoPanel'
 import RecentRuns from '../components/dashboard/RecentRuns'
 import ResourceSummary from '../components/dashboard/ResourceSummary'
 import CallerHome from '../components/dashboard/CallerHome'
+import MyAgentsCard from '../components/dashboard/MyAgentsCard'
+import AgentRankingCard from '../components/dashboard/AgentRankingCard'
 
 // 工作台：横幅与快捷入口 → 今日指标（环比）→ 运行趋势与状态分布 → 待处理与最近运行 → 模型消耗 → 资源概览。
 // 整页可滚是 docs/07 第 1 节的唯一例外；数据来自 /stats/overview、/stats/runs/daily、/stats/models。
@@ -25,6 +27,9 @@ export default function Dashboard() {
   const overview = useAsyncData(() => getStatsOverview(), [], { auto: isManager, errorText: '加载工作台概览失败' })
   const daily = useAsyncData(() => getDailyRunStats({ days }), [days], { auto: isManager, errorText: '加载运行趋势失败' })
   const models = useAsyncData(() => getModelUsage({ days }), [days], { auto: isManager, errorText: '加载模型用量失败' })
+  // 我创建的智能体（前 5）与全站排行（前 10）：排序走 runs，与统计接口默认口径一致
+  const myAgents = useAsyncData(() => getAgentUsage({ days, mine: true, sort: 'runs', limit: 5 }), [days], { auto: isManager, errorText: '加载我创建的智能体失败' })
+  const ranking = useAsyncData(() => getAgentUsage({ days, sort: 'runs', limit: 10 }), [days], { auto: isManager, errorText: '加载智能体排行失败' })
   const callerAgents = useAsyncData(() => listAvailableAgents(OPTIONS_PAGE), [], { auto: !isManager, errorText: '加载智能体失败' })
   const recent = useAsyncData(() => listConversations({ page: 1, page_size: 5 }), [], { auto: !isManager, errorText: '加载最近会话失败' })
 
@@ -65,6 +70,10 @@ export default function Dashboard() {
         <>
           <KpiCards today={overview.data?.today ?? null} daily={daily.data?.items ?? []} loading={overview.loading && !overview.data} onGo={navigate} />
           <TrendSection daily={daily.data?.items ?? []} days={days} onDaysChange={setDays} loading={daily.loading && !daily.data} error={daily.error} onRetry={() => daily.reload()} />
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <MyAgentsCard agents={myAgents.data?.items ?? null} loading={myAgents.loading && !myAgents.data} error={myAgents.error} onRetry={() => myAgents.reload()} />
+            <AgentRankingCard agents={ranking.data?.items ?? null} loading={ranking.loading && !ranking.data} error={ranking.error} onRetry={() => ranking.reload()} />
+          </div>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
             <TodoPanel pending={overview.data?.pending ?? null} loading={overview.loading && !overview.data} />
             <div className="lg:col-span-2"><RecentRuns runs={overview.data?.recent_runs ?? []} loading={overview.loading && !overview.data} /></div>

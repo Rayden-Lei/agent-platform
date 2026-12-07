@@ -25,7 +25,7 @@ from app.core.request_context import get_client_ip, get_request_id
 from app.db.models import Run, User
 from app.db.session import SessionLocal
 from app.model_gateway.gateway import guarded_astream
-from app.services import chat_service
+from app.services import chat_service, run_service
 from app.services.chat_events import EventStream, StreamState, apply_event
 from app.services.middleware import RoundGuardMiddleware, ToolRoundsExceeded, TraceMiddleware, apply_system_prompt, chain_hooks
 from app.workflow.checkpointer import delete_thread_safely
@@ -290,6 +290,13 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
             usage = state.usage()
             assistant_msg = await run_in_threadpool(chat_service.save_assistant_message, db, turn.conversation_id, state.content, state.citations,
                                                     usage, state.tool_calls, turn.run_id, reasoning=state.reasoning)
+            # 首字耗时只在成功收尾时落库（docs/15 OP-07）：失败、取消、工作流运行保持 NULL。
+            # 它是统计用的旁路数据：写不进去只记日志、回滚这一步，不能落进下面的 except 把已经答完的这一轮记成失败
+            try:
+                await run_in_threadpool(run_service.set_first_token_ms, db, turn.run_id, state.first_token_ms)
+            except Exception:
+                db.rollback()
+                logger.warning("记录首字耗时失败 run_id=%s", turn.run_id, exc_info=True)
             await run_in_threadpool(chat_service.finalize_run, db, turn.run_id, "success", content=state.content, usage=usage)
             finished = True
             logger.info("对话完成 run_id=%s 首字节 %sms 总 %dms", turn.run_id, state.first_token_ms if state.first_token_ms is not None else "-", int((time.perf_counter() - started) * 1000))

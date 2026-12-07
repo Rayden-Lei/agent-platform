@@ -12,9 +12,10 @@ from sqlalchemy import BigInteger, and_, case, cast, func
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.core.exceptions import BizError
 from app.db.session import rows_to_dict
 from app.db.models import (
-    Agent, ApiKey, Conversation, Document, KnowledgeBase, Message, ModelConfig, PromptTemplate, Run, ScheduledJob,
+    Agent, ApiKey, Conversation, Document, KnowledgeBase, Message, MessageFeedback, ModelConfig, PromptTemplate, Run, ScheduledJob,
     Tool, User, Workflow,
 )
 from app.model_gateway import breaker
@@ -161,20 +162,55 @@ def model_usage(db: Session, days: int = 30, model_id: int | None = None) -> dic
     return {"days": days, "items": items}
 
 
-def agent_usage(db: Session, days: int = 30, agent_id: int | None = None) -> dict:
-    """按智能体聚合：运行指标 + 时间窗内的会话数与消息数 + 最近运行时间。"""
+def _agent_order(expr, order: str, nulls_last: bool = False):
+    """统计排序的统一出口：先按白名单字段，再按 Agent.id 兜底保证同值顺序稳定。"""
+    ordered = expr.desc() if order == "desc" else expr.asc()
+    return ordered.nulls_last() if nulls_last else ordered
+
+
+def agent_usage(db: Session, days: int = 30, agent_id: int | None = None, *, sort: str = "runs", order: str = "desc",
+                limit: int | None = None, mine: bool = False, user: User | None = None) -> dict:
+    """按智能体聚合：运行指标 + 时间窗内的会话数与消息数 + 最近运行时间。
+
+    排序 / 限量的扩展（docs/15 OP-19）：sort 走白名单，默认 runs + desc 时与改动前完全一致；
+    mine=true 只统计当前用户创建的智能体（工作台"我创建的智能体"卡片用）。
+    """
     days = _clamp_days(days)
     since, _ = _window(days)
+    # 会话数作为可排序指标：相关子查询（每个智能体一次），仍是单条 SQL，不按行回查
+    conversations_expr = (
+        db.query(func.count(Conversation.id))
+        .filter(Conversation.agent_id == Agent.id, Conversation.created_at >= since)
+        .scalar_subquery()
+    )
+    finished = _status_count("success") + _status_count("failed")
+    success_rate_expr = case((finished > 0, _status_count("success") * 1.0 / func.nullif(finished, 0)), else_=None)
+    sort_exprs = {
+        "runs": func.count(Run.id),
+        "success_rate": success_rate_expr,
+        "total_tokens": func.coalesce(func.sum(_tokens("total_tokens")), 0),
+        "total_cost": func.coalesce(func.sum(Run.cost), 0.0),
+        "conversations": conversations_expr,
+        "last_run_at": func.max(Run.started_at),
+    }
+    if sort not in sort_exprs:
+        raise ValueError(f"不支持的排序字段: {sort}")
     query = (
         db.query(Agent.id, Agent.name, Agent.status, Agent.model_id, ModelConfig.name.label("model_name"), func.max(Run.started_at).label("last_run_at"), *_metric_columns())
         .select_from(Agent)
         .outerjoin(ModelConfig, ModelConfig.id == Agent.model_id)
         .outerjoin(Run, and_(Run.agent_id == Agent.id, Run.started_at >= since, run_service.operational_only()))
         .group_by(Agent.id, ModelConfig.name)
-        .order_by(func.count(Run.id).desc(), Agent.id)
+        .order_by(_agent_order(sort_exprs[sort], order, nulls_last=sort in ("success_rate", "last_run_at")), Agent.id)
     )
     if agent_id:
         query = query.filter(Agent.id == agent_id)
+    if mine:
+        if user is None:
+            raise ValueError("mine 排序需要当前用户")
+        query = query.filter(Agent.created_by == user.id)
+    if limit is not None:
+        query = query.limit(limit)
     conv_q = db.query(Conversation.agent_id, func.count(Conversation.id)).filter(Conversation.created_at >= since)
     msg_q = (
         db.query(Conversation.agent_id, func.count(Message.id))
@@ -195,6 +231,85 @@ def agent_usage(db: Session, days: int = 30, agent_id: int | None = None) -> dic
             "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None, **_row_to_metrics(row),
         })
     return {"days": days, "items": items}
+
+
+def agent_engagement(db: Session, agent_id: int, days: int = 30) -> dict:
+    """智能体运营分析（docs/15 OP-07）：活跃 / 新增用户、会话轮数、满意度、首字耗时、用量与来源拆分。
+
+    全部在数据库侧聚合，每个指标一条查询。使用者按 (user_id, channel, api_key_id, end_user, share_id)
+    组合去重：API Key 背后的不同终端用户、分享页的不同访客分别算一个使用者。
+    """
+    if db.get(Agent, agent_id) is None:
+        raise BizError(404, "智能体不存在")
+    days = _clamp_days(days)
+    since, _ = _window(days)
+    of_agent = Conversation.agent_id == agent_id
+    # 使用者身份键统一 label：两条子查询要按同名列关联，靠自动列名（coalesce_1…）太脆
+    user_keys = [
+        Conversation.user_id.label("uid"),
+        Conversation.channel.label("channel"),
+        func.coalesce(Conversation.api_key_id, 0).label("api_key_id"),
+        func.coalesce(Conversation.end_user, "").label("end_user"),
+        func.coalesce(Conversation.share_id, 0).label("share_id"),
+    ]
+    # 活跃会话 = 窗口内有新消息的会话（EXISTS 相关子查询，不把会话 id 拉回应用层）
+    has_new_message = db.query(Message.id).filter(Message.conversation_id == Conversation.id, Message.created_at >= since).exists()
+    active_users_sub = db.query(*user_keys).filter(of_agent, has_new_message).distinct().subquery()
+    active_users = int(db.query(func.count()).select_from(active_users_sub).scalar() or 0)
+    # 新增用户 = 在该智能体上的第一条会话创建于窗口内，且本人属于活跃用户
+    first_seen = db.query(*user_keys, func.min(Conversation.created_at).label("first_at")).filter(of_agent).group_by(*user_keys).subquery()
+    new_users = int(
+        db.query(func.count()).select_from(first_seen)
+        .join(active_users_sub, and_(*[first_seen.c[name] == active_users_sub.c[name] for name in ("uid", "channel", "api_key_id", "end_user", "share_id")]))
+        .filter(first_seen.c.first_at >= since).scalar() or 0
+    )
+    conversations = int(db.query(func.count(Conversation.id)).filter(of_agent, Conversation.created_at >= since).scalar() or 0)
+    # 平均轮数：窗口内新建会话的平均用户消息条数；没有用户消息的会话按 0 计入，没有会话时为 null
+    turns = (
+        db.query(Conversation.id, func.count(Message.id).label("n"))
+        .outerjoin(Message, and_(Message.conversation_id == Conversation.id, Message.role == "user"))
+        .filter(of_agent, Conversation.created_at >= since)
+        .group_by(Conversation.id).subquery()
+    )
+    avg_turns_raw = db.query(func.avg(turns.c.n)).scalar()
+    avg_turns = round(float(avg_turns_raw), 1) if avg_turns_raw is not None else None
+    # 满意度：只统计该智能体助手消息上的反馈，窗口按反馈时间切
+    ratings = rows_to_dict(
+        db.query(MessageFeedback.rating, func.count(MessageFeedback.id))
+        .select_from(MessageFeedback)
+        .join(Message, Message.id == MessageFeedback.message_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .filter(of_agent, Message.role == "assistant", MessageFeedback.created_at >= since)
+        .group_by(MessageFeedback.rating).all()
+    )
+    likes, dislikes = int(ratings.get("like", 0)), int(ratings.get("dislike", 0))
+    rated = likes + dislikes
+    satisfaction = round(likes / rated, 4) if rated else None
+    # 首字耗时：只看有值的对话运行（成功收尾才写），P95 用 percentile_cont
+    ft_avg, ft_p95 = (
+        db.query(func.avg(Run.first_token_ms), func.percentile_cont(0.95).within_group(Run.first_token_ms))
+        .select_from(Run)
+        .filter(Run.agent_id == agent_id, Run.run_type == "chat", Run.started_at >= since,
+                Run.first_token_ms.isnot(None), run_service.operational_only())
+        .one()
+    )
+    usage = _row_to_metrics(_runs_query(db, since, agent_id=agent_id).add_columns(*_metric_columns()).one())
+    channel_rows = (
+        _runs_query(db, since, agent_id=agent_id)
+        .with_entities(Run.source, func.count(Run.id), _status_count("success"))
+        .group_by(Run.source).order_by(func.count(Run.id).desc(), Run.source).all()
+    )
+    return {
+        "agent_id": agent_id, "days": days, "timezone": settings.REPORT_TIMEZONE,
+        "active_users": active_users, "new_users": new_users,
+        "conversations": conversations, "avg_turns": avg_turns,
+        "satisfaction": satisfaction, "likes": likes, "dislikes": dislikes,
+        "avg_first_token_ms": int(round(float(ft_avg))) if ft_avg is not None else None,
+        "p95_first_token_ms": int(round(float(ft_p95))) if ft_p95 is not None else None,
+        "prompt_tokens": usage["prompt_tokens"], "completion_tokens": usage["completion_tokens"],
+        "total_tokens": usage["total_tokens"], "total_cost": usage["cost"],
+        "by_channel": [{"source": row[0], "total": int(row[1] or 0), "success": int(row[2] or 0)} for row in channel_rows],
+    }
 
 
 def workflow_usage(db: Session, days: int = 30, workflow_id: int | None = None) -> dict:

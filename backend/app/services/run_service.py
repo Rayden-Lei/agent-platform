@@ -122,6 +122,18 @@ def finalize_run(db: Session, run: Run, status: str, output: dict | None = None,
     return True
 
 
+def set_first_token_ms(db: Session, run_id: int, first_token_ms: int | None) -> None:
+    """对话成功收尾时补记首字耗时（docs/15 OP-07）：从本轮开始处理到第一个正文分片的毫秒数。
+
+    单条 UPDATE，不经过 finalize_run：首字是独立于终态的观测值，失败 / 取消 / 工作流运行不写，
+    保持 NULL（统计时排除），避免把半截流或没出字的运行算进平均值。
+    """
+    if first_token_ms is None:
+        return
+    db.query(Run).filter(Run.id == run_id).update({Run.first_token_ms: int(first_token_ms)}, synchronize_session=False)
+    db.commit()
+
+
 def aggregate_usage(usage_by_model: dict | None) -> dict:
     """把按模型拆分的用量汇总成 runs.token_usage 的口径（三键合计）。无用量时返回空字典。"""
     total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}

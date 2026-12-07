@@ -440,6 +440,9 @@ class Run(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_usage: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 用户感受到的首字耗时（从本轮开始处理到第一个正文分片，毫秒，docs/15 OP-07）。
+    # 只在对话成功收尾时写入；失败 / 取消 / 工作流运行与存量记录保持 NULL，统计时排除。
+    first_token_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     # 运营统计快照（页面深度优化）：model_id 记发起时智能体绑定的模型（智能体换模型后旧运行仍归旧模型）；

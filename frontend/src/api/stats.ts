@@ -53,6 +53,26 @@ export interface WorkflowUsageRow extends RunMetrics {
   status: string
   last_run_at: string | null
 }
+// 智能体运营分析（docs/15 OP-07）：使用者按 (user_id, channel, api_key_id, end_user, share_id) 组合去重
+export interface AgentEngagement {
+  agent_id: number
+  days: number
+  timezone: string
+  active_users: number
+  new_users: number
+  conversations: number
+  avg_turns: number | null
+  satisfaction: number | null
+  likes: number
+  dislikes: number
+  avg_first_token_ms: number | null
+  p95_first_token_ms: number | null
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  total_cost: number
+  by_channel: { source: string; total: number; success: number }[]
+}
 
 export const getStatsOverview = () => get<StatsOverview>('/stats/overview')
 export const getDailyRunStats = (params?: PageQuery) => get<{ days: number; timezone: string; items: DailyRunStat[] }>('/stats/runs/daily', params)
@@ -65,4 +85,6 @@ export interface ApiKeyUsage { api_key_id: number; days: number; timezone: strin
 export const getApiKeyUsage = (keyId: number, days: number) => get<ApiKeyUsage>(`/stats/api-keys/${keyId}`, { days })
 export const getModelUsage = (params?: PageQuery) => get<{ days: number; items: ModelUsageRow[] }>('/stats/models', params)
 export const getAgentUsage = (params?: PageQuery) => get<{ days: number; items: AgentUsageRow[] }>('/stats/agents', params)
+// 智能体运营分析（docs/15 OP-07）：活跃 / 新增用户、会话轮数、满意度、首字耗时与来源拆分
+export const getAgentEngagement = (agentId: number, days: number) => get<AgentEngagement>(`/stats/agents/${agentId}/engagement`, { days })
 export const getWorkflowUsage = (params?: PageQuery) => get<{ days: number; items: WorkflowUsageRow[] }>('/stats/workflows', params)
