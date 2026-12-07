@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from apscheduler.events import EVENT_JOB_MISSED
+from apscheduler.events import EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.base import BaseTrigger
@@ -31,7 +31,7 @@ from app.runtime.workflow_config import resolve_live_config
 from app.workflow.checkpointer import libpq_dsn
 from app.workflow.io_contract import build_initial_state
 from app.db.session import SessionLocal
-from app.services import run_service, workflow_service
+from app.services import run_service, schedule_fire_service, workflow_service
 
 logger = logging.getLogger(__name__)
 
@@ -222,23 +222,104 @@ def preview_fire_times(expr: str, count: int = 5, now: datetime | None = None) -
     return result
 
 
+def _cron_fire_time(cron: str, started_at: datetime) -> datetime:
+    """一次 cron 触发对应的计划时刻：任务 cron 在错过宽限窗口内、不晚于 started_at 的最近一次计划时刻（截到分钟）。
+
+    为什么不直接用"开始执行的时刻截到分钟"：APScheduler 的作业函数拿不到计划时刻，而线程池忙时
+    作业会延后开始 —— 只要延后不超过 misfire_grace_time 仍照常执行。延后跨过整分钟时，同一次计划触发
+    在两个进程里会算出不同的分钟，schedule_fires 的唯一约束就拦不住重复执行（宽限调到 60 秒以上必现）。
+    按任务自己的 cron 反推则与开始时刻无关；coalesce=True 时 APScheduler 只执行积压里最后一次，
+    口径同样是"不晚于现在的最近一次"。
+
+    cron 已非法（存量坏数据）或窗口内找不到计划时刻（cron 刚被改过）时，退回"开始时刻截到分钟"。
+    """
+    fallback = schedule_fire_service.truncate_to_minute(started_at.astimezone(_configured_timezone()))
+    try:
+        trigger = build_cron_trigger(cron)
+    except ValueError:
+        return fallback
+    grace = max(0, settings.SCHEDULE_MISFIRE_GRACE_SECONDS)
+    # cron 最小间隔一分钟：窗口里最多 grace/60 + 1 个计划时刻，上限防止任何意外的死循环
+    remaining = grace // 60 + 2
+    previous: datetime | None = None
+    current = started_at - timedelta(seconds=grace + 1)
+    latest: datetime | None = None
+    while remaining > 0:
+        nxt = trigger.get_next_fire_time(previous, current)
+        if nxt is None or nxt > started_at:
+            break
+        latest = nxt
+        # 与 preview_fire_times 同样的推进方式：now 必须越过 previous，否则会反复返回同一时刻
+        previous, current = nxt, nxt + timedelta(microseconds=1)
+        remaining -= 1
+    return schedule_fire_service.truncate_to_minute(latest) if latest is not None else fallback
+
+
+# 运行没成功时写进触发记录的中文原因（运行自己写了 error 时以它为准）
+_RUN_FAILURE_REASONS = {"failed": "运行失败", "cancelled": "运行已取消"}
+
+
 def _run_scheduled_job(job_id: int, force: bool = False) -> None:
     """定时触发一次工作流。force=True 是"立即执行"入口：停用的任务也跑，便于验证配置。
 
     与接口触发共用 workflow_service.execute_workflow，thread_id、节点日志、收尾（finished_at/latency_ms）
     行为完全一致。历史上这里自己调 graph.ainvoke 且没传 thread_id，图又绑了 checkpointer，
     每次都在执行前抛错并被静默吞掉，留下大量永远 running 的记录。
+
+    每次触发先插一条 `schedule_fires`（docs/15 OP-12）：
+    - cron 触发靠部分唯一索引 (schedule_id, fire_at) 做跨进程去重，同一分钟插不进去就说明别的进程
+      已经在跑了，本次直接放弃（不建运行、不再写别的记录）；
+    - manual（立即执行）不去重，点两次就是两次；
+    - 各分支把最终状态（succeeded / failed / skipped）写回这条记录，跳过与失败都带中文原因。
+    触发时刻：APScheduler 的作业函数拿不到计划触发时刻，cron 按任务自己的 cron 反推（见 _cron_fire_time），
+    manual 用点击时刻。
     """
+    trigger = "manual" if force else "cron"
+    started_at = schedule_fire_service.now_utc()
+
     db = SessionLocal()
     run = None
+    fire_id: int | None = None
+
+    def _finish_fire(status: str, reason: str | None = None, run_id: int | None = None) -> None:
+        """写回触发记录终态；失败只记 ERROR，不能拖垮本次任务（辅助记录不该比业务执行更要紧）。"""
+        if fire_id is None:
+            return
+        try:
+            schedule_fire_service.finish_fire(fire_id, status, reason=reason, run_id=run_id)
+        except Exception:
+            logger.exception("定时任务 %s 写触发记录终态失败 fire_id=%s status=%s", job_id, fire_id, status)
+
     try:
         sj = db.get(ScheduledJob, job_id)
-        if sj is None or (not sj.is_enabled and not force):
-            logger.info("定时任务 %s 不存在或已停用，跳过", job_id)
+        if sj is None:
+            # 任务已删除：schedule_fires 有外键，记不了，只能留日志
+            logger.info("定时任务 %s 不存在，跳过", job_id)
+            return
+        fire_at = started_at if trigger == "manual" else _cron_fire_time(sj.cron, started_at)
+
+        # 先占位再执行：cron 的插入撞上唯一约束（同一分钟已有记录）→ 别的进程已经触发过，本次放弃。
+        # 写记录本身失败时（数据库抖动）照常执行：留痕是旁路，不能让一次写失败变成"定时任务整体停摆"；
+        # 代价是这一次的去重兜底失效，多进程下可能重复执行一次（选主已覆盖正常情况）。
+        duplicate = False
+        try:
+            fire_id = schedule_fire_service.start_fire(job_id, trigger, fire_at)
+            duplicate = trigger == "cron" and fire_id is None
+        except Exception:
+            logger.exception("定时任务 %s 写触发记录失败，本次照常执行（去重兜底失效）", job_id)
+        if duplicate:
+            logger.info("定时任务 %s 在 %s 这一分钟已由其他进程触发，本次跳过（跨进程去重）",
+                        job_id, fire_at.isoformat())
+            return
+
+        if not sj.is_enabled and not force:
+            _finish_fire("skipped", "任务已停用，本次未执行")
+            logger.info("定时任务 %s 已停用，跳过", job_id)
             return
         user = db.get(User, sj.user_id) if sj.user_id else None
         if user is None:
             # runs.user_id 非空；没有有效创建者的任务无法记账，跳过并提示
+            _finish_fire("skipped", "任务没有有效的创建者，本次未执行")
             logger.warning("定时任务 %s 没有有效的创建者，跳过", job_id)
             return
 
@@ -255,9 +336,11 @@ def _run_scheduled_job(job_id: int, force: bool = False) -> None:
                 db, "workflow", user.id, workflow_id=sj.workflow_id, input_data={"inputs": scheduled_inputs},
                 source="schedule", schedule_id=sj.id,
             )
-            run_service.finalize_run(db, run, "failed", error=f"工作流不可运行：{e.detail}")
+            error = f"工作流不可运行：{e.detail}"
+            run_service.finalize_run(db, run, "failed", error=error)
             sj.last_run_at = datetime.now(timezone.utc)
             db.commit()
+            _finish_fire("failed", error, run.id)
             logger.warning("定时任务 %s 的%s，未执行", job_id, e.detail)
             return
         run = run_service.create_run(
@@ -270,6 +353,7 @@ def _run_scheduled_job(job_id: int, force: bool = False) -> None:
             run_service.finalize_run(db, run, "failed", error="创建人已停用，任务未执行")
             sj.last_run_at = datetime.now(timezone.utc)
             db.commit()
+            _finish_fire("failed", "创建人已停用，任务未执行", run.id)
             logger.warning("定时任务 %s 的创建人 %s 已停用，未执行", job_id, user.id)
             return
         # 定时任务的固定输入按开始节点声明校验（docs/15 WF-04）：声明改了而任务里还填着旧变量时，
@@ -277,24 +361,38 @@ def _run_scheduled_job(job_id: int, force: bool = False) -> None:
         try:
             initial = build_initial_state(live.graph, scheduled_inputs)
         except BizError as e:
-            run_service.finalize_run(db, run, "failed", error=f"定时任务的固定输入与工作流声明不符：{e.detail}")
+            error = f"定时任务的固定输入与工作流声明不符：{e.detail}"
+            run_service.finalize_run(db, run, "failed", error=error)
             sj.last_run_at = datetime.now(timezone.utc)
             db.commit()
+            _finish_fire("failed", error, run.id)
             logger.warning("定时任务 %s 的固定输入不合法，未执行：%s", job_id, e.detail)
             return
         result = workflow_service.execute_workflow(db, sj.workflow_id, live.version, initial, run, role=user.role)
         sj.last_run_at = datetime.now(timezone.utc)
         db.commit()
-        logger.info("定时任务 %s 执行完成 run_id=%s status=%s", job_id, run.id, result.get("status"))
+        status = result.get("status")
+        if status == "success":
+            _finish_fire("succeeded", None, run.id)
+        elif status == "awaiting_review":
+            # 停在人工审核不是失败：触发本身已经完成，审批后运行还会继续，最终结果看运行详情
+            _finish_fire("succeeded", "运行等待人工审核，最终结果以运行详情为准", run.id)
+        else:
+            _finish_fire("failed", run.error or _RUN_FAILURE_REASONS.get(status, f"运行未成功（{status}）"), run.id)
+        logger.info("定时任务 %s 执行完成 run_id=%s status=%s", job_id, run.id, status)
     except Exception:
         db.rollback()
         # 兜底：若已创建运行记录却因后续异常未收尾（execute_workflow 正常路径不会抛，
         # 但 last_run_at 提交等环节仍可能失败），把它置为 failed，避免遗留永久 running 的幽灵记录
+        failed_run_id: int | None = None
         if run is not None:
             try:
                 run_service.finalize_run(db, run, "failed", error="定时任务执行异常")
+                failed_run_id = run.id
             except Exception:
                 logger.exception("定时任务 %s 异常后收尾运行记录失败 run_id=%s", job_id, run.id)
+        # run.id 只在收尾成功后读：数据库已经不可用时读它会再抛一次，触发记录就永远停在 running
+        _finish_fire("failed", "定时任务执行异常", failed_run_id)
         logger.exception("定时任务 %s 执行异常", job_id)
     finally:
         db.close()
@@ -309,7 +407,12 @@ def _record_missed_run(job_id: int, scheduled_run_time: datetime | None) -> None
     这与本文件里"工作流未发布""创建人停用"刻意留 failed 运行的做法是同一个口径：
     无人值守的任务，任何一次没执行都要有可查的证据。
 
-    没有有效创建者时无法建运行记录（runs.user_id 非空），只能记日志 —— 与 _run_scheduled_job 的同类分支一致。
+    没有有效创建者时无法建运行记录（runs.user_id 非空），只能记日志 —— 与 _run_scheduled_job 的同类分支一致；
+    但"错过"这条触发记录不依赖创建者，照样写进 schedule_fires（docs/15 OP-12）。
+
+    触发记录用 fire_at = 计划触发时刻截到分钟，与正常 cron 触发共用 (schedule_id, fire_at) 唯一约束：
+    同一分钟已经有一条记录（别的进程跑过 / 已经记过错过）时，这一分钟已有人处理 —— 不再插第二条，
+    也不再留 failed 运行（否则同一次计划既"成功"又"错过"）。插入成功时把随后建的 failed 运行挂上去。
     """
     db = SessionLocal()
     try:
@@ -317,6 +420,18 @@ def _record_missed_run(job_id: int, scheduled_run_time: datetime | None) -> None
         if sj is None:
             logger.warning("定时任务 %s 错过触发，但任务已不存在，无法记账", job_id)
             return
+        missed_reason = f"错过触发时间（超过宽限 {settings.SCHEDULE_MISFIRE_GRACE_SECONDS} 秒）"
+        fire_at = schedule_fire_service.truncate_to_minute(
+            scheduled_run_time if scheduled_run_time is not None else schedule_fire_service.now_utc())
+        fire_id: int | None = None
+        try:
+            fire_id = schedule_fire_service.record_missed(sj.id, fire_at, missed_reason)
+            if fire_id is None:
+                logger.info("定时任务 %s 在 %s 已有触发记录，错过事件不再重复记账", job_id, fire_at.isoformat())
+                return
+        except Exception:
+            # 触发记录是辅助证据，写失败要留 ERROR（带 schedule_id），但不能连累下面的 failed 运行记录
+            logger.exception("定时任务 %s 写错过触发记录失败 fire_at=%s", job_id, fire_at.isoformat())
         user = db.get(User, sj.user_id) if sj.user_id else None
         if user is None:
             logger.warning("定时任务 %s 错过触发，且没有有效的创建者，无法记账", job_id)
@@ -334,6 +449,11 @@ def _record_missed_run(job_id: int, scheduled_run_time: datetime | None) -> None
         )
         sj.last_run_at = datetime.now(timezone.utc)
         db.commit()
+        if fire_id is not None:
+            try:
+                schedule_fire_service.link_run(fire_id, run.id)
+            except Exception:
+                logger.exception("定时任务 %s 关联错过记录与运行失败 fire_id=%s run_id=%s", job_id, fire_id, run.id)
         logger.warning("定时任务 %s 错过触发，已留 failed 运行记录 run_id=%s 延迟=%s", job_id, run.id, delay)
     except Exception:
         db.rollback()
@@ -348,13 +468,35 @@ def _on_job_missed(event) -> None:
     """APScheduler 事件回调：触发时间已过且超出 misfire_grace_time，APScheduler 放弃了这次触发。
 
     这是"漏跑"唯一能被程序捕获的时机 —— 函数根本没被调用，只能靠事件。
-    job_id 不是业务定时任务的（如内置清理任务）时只记日志。
+    job_id 不是业务定时任务的（内置清理任务 system:*、立即执行 manual-*）时只记日志：
+    只有纯数字串（ScheduledJob.id）的事件才写触发记录与运行记录。
     """
     job_id = event.job_id
     if not str(job_id).isdigit():
         logger.warning("内置任务 %s 错过触发（延迟超过容忍窗口），本次跳过", job_id)
         return
     _record_missed_run(int(job_id), getattr(event, "scheduled_run_time", None))
+
+
+def _on_job_max_instances(event) -> None:
+    """APScheduler 事件回调：上一次执行还没结束，本次触发被 max_instances=1 拦下（不排队，直接放弃）。
+
+    APScheduler 对此只打一行 WARNING；长工作流配高频 cron 时每次触发都会被拦，页面上却看不出来。
+    这里给业务任务记一条 skipped（不建运行：任务确实在跑，只是这一次没有执行，不是故障）。
+    与正常触发共用唯一约束，同一分钟已有记录时不重复记。内置任务与立即执行（manual-*）不记。
+    """
+    job_id = event.job_id
+    if not str(job_id).isdigit():
+        logger.warning("内置任务 %s 上一次执行还没结束，本次触发被跳过", job_id)
+        return
+    run_times = getattr(event, "scheduled_run_times", None) or []
+    # coalesce=True 时积压的多次只算最后一次（与 APScheduler 自己的口径一致）
+    fire_at = schedule_fire_service.truncate_to_minute(max(run_times) if run_times else schedule_fire_service.now_utc())
+    try:
+        schedule_fire_service.record_skipped(int(job_id), fire_at, "上一次执行还没结束，本次跳过")
+    except Exception:
+        # 回调跑在调度器主循环里：写失败只留 ERROR，不能把异常抛给调度线程
+        logger.exception("定时任务 %s 写跳过记录失败 fire_at=%s", job_id, fire_at.isoformat())
 
 
 # 三个参数显式传，不依赖 APScheduler 默认值（2026-11-18）：
@@ -513,6 +655,8 @@ def get_scheduler() -> BackgroundScheduler:
         _scheduler = BackgroundScheduler(job_defaults=_JOB_DEFAULTS, timezone=_configured_timezone())
         # 监听"错过触发"事件：这是漏跑唯一能被程序捕获的时机（见 _on_job_missed）
         _scheduler.add_listener(_on_job_missed, EVENT_JOB_MISSED)
+        # 上一次没跑完、本次被 max_instances 拦下：同样只能靠事件留痕（见 _on_job_max_instances）
+        _scheduler.add_listener(_on_job_max_instances, EVENT_JOB_MAX_INSTANCES)
         _scheduler.start()
         _is_leader, _leader_conn = _acquire_leadership()
         if _is_leader:

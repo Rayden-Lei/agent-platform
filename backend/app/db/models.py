@@ -471,6 +471,34 @@ class ScheduledJob(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
 
 
+class ScheduleFire(Base):
+    """定时任务的一次触发（docs/15 OP-12）：成功、失败、跳过、错过各留一条，任何一次没跑都能查。
+
+    cron 触发的 fire_at 是"应触发时刻截到分钟"；manual（立即执行）是点击时刻。
+    部分唯一索引 (schedule_id, fire_at) WHERE trigger = 'cron' 做跨进程去重：本地与服务器共用库时
+    两个进程在同一分钟各触发一次，第二个插入会命中冲突、直接放弃本次执行（只有一行记录、只建一个运行）。
+    manual 不在索引里：用户连点两次就应该真的跑两次。
+    """
+
+    __tablename__ = "schedule_fires"
+    __table_args__ = (
+        Index("ix_schedule_fires_schedule_id_fire_at", "schedule_id", text("fire_at DESC")),
+        Index("uq_schedule_fires_cron_slot", "schedule_id", "fire_at", unique=True,
+              postgresql_where=text("trigger = 'cron'")),
+        # 保留期清理按 created_at 分批删：没有这个索引，每批 DELETE 的子查询都要全表扫
+        Index("ix_schedule_fires_created_at", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    schedule_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("scheduled_jobs.id", ondelete="CASCADE"), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)  # cron 定时 / manual 立即执行
+    fire_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # running / succeeded / failed / skipped / missed
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)  # 跳过与失败的中文原因
+    run_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+
+
 class AgentShare(Base):
     """智能体的分享体验链接（docs/15 3.6，PB-01）：一个智能体一条；访客打开 /s/{code} 免登录（public）或用平台账号（login）对话。
     限额一律显式范围，不用"0 表示不限"（避免 API Key 配额 0 的歧义）。"""

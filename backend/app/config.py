@@ -182,6 +182,9 @@ class Settings(BaseSettings):
     # APScheduler 退回服务器系统时区：服务器若是 UTC，"0 9 * * *" 会在北京时间 17 点跑，页面上看不出来。
     # 改成显式配置后，表单与下次运行时间都按它展示；每日保留期清理（03:10）同样按它。
     SCHEDULE_TIMEZONE: str = "Asia/Shanghai"
+    # 定时任务触发记录的保留天数（docs/15 OP-12）：每次触发一条（成功 / 失败 / 跳过 / 错过），
+    # 按 created_at 清理，与 llm_calls 等同一套夜间保留期任务（03:10）。默认 30 天，至少 1 天。
+    SCHEDULE_FIRE_RETENTION_DAYS: int = 30
     # 工作流节点日志里输入 / 输出各保留多少字符（docs/15 WF-09）。2026-12-06 前写死 500，
     # 排查时看不到完整的上游输出；超出时截断并在日志里标注原长度，不静默截掉。
     WORKFLOW_NODE_LOG_MAX_CHARS: int = 20000
@@ -197,6 +200,14 @@ class Settings(BaseSettings):
             ZoneInfo(value)
         except (ZoneInfoNotFoundError, ValueError) as e:
             raise ValueError(f"SCHEDULE_TIMEZONE 不是合法的时区名 {value!r}，应形如 Asia/Shanghai") from e
+        return value
+
+    @field_validator("SCHEDULE_FIRE_RETENTION_DAYS")
+    @classmethod
+    def _check_schedule_fire_retention(cls, value: int) -> int:
+        """至少 1 天：0 或负数会让保留期清理把刚写的触发记录也删掉（每天 03:10 跑一次，等于记录不见）。"""
+        if value < 1:
+            raise ValueError(f"SCHEDULE_FIRE_RETENTION_DAYS 必须 ≥ 1，收到 {value}")
         return value
 
     @field_validator("CORS_ORIGINS")

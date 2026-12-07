@@ -15,9 +15,12 @@ from app.core.pagination import PageParams, SortParams, page_params, sort_params
 from app.core.scheduler import build_cron_trigger
 from app.db.models import User
 from app.db.session import get_db
-from app.services import schedule_service
+from app.services import schedule_fire_service, schedule_service
 
 router = APIRouter(prefix="/schedules", tags=["schedules"])
+
+# 触发记录的状态：running 执行中 / succeeded 成功 / failed 失败 / skipped 已跳过 / missed 错过
+FireStatus = Literal["running", "succeeded", "failed", "skipped", "missed"]
 
 
 class ScheduleIn(BaseModel):
@@ -104,6 +107,18 @@ def get_schedule(schedule_id: int, db: Session = Depends(get_db), user: User = D
 def update_schedule(schedule_id: int, data: ScheduleIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """编辑定时任务（整体覆盖）；启用中的任务按新配置重新注册。"""
     return schedule_service.update_schedule(db, schedule_id, data, user)
+
+
+@router.get("/{schedule_id}/fires")
+def list_schedule_fires(
+    schedule_id: int,
+    params: PageParams = Depends(page_params),
+    status: FireStatus | None = Query(None, description="按触发状态过滤"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin", "developer")),
+):
+    """触发记录（分页，按触发时刻倒序）：成功、失败、跳过、错过都有一条；status 非法 422，任务不存在 404。"""
+    return schedule_fire_service.list_fires(db, schedule_id, params, status)
 
 
 @router.post("/{schedule_id}/toggle")

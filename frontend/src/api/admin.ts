@@ -126,3 +126,17 @@ export const toggleSchedule = (id: number) => post<{ id: number; is_enabled: boo
 export const runScheduleNow = (id: number) => post<{ id: number; triggered_at: string }>(`/schedules/${id}/run`)
 export const deleteSchedule = (id: number) => del(`/schedules/${id}`)
 export const batchSchedules = (ids: number[], action: 'enable' | 'disable' | 'delete') => batchAction('/schedules', ids, action)
+
+// 触发记录（docs/15 OP-12）：每次触发一条，成功 / 失败 / 跳过 / 错过都留痕；服务端按 fire_at 倒序分页
+export interface ScheduleFireRow {
+  id: number
+  trigger: 'cron' | 'manual'  // cron 定时触发 / manual 立即执行
+  fire_at: string             // cron 为应触发时刻截到分钟，manual 为点击时刻（带时区 ISO 8601）
+  status: 'running' | 'succeeded' | 'failed' | 'skipped' | 'missed'
+  reason: string | null       // 跳过与失败的中文原因
+  run_id: number | null       // 关联运行（跳过与错过可能为空）
+  created_at: string | null
+  finished_at: string | null
+}
+export const listScheduleFires = (id: number, params?: PageQuery) =>
+  get<Page<ScheduleFireRow>>(`/schedules/${id}/fires`, params)

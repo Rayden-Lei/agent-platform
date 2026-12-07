@@ -168,9 +168,9 @@ def _purge_checkpoints(db, terminal_cutoff: datetime, review_cutoff: datetime) -
 
 
 def purge_expired() -> dict[str, int]:
-    """按配置的保留天数清理 llm_calls、audit_logs 与工作流检查点。返回各项处理条数（缺省表示没到期）。
+    """按配置的保留天数清理 llm_calls、audit_logs、定时任务触发记录与工作流检查点。返回各项处理条数（缺省表示没到期）。
 
-    返回键：llm_calls / audit_logs 是删除的行数；workflow_checkpoints 是回收了检查点的 thread 数
+    返回键：llm_calls / audit_logs / schedule_fires 是删除的行数；workflow_checkpoints 是回收了检查点的 thread 数
     （终态运行 + 查不到记录的试运行）；expired_awaiting_review 是超期未审批、被一并收尾为 failed 的运行数。
 
     由调度器每日调用一次；也可以手工跑（脚本或运维）。异常向上抛，
@@ -183,6 +183,8 @@ def purge_expired() -> dict[str, int]:
     now = datetime.now(timezone.utc)
     llm_cutoff = now - timedelta(days=settings.LLM_LOG_RETENTION_DAYS)
     audit_cutoff = now - timedelta(days=settings.AUDIT_LOG_RETENTION_DAYS)
+    # 定时任务每次触发一条（成功 / 失败 / 跳过 / 错过），量大且只是排查窗口，同样按保留期清
+    fire_cutoff = now - timedelta(days=settings.SCHEDULE_FIRE_RETENTION_DAYS)
     # 终态运行的检查点：给一个宽限期，避免与"刚收尾、正在删自己检查点"的运行抢同一份数据
     checkpoint_cutoff = now - timedelta(hours=settings.CHECKPOINT_TERMINAL_GRACE_HOURS)
     # 超期未审批的：awaiting_review 的检查点是续跑依据，只清确实没人管的
@@ -198,6 +200,9 @@ def purge_expired() -> dict[str, int]:
         removed = _purge_all(db, "audit_logs", "created_at", audit_cutoff)
         if removed:
             deleted["audit_logs"] = removed
+        removed = _purge_all(db, "schedule_fires", "created_at", fire_cutoff)
+        if removed:
+            deleted["schedule_fires"] = removed
         # 检查点：计数口径是"处理过的 thread 数"，不是三张表的行数 ——
         # 一个 thread 在 checkpoints 里往往有几十上百行，报行数反而看不出回收了多少条运行。
         threads, expired = _purge_checkpoints(db, checkpoint_cutoff, review_cutoff)
@@ -207,8 +212,9 @@ def purge_expired() -> dict[str, int]:
             deleted["expired_awaiting_review"] = expired
         if deleted:
             logger.info(
-                "数据保留清理完成：%s（llm_calls>%d 天，audit_logs>%d 天，终态运行检查点>%d 小时，超期待审批运行>%d 天）",
+                "数据保留清理完成：%s（llm_calls>%d 天，audit_logs>%d 天，schedule_fires>%d 天，终态运行检查点>%d 小时，超期待审批运行>%d 天）",
                 deleted, settings.LLM_LOG_RETENTION_DAYS, settings.AUDIT_LOG_RETENTION_DAYS,
+                settings.SCHEDULE_FIRE_RETENTION_DAYS,
                 settings.CHECKPOINT_TERMINAL_GRACE_HOURS, settings.CHECKPOINT_AWAITING_REVIEW_RETENTION_DAYS)
         return deleted
     finally:

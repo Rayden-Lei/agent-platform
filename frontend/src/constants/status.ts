@@ -3,7 +3,7 @@
 export type StatusDomain =
   | 'run' | 'runType' | 'runSource' | 'agent' | 'workflow' | 'document' | 'enabled' | 'role'
   | 'toolType' | 'auditAction' | 'auditResource' | 'breaker' | 'nodeStatus' | 'provider' | 'visibility' | 'thinking'
-  | 'chunkSource'
+  | 'chunkSource' | 'scheduleFire'
 
 export interface StatusMeta { label: string; color: string }
 
@@ -36,6 +36,14 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
   enabled: { true: { label: '启用', color: 'success' }, false: { label: '停用', color: 'default' } },
   // 切片来源（docs/15 KB-04）：解析产物会随重新解析重建，人工新增的在重建时保留（D-29）
   chunkSource: { parsed: { label: '解析', color: 'blue' }, manual: { label: '人工', color: 'purple' } },
+  // 定时任务的触发记录（docs/15 OP-12）：成功 / 失败 / 跳过 / 错过都有颜色区分
+  scheduleFire: {
+    running: { label: '运行中', color: 'processing' },
+    succeeded: { label: '成功', color: 'success' },
+    failed: { label: '失败', color: 'error' },
+    skipped: { label: '已跳过', color: 'default' },
+    missed: { label: '错过', color: 'warning' },
+  },
   role: { admin: { label: '管理员', color: 'red' }, developer: { label: '开发者', color: 'blue' }, caller: { label: '调用者', color: 'default' } },
   // MCP 工具（docs/17 §5）是从外部服务器同步来的，与内置、HTTP 并列成第三种来源
   toolType: { builtin: { label: '内置', color: 'blue' }, http: { label: 'HTTP', color: 'green' }, mcp: { label: 'MCP', color: 'purple' } },
