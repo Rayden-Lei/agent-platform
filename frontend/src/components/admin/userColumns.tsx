@@ -2,7 +2,6 @@ import type { UserRow } from '../../api'
 import type { DataColumn } from '../table/DataTable'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
-import InlineConfirm from '../ui/InlineConfirm'
 import EnableSwitch from '../common/EnableSwitch'
 import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
@@ -17,6 +16,8 @@ interface Options {
 }
 
 // 用户列表列定义：状态列为启停开关；对自己的账号禁止停用 / 删除（服务端同样拒绝，这里只是不给误操作入口）。
+// 删除按钮只负责打开确认弹窗（DeleteUserDialog）：能不能删由服务端的影响预览说了算，
+// 前端不自己猜 —— 有使用记录的用户只能停用（docs/15 OP-13）。
 export function buildUserColumns({ meId, onOpen, onToggle, onEdit, onResetPassword, onDelete }: Options): DataColumn<UserRow>[] {
   return [
     { key: 'id', header: 'ID', width: 64, sortable: true, cell: (r) => <span style={{ color: 'var(--fg-muted)' }}>{r.id}</span> },
@@ -48,9 +49,7 @@ export function buildUserColumns({ meId, onOpen, onToggle, onEdit, onResetPasswo
         <span className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
           <Button size="sm" variant="secondary" onClick={() => onEdit(r)}>改角色</Button>
           <Button size="sm" variant="secondary" onClick={() => onResetPassword(r)}>重置密码</Button>
-          <InlineConfirm message="确定删除该用户？其创建的资源保留但创建人置空" danger onConfirm={() => onDelete(r)}>
-            <Button size="sm" variant="danger" disabled={r.id === meId}>删除</Button>
-          </InlineConfirm>
+          <Button size="sm" variant="danger" disabled={r.id === meId} onClick={() => onDelete(r)}>删除</Button>
         </span>
       ),
     },

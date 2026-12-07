@@ -12,7 +12,7 @@ interface Props {
 }
 
 // 文案里第一个「？」之前当标题，之后当说明：
-// 「确定删除该用户？其创建的资源保留但创建人置空」拆成标题 + 说明；没有问号的整段当标题。
+// 「确定删除该文档？删除后无法恢复」拆成标题 + 说明；没有问号的整段当标题。
 function split(message: string): { title: string; content?: string } {
   const i = message.indexOf('？')
   if (i < 0) return { title: message }

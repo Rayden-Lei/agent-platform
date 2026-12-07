@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import { Plus, Users as UsersIcon } from 'lucide-react'
-import { batchUsers, deleteUser, listUsers, updateUser, type UserRow } from '../api'
+import { batchUsers, listUsers, updateUser, type UserRow } from '../api'
 import { useAuth } from '../store/auth'
 import { usePagedList } from '../hooks/usePagedList'
 import { useQueryState } from '../hooks/useQueryState'
@@ -19,10 +19,10 @@ import BatchResultModal from '../components/common/BatchResultModal'
 import UserForm from '../components/admin/UserForm'
 import ResetPasswordModal from '../components/admin/ResetPasswordModal'
 import UserDrawer from '../components/admin/UserDrawer'
+import DeleteUserDialog from '../components/admin/DeleteUserDialog'
 import { buildUserColumns } from '../components/admin/userColumns'
 import DataTable from '../components/table/DataTable'
 import Button from '../components/ui/Button'
-import { errorText } from '../utils/errors'
 
 type Filters = { q?: string; role?: string; is_active?: string }
 const DEFAULTS: Filters = { q: undefined, role: undefined, is_active: undefined }
@@ -36,12 +36,13 @@ export default function Users() {
   const [editing, setEditing] = useState<UserRow | null>(null)
   const [resetting, setResetting] = useState<UserRow | null>(null)
   const [current, setCurrent] = useState<UserRow | null>(null)
+  const [deleting, setDeleting] = useState<UserRow | null>(null)
   const list = usePagedList<UserRow>(listUsers, { filters, selectable: true, emptyText: <EmptyState description="没有匹配的用户" />, syncUrl: true })
   const batch = useBatchAction(() => { list.clearSelection(); list.reload() })
   useOpenParam((id) => { const row = list.items.find((u) => u.id === id); if (row) setCurrent(row); else toast.warning('该用户不在当前列表里，请调整筛选') })
 
   const onToggle = async (u: UserRow) => { await updateUser(u.id, { is_active: !u.is_active }); list.reload() }
-  const onDelete = async (u: UserRow) => { try { await deleteUser(u.id); list.reload() } catch (e) { toast.error(errorText(e, '删除失败')) } }
+  const onDelete = (u: UserRow) => setDeleting(u)
   const onEdit = (u: UserRow) => { setEditing(u); setFormOpen(true) }
   const selectedOthers = list.selectedKeys.filter((id) => id !== meId)
   const columns = useMemo(() => buildUserColumns({ meId, onOpen: setCurrent, onToggle, onEdit, onResetPassword: setResetting, onDelete }), [meId]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -72,7 +73,7 @@ export default function Users() {
       batch={<BatchActionBar count={list.selectedKeys.length} onClear={list.clearSelection} running={batch.running} actions={[
         { key: 'enable', label: '批量启用', run: () => batch.run(() => batchUsers(selectedOthers, 'enable'), '已启用') },
         { key: 'disable', label: '批量停用', confirm: `停用选中的 ${selectedOthers.length} 个用户？（自动跳过自己）`, run: () => batch.run(() => batchUsers(selectedOthers, 'disable'), '已停用') },
-        { key: 'delete', label: '批量删除', danger: true, confirm: `删除选中的 ${selectedOthers.length} 个用户？（自动跳过自己）`, run: () => batch.run(() => batchUsers(selectedOthers, 'delete'), '已删除') },
+        { key: 'delete', label: '批量删除', danger: true, confirm: `删除选中的 ${selectedOthers.length} 个用户？（自动跳过自己；有会话 / 运行 / API Key / 定时任务的会失败并说明原因）`, run: () => batch.run(() => batchUsers(selectedOthers, 'delete'), '已删除') },
       ]} />}
     >
       <DataTable
@@ -96,6 +97,7 @@ export default function Users() {
       <UserForm open={formOpen} editing={editing} meId={meId} onClose={() => setFormOpen(false)} onSaved={() => { list.reload(); setCurrent(null) }} />
       <ResetPasswordModal user={resetting} onClose={() => setResetting(null)} onSaved={list.reload} />
       <UserDrawer user={current} onClose={() => setCurrent(null)} onEdit={onEdit} onResetPassword={setResetting} />
+      <DeleteUserDialog user={deleting} onClose={() => setDeleting(null)} onChanged={() => { list.reload(); setCurrent(null) }} />
       <BatchResultModal result={batch.result} onClose={batch.closeResult} nameOf={(id) => list.items.find((u) => u.id === id)?.username} />
     </ListPage>
   )

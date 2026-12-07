@@ -11,7 +11,7 @@ from app.core.deps import require_roles
 from app.core.pagination import PageParams, SortParams, page_params, sort_params
 from app.db.models import User
 from app.db.session import get_db
-from app.schemas import Page, UserCreate, UserOut, UserUpdate
+from app.schemas import Page, UserCreate, UserDeleteImpact, UserDetailOut, UserOut, UserUpdate
 from app.services import user_service
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -70,6 +70,21 @@ def batch_users(data: UserBatchIn, db: Session = Depends(get_db), user: User = D
 def update_user(user_id: int, data: UserUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
     """按 ID 更新用户信息（角色 / 启用状态）；不能停用或降级自己。"""
     return user_service.update_user(db, user_id, data, user)
+
+
+@router.get("/{user_id}/delete-impact", response_model=UserDeleteImpact)
+def delete_impact(user_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
+    """删除前的影响预览：{can_delete, is_self, blockers}。只读，不写审计。
+
+    blockers 只列 count>0 的项，kind / label / count 与 409 文案用的是同一张清单。
+    """
+    return user_service.user_delete_impact(db, user_id, user)
+
+
+@router.get("/{user_id}", response_model=UserDetailOut)
+def get_user_detail(user_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
+    """用户详情：列表项字段 + 最近登录 + 近 30 天用量 + 名下资源（docs/15 OP-13）。"""
+    return user_service.user_detail(db, user_id)
 
 
 @router.post("/{user_id}/reset-password")

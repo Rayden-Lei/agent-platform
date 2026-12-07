@@ -163,7 +163,11 @@ def logout_others(db: Session, user: User) -> TokenOut:
 
 def login_history(db: Session, user: User) -> list[dict]:
     """本人最近的登录记录（近 90 天、最多 20 条，新的在前）：成功的按 user_id 认，失败的按审计里记的用户名认
-    （失败时还不知道是谁，login_failed 只记了用户名）。只给时间、来源 IP 与成败。"""
+    （失败时还不知道是谁，login_failed 只记了用户名）。只给时间、来源 IP 与成败。
+
+    user 传谁都按那个人查（管理员看某人的最近登录，docs/15 OP-13 复用这里，口径与本人看自己一致）：
+    成功的按 user_id 认、失败的按审计里记的用户名认。
+    """
     since = datetime.now(timezone.utc) - timedelta(days=LOGIN_HISTORY_DAYS)
     rows = (db.query(AuditLog.created_at, AuditLog.ip, AuditLog.action)
             .filter(AuditLog.created_at >= since, AuditLog.action.in_(("login", "login_failed")),

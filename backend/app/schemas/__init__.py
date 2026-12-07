@@ -137,6 +137,58 @@ class UserUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 
+class UserDeleteBlocker(BaseModel):
+    """删除用户时的阻断项：kind 是清单里的标识，label 是中文名，count 是行数。"""
+
+    kind: str
+    label: str
+    count: int
+
+
+class UserDeleteImpact(BaseModel):
+    """GET /users/{id}/delete-impact 的响应：能不能删、是不是自己、挡着的是什么。"""
+
+    can_delete: bool
+    is_self: bool
+    blockers: list[UserDeleteBlocker] = Field(default_factory=list)
+
+
+class UserRecentLogin(BaseModel):
+    """一条登录记录：时间、来源 IP、成败。失败的尝试也记（只知道用户名时）。"""
+
+    created_at: str
+    ip: Optional[str] = None
+    success: bool
+
+
+class UserUsage30d(BaseModel):
+    """近 30 天的运行用量：运行数、成功 / 失败、token 与成本。
+
+    success_rate 没有可比较的样本时为 null（前端显示"-"），成本与 token 的类型 / 取整
+    与 run_service.summarize_runs 一致。
+    """
+
+    total: int = 0
+    success: int = 0
+    failed: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    total_cost: float = 0.0
+    success_rate: Optional[float] = None
+
+
+class UserDetailOut(UserOut):
+    """GET /users/{id} 的响应：列表项字段 + 最近登录 + 近 30 天用量 + 名下资源（docs/15 OP-13）。
+
+    resources 只列 count>0 的项（为 0 的前端显示"暂无"）。
+    """
+
+    recent_logins: list[UserRecentLogin] = Field(default_factory=list)
+    usage_30d: UserUsage30d = Field(default_factory=UserUsage30d)
+    resources: list[UserDeleteBlocker] = Field(default_factory=list)
+
+
 class ChangePasswordIn(BaseModel):
     """本人改密：旧密码错 400、新旧相同 400、新密码不满足长度 422。
 

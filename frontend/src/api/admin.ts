@@ -19,6 +19,41 @@ export const resetUserPassword = (id: number, password: string, mustChangePasswo
   post(`/users/${id}/reset-password`, { password, must_change_password: mustChangePassword })
 export const batchUsers = (ids: number[], action: 'enable' | 'disable' | 'delete') => batchAction('/users', ids, action)
 
+// 用户详情（docs/15 OP-13）：列表项字段 + 最近登录 + 近 30 天用量 + 名下资源
+export interface UserDeleteBlocker {
+  kind: string      // 清单里的标识（models / agents / runs…）
+  label: string     // 中文名（模型 / 智能体 / 运行记录…）
+  count: number
+}
+export interface UserDeleteImpact {
+  can_delete: boolean   // 能不能删：没有阻断项、且不是自己
+  is_self: boolean      // 是不是当前登录的账号（服务端也拦，400）
+  blockers: UserDeleteBlocker[]
+}
+export interface UserRecentLogin {
+  created_at: string
+  ip: string | null
+  success: boolean
+}
+export interface UserUsage30d {
+  total: number
+  success: number
+  failed: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  total_cost: number
+  success_rate: number | null   // 没有可比较的样本时为 null（页面显示"-"）
+}
+export interface UserDetailRow extends UserRow {
+  recent_logins: UserRecentLogin[]
+  usage_30d: UserUsage30d
+  resources: UserDeleteBlocker[]   // 只列 count>0 的（为 0 的页面显示"暂无"）
+}
+export const getUser = (id: number) => get<UserDetailRow>(`/users/${id}`)
+// 删除前的影响预览：只读，不写审计
+export const getUserDeleteImpact = (id: number) => get<UserDeleteImpact>(`/users/${id}/delete-impact`)
+
 // ===== 审计日志（docs/04 4.11）=====
 export interface AuditLogRow {
   id: number
