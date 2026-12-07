@@ -11,6 +11,7 @@ import { useTheme } from '../store/theme'
 import { navTitle } from '../constants/nav'
 import { roleLabel } from '../constants/status'
 import SideNav from './layout/SideNav'
+import RequireRole from './layout/RequireRole'
 import DegradedBanner from './layout/DegradedBanner'
 import ForcePasswordModal from './layout/ForcePasswordModal'
 import AppearanceMenu from './theme/AppearanceMenu'
@@ -142,9 +143,12 @@ export default function AppLayout() {
         {/* 内容区：外层负责占位与内边距（min-height: 0 保证 flex 子项可收缩），页面自身滚动由各页面内部处理 */}
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden" style={{ padding: isMobile ? 12 : 20 }}>
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <Suspense fallback={<div className="flex flex-col gap-2 p-2"><Skeleton className="h-5 w-40" /><Skeleton className="h-32 w-full" /><Skeleton className="h-32 w-full" /></div>}>
-              <Outlet />
-            </Suspense>
+            {/* 路由级角色守卫（docs/15 OP-19）：角色不够时原地换成无权限页，页面组件不挂载、不发请求 */}
+            <RequireRole>
+              <Suspense fallback={<div className="flex flex-col gap-2 p-2"><Skeleton className="h-5 w-40" /><Skeleton className="h-32 w-full" /><Skeleton className="h-32 w-full" /></div>}>
+                <Outlet />
+              </Suspense>
+            </RequireRole>
           </div>
         </main>
       </div>

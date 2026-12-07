@@ -58,6 +58,19 @@ export function visibleNavGroups(role?: string | null): { key: NavGroup; label: 
 // 不在菜单里的页面（从顶栏进入）单独给标题，侧栏也不高亮任何一项——否则会落到"工作台"
 const EXTRA_TITLES: Record<string, string> = { '/profile': '个人中心' }
 
+// 路径第一段对应的菜单项（/agents/3/edit → /agents 项）；不在菜单里返回 undefined
+export function navItemFor(pathname: string): NavItem | undefined {
+  const first = pathname.split('/').filter(Boolean)[0]
+  if (!first) return undefined
+  return NAV_ITEMS.find((i) => i.key === `/${first}`)
+}
+
+// 路由级角色要求：唯一来源是 NAV_ITEMS，路由守卫与侧栏菜单同源，不再在 App.tsx 手写一份"哪个路由给谁"。
+// 返回 null 表示所有登录角色可进：菜单项没写 roles（/、/chat），或路径不在菜单里（/profile、未知路径）。
+export function requiredRoles(pathname: string): string[] | null {
+  return navItemFor(pathname)?.roles ?? null
+}
+
 // 当前路径对应的菜单 key：最长前缀匹配（/agents/3 → /agents；/ 只匹配自身）；不在菜单里的页面返回空串
 export function activeNavKey(pathname: string): string {
   if (pathname === '/') return '/'
