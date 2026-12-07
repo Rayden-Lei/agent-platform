@@ -15,7 +15,7 @@ from app.core.pagination import PageParams, SortParams, page_params, sort_params
 from app.core.prompt_render import VARIABLE_NAME_RE
 from app.db.models import User
 from app.db.session import get_db
-from app.services import prompt_template_service
+from app.services import agent_service, prompt_template_service
 
 router = APIRouter(prefix="/prompt-templates", tags=["prompt-templates"])
 
@@ -32,12 +32,16 @@ class PromptVariable(BaseModel):
 
 
 class PromptTemplateIn(BaseModel):
-    """创建 / 更新请求体（整体覆盖）。变量最多 30 个且同名唯一，违反 422；内容引用未声明变量由服务层 400。"""
+    """创建 / 更新请求体（整体覆盖）。变量最多 30 个且同名唯一，违反 422；内容引用未声明变量由服务层 400。
+
+    change_note 可选（≤500）：只在更新且真的升版本时写进新版本快照，没升版本时忽略；去首尾空白，空串当未传。
+    """
 
     name: str = Field(min_length=1, max_length=128)
     description: str = ""
     content: str = Field(min_length=1)
     variables: list[PromptVariable] = Field(default_factory=list, max_length=MAX_VARIABLES)
+    change_note: str | None = Field(None, max_length=500)
 
     @field_validator("variables")
     @classmethod
@@ -49,6 +53,14 @@ class PromptTemplateIn(BaseModel):
             seen.add(v.name)
         return value
 
+    @field_validator("change_note")
+    @classmethod
+    def _trim_change_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
 
 class PromptRenderIn(BaseModel):
     """渲染预览请求体：variables 为变量取值，未声明的键忽略。"""
@@ -58,6 +70,12 @@ class PromptRenderIn(BaseModel):
 
 class TemplateBatchIn(BatchIn[Literal["delete"]]):
     """action 只接受 "delete"，其余值 422。"""
+
+
+class SyncAgentsIn(BatchIn[Literal["sync"]]):
+    """一键同步请求体：ids 1～100 个且去重；action 固定 sync，请求体可只传 ids。"""
+
+    action: Literal["sync"] = "sync"
 
 
 @router.get("")
@@ -83,6 +101,18 @@ def create_template(data: PromptTemplateIn, db: Session = Depends(get_db), user:
 def batch_templates(data: TemplateBatchIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """批量删除：逐条独立执行，仍被绑定的模板 409 进失败清单。"""
     return run_batch(db, data.unique_ids(), lambda template_id: prompt_template_service.delete_template(db, template_id, user))
+
+
+@router.post("/{template_id}/sync-agents")
+def sync_template_agents(template_id: int, data: SyncAgentsIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """把模板当前版本一键同步到所选智能体草稿（docs/15 RS-13）：逐条独立执行，结果进成功 / 失败清单。
+
+    只写草稿的 system_prompt 与 prompt_template_version，不发布、不动线上版本；已是最新的智能体成功且不改动。
+    """
+    template = prompt_template_service.get_template(db, template_id)
+    # 每条同步都会提交，提交会让 template 过期、下一条再查一次库；先从会话里摘出来，渲染要用的列已加载，整批只查这一次
+    db.expunge(template)
+    return run_batch(db, data.unique_ids(), lambda agent_id: agent_service.sync_agent_template(db, agent_id, template, user))
 
 
 @router.get("/{template_id}/agents")

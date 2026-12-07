@@ -40,8 +40,11 @@ def _check_references(content: str, variables: list[dict]) -> None:
         raise BizError(400, "模板引用了未声明的变量：" + ", ".join(undeclared))
 
 
-def _snapshot(db: Session, t: PromptTemplate, user: User | None) -> None:
-    db.add(PromptTemplateVersion(template_id=t.id, version=t.version, content=t.content, variables=t.variables, created_by=user.id if user else None))
+def _snapshot(db: Session, t: PromptTemplate, user: User | None, change_note: str | None = None) -> None:
+    db.add(PromptTemplateVersion(
+        template_id=t.id, version=t.version, content=t.content, variables=t.variables,
+        change_note=change_note, created_by=user.id if user else None,
+    ))
 
 
 def _name_taken(db: Session, name: str, exclude_id: int | None = None) -> bool:
@@ -111,24 +114,42 @@ def create_template(db: Session, data, user: User) -> dict:
 
 
 def update_template(db: Session, template_id: int, data, user: User) -> dict:
-    """整体覆盖；content 或 variables 变化才 version + 1 并写快照，只改名称 / 描述不升版本。"""
+    """整体覆盖；content 或 variables 变化才 version + 1 并写快照，只改名称 / 描述不升版本。
+
+    change_note 只在真的升版本时写进新快照，没升版本时忽略（docs/15 RS-13）。
+    有任何字段变化时写 update 审计；什么都没变不写。
+    """
     t = get_template(db, template_id)
     variables = [v.model_dump() for v in data.variables]
     _check_references(data.content, variables)
     if data.name != t.name and _name_taken(db, data.name, exclude_id=t.id):
         raise BizError(409, "模板名称已存在")
-    changed = data.content != t.content or variables != (t.variables or [])
+    before_name, before_description, before_version = t.name, t.description, t.version
+    content_changed = data.content != t.content or variables != (t.variables or [])
     t.name, t.description, t.content, t.variables = data.name, data.description, data.content, variables
-    if changed:
+    change_note = (data.change_note or "").strip() or None
+    if content_changed:
         t.version = (t.version or 0) + 1
-        _snapshot(db, t, user)
+        _snapshot(db, t, user, change_note)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError as e:
         db.rollback()
         raise BizError(409, "模板名称已存在") from e
     db.refresh(t)
-    return _to_dict(t)
+    result = _to_dict(t)
+    renamed = before_name != t.name
+    if renamed or before_description != t.description or content_changed:
+        detail = {"name": t.name, "from_version": before_version, "to_version": t.version, "version_changed": content_changed}
+        if content_changed and change_note:
+            detail["change_note"] = change_note
+        if renamed:
+            detail["renamed"] = {"before": before_name, "after": t.name}
+        # 改动与审计同一次提交（record_audit 自带 commit）：审计写失败随事务一起回滚，不会"数据已改、审计缺失"
+        record_audit(db, user, "update", "prompt_template", t.id, detail=detail)
+    else:
+        db.commit()
+    return result
 
 
 def delete_template(db: Session, template_id: int, user: User) -> None:
@@ -144,14 +165,23 @@ def delete_template(db: Session, template_id: int, user: User) -> None:
 
 
 def list_versions(db: Session, template_id: int, params: PageParams) -> dict:
-    """分页列出版本快照，版本倒序。"""
+    """分页列出版本快照，版本倒序；附作者 ID / 用户名与变更说明（用户名一页一次 IN 查询）。"""
     get_template(db, template_id)
     query = (
         db.query(PromptTemplateVersion)
         .filter(PromptTemplateVersion.template_id == template_id)
         .order_by(PromptTemplateVersion.version.desc(), PromptTemplateVersion.id.desc())
     )
-    return paginate(query, params, lambda v: {"id": v.id, "version": v.version, "content": v.content, "variables": v.variables, "created_at": v.created_at.isoformat()})
+    page = paginate(query, params, lambda v: {
+        "id": v.id, "version": v.version, "content": v.content, "variables": v.variables,
+        "change_note": v.change_note, "created_by": v.created_by, "created_at": v.created_at.isoformat(),
+    })
+    creator_ids = {item["created_by"] for item in page["items"] if item["created_by"]}
+    creators = rows_to_dict(db.query(User.id, User.username).filter(User.id.in_(creator_ids)).all()) if creator_ids else {}
+    for item in page["items"]:
+        # 作者被删后 created_by 由 SET NULL 置空：用户名返回 null，不报错
+        item["created_by_username"] = creators.get(item["created_by"])
+    return page
 
 
 def rollback_template(db: Session, template_id: int, version_id: int, user: User) -> dict:
@@ -162,7 +192,7 @@ def rollback_template(db: Session, template_id: int, version_id: int, user: User
         raise BizError(404, "版本不存在")
     t.content, t.variables = v.content, v.variables
     t.version = (t.version or 0) + 1
-    _snapshot(db, t, user)
+    _snapshot(db, t, user, f"回滚到 v{v.version}")
     db.commit()
     db.refresh(t)
     record_audit(db, user, "rollback", "prompt_template", t.id, detail={"from_version": v.version, "to_version": t.version})

@@ -65,8 +65,10 @@ export default function TemplateVersionsTab({ template, onRolledBack }: Props) {
               </button>
               <span className="flex items-center gap-1.5 font-medium">v{v.version}{isCurrent && <Badge tone="success">当前</Badge>}</span>
               <span className="text-[12.5px] text-muted-foreground"><TimeCell value={v.created_at} /></span>
+              <span className="text-[12.5px] text-muted-foreground">作者 {v.created_by_username || '-'}</span>
               <span className="text-[12.5px] text-muted-foreground">变量 {v.variables.length}</span>
               <span className="text-[12.5px] text-muted-foreground">{v.content.length} 字符</span>
+              {v.change_note && <span className="max-w-[240px] truncate text-[12.5px] text-muted-foreground" title={v.change_note}>说明：{v.change_note}</span>}
               <span className="ml-auto flex items-center gap-1.5">
                 <Button size="sm" variant="secondary" disabled={isCurrent} onClick={() => toggleDiff(v)}>{diffId === v.id ? '看原文' : '与当前对比'}</Button>
                 {isCurrent ? (
@@ -81,6 +83,9 @@ export default function TemplateVersionsTab({ template, onRolledBack }: Props) {
 
             {open && (
               <div className="flex flex-col gap-2 border-t border-border bg-secondary/60 px-3 py-2.5">
+                {v.change_note && (
+                  <span className="text-[12.5px] text-muted-foreground">变更说明：{v.change_note}</span>
+                )}
                 {diffId === v.id ? (
                   <div className="flex flex-col gap-1.5">
                     <span className="text-[12.5px] text-muted-foreground">v{v.version} → 当前 v{template.version}（− 为该版本有、当前没有的行）</span>

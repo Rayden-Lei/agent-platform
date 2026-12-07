@@ -67,6 +67,14 @@ def _single_out(db: Session, a: Agent) -> dict:
     return _Related(db, [a]).to_dict(a)
 
 
+def _render_template_prompt(template: PromptTemplate, values: dict) -> str:
+    """绑定模板的渲染口径：模板当前内容 + 变量取值；缺必填变量 400。保存与一键同步共用。"""
+    result = render(template.content, template.variables or [], values)
+    if result.missing:
+        raise BizError(400, "缺少必填变量：" + ", ".join(result.missing))
+    return result.text
+
+
 def _prompt_fields(db: Session, data: AgentIn) -> dict:
     """system_prompt 与模板二选一（FR-028），算出提示词四个字段，不写库（保存与调试共用）。绑定模板：用模板当前版本 +
     prompt_variables 渲染成 system_prompt，记下模板版本；缺必填变量 400。不绑定：三个模板字段为空。"""
@@ -76,17 +84,38 @@ def _prompt_fields(db: Session, data: AgentIn) -> dict:
         template = db.get(PromptTemplate, data.prompt_template_id)
         if template is None:
             raise BizError(404, "模板不存在")
-        result = render(template.content, template.variables or [], data.prompt_variables)
-        if result.missing:
-            raise BizError(400, "缺少必填变量：" + ", ".join(result.missing))
-        return {"system_prompt": result.text, "prompt_template_id": template.id, "prompt_template_version": template.version,
-                "prompt_variables": data.prompt_variables or {}}
+        return {"system_prompt": _render_template_prompt(template, data.prompt_variables), "prompt_template_id": template.id,
+                "prompt_template_version": template.version, "prompt_variables": data.prompt_variables or {}}
     return {"system_prompt": data.system_prompt or "", "prompt_template_id": None, "prompt_template_version": None, "prompt_variables": {}}
 
 
 def _apply_prompt(db: Session, a: Agent, data: AgentIn) -> None:
     for field, value in _prompt_fields(db, data).items():
         setattr(a, field, value)
+
+
+def sync_agent_template(db: Session, agent_id: int, template: PromptTemplate, user: User) -> None:
+    """把模板当前版本同步到智能体草稿（docs/15 RS-13）：只改 system_prompt 与 prompt_template_version，不发布、不动线上。
+
+    未绑定该模板 400「未绑定该模板」；已是最新版本直接成功、不改动（幂等）；
+    缺必填变量 400 并列出缺失名（用智能体自己的 prompt_variables）。每次实际改动写 update 审计。
+    """
+    a = db.get(Agent, agent_id)
+    if a is None:
+        raise BizError(404, "智能体不存在")
+    if a.prompt_template_id != template.id:
+        raise BizError(400, "未绑定该模板")
+    if a.prompt_template_version == template.version:
+        return
+    text = _render_template_prompt(template, a.prompt_variables or {})
+    from_version = a.prompt_template_version
+    a.system_prompt = text
+    a.prompt_template_version = template.version
+    db.flush()
+    # 草稿改动与审计同一次提交（record_audit 自带 commit）：审计失败时这条随事务回滚、进失败清单，草稿不会被悄悄改掉
+    record_audit(db, user, "update", "agent", a.id, detail={
+        "synced_template": template.id, "from_version": from_version, "to_version": template.version,
+    })
 
 
 def inline_snapshot(db: Session, data: AgentIn) -> dict:

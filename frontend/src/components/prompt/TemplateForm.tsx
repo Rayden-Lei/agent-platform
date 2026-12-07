@@ -11,10 +11,10 @@ import { errorText } from '../../utils/errors'
 // 模板新增 / 编辑：字段多、正文长、还带一张变量表 —— 用抽屉（整高、正文滚动、按钮常驻），不用弹窗。
 // 内容里用 {{变量名}} 引用变量；引用未声明的变量后端 400，声明了没用到的保存后提示。
 interface Props { open: boolean; editing: PromptTemplateRow | null; onClose: () => void; onSaved: () => void }
-interface FormValues { name: string; description?: string; content: string; variables: VarRow[] }
+interface FormValues { name: string; description?: string; content: string; variables: VarRow[]; change_note: string }
 
 export default function TemplateForm({ open, editing, onClose, onSaved }: Props) {
-  const [values, setValues] = useState<FormValues>({ name: '', description: '', content: '', variables: [] })
+  const [values, setValues] = useState<FormValues>({ name: '', description: '', content: '', variables: [], change_note: '' })
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -22,8 +22,8 @@ export default function TemplateForm({ open, editing, onClose, onSaved }: Props)
     if (!open) return
     setError(null)
     setValues(editing
-      ? { name: editing.name, description: editing.description || '', content: editing.content || '', variables: rowsFromVariables(editing.variables) }
-      : { name: '', description: '', content: '', variables: [] })
+      ? { name: editing.name, description: editing.description || '', content: editing.content || '', variables: rowsFromVariables(editing.variables), change_note: '' }
+      : { name: '', description: '', content: '', variables: [], change_note: '' })
   }, [open, editing])
 
   const set = <K extends keyof FormValues>(key: K, v: FormValues[K]) => setValues((s) => ({ ...s, [key]: v }))
@@ -36,6 +36,7 @@ export default function TemplateForm({ open, editing, onClose, onSaved }: Props)
       description: values.description || '',
       content: values.content,
       variables: variablesFromRows(values.variables || []),
+      change_note: values.change_note.trim() || undefined,
     }
     setSubmitting(true)
     try {
@@ -87,6 +88,14 @@ export default function TemplateForm({ open, editing, onClose, onSaved }: Props)
           />
           <p className="m-0 text-[12px] text-muted-foreground">用 {'{{变量名}}'} 引用下方声明的变量；内容或变量变化会自动升版本，绑定的智能体重新保存草稿并发布后才用到新版</p>
         </div>
+
+        {editing && (
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="tpl-change-note">变更说明（可选）</Label>
+            <Input id="tpl-change-note" value={values.change_note} maxLength={500} onChange={(e) => set('change_note', e.target.value)} placeholder="为什么改？例如：补充退款政策" />
+            <p className="m-0 text-[12px] text-muted-foreground">改了内容或变量时记入新版本；只改名称 / 描述不会升版本，说明会被忽略</p>
+          </div>
+        )}
 
         <div className="flex flex-col gap-1.5">
           <Label>变量声明（最多 30 个）</Label>

@@ -109,6 +109,8 @@ class PromptTemplateVersion(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     variables: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    # 本次升版本时的变更说明（docs/15 RS-13）；只改名称 / 描述不升版本，不写说明
+    change_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
 

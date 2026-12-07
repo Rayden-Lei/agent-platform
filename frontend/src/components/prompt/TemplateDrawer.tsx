@@ -1,18 +1,14 @@
 import type { ReactNode } from 'react'
 import { cn } from 'cn'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/tooltip'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import { Skeleton } from '@/components/shadcn/skeleton'
 import { getPromptTemplate, getPromptTemplateAgents, type PromptTemplateRow } from '../../api'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
-import Badge from '../ui/Badge'
 import ErrorState from '../common/ErrorState'
-import ResourceLink from '../common/ResourceLink'
-import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
-import EmptyState from '../common/EmptyState'
+import TemplateAgentsTab from './TemplateAgentsTab'
 import TemplateVersionsTab from './TemplateVersionsTab'
 import TemplateRenderTab from './TemplateRenderTab'
 
@@ -107,25 +103,7 @@ export default function TemplateDrawer({ template, onClose, onEdit, onChanged }:
           </TabsContent>
 
           <TabsContent value="agents">
-            {agents.error ? <ErrorState compact message={agents.error} onRetry={() => agents.reload()} /> : agents.data?.length ? (
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[12.5px] text-muted-foreground">智能体保存草稿时按模板当前版本渲染；标"旧版"的要重新保存草稿并发布，才用到当前 v{t.version}。</span>
-                {agents.data.map((a) => (
-                  <span key={a.id} className="flex flex-wrap items-center gap-1.5">
-                    <ResourceLink type="agent" id={a.id} name={a.name} showIcon /> <StatusTag domain="agent" value={a.status} />
-                    {a.prompt_template_version !== null && <Badge>v{a.prompt_template_version}</Badge>}
-                    {a.outdated && (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span><Badge tone="warning">旧版</Badge></span>
-                        </TooltipTrigger>
-                        <TooltipContent>草稿用的是旧模板版本，重新保存草稿并发布后生效</TooltipContent>
-                      </Tooltip>
-                    )}
-                  </span>
-                ))}
-              </div>
-            ) : <EmptyState description="没有智能体绑定该模板；在智能体表单里打开「使用模板」即可" />}
+            <TemplateAgentsTab template={t} agents={agents.data} error={agents.error} onReload={() => { agents.reload(); onChanged() }} />
           </TabsContent>
 
           <TabsContent value="render">
