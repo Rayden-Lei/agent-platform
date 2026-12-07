@@ -82,9 +82,10 @@ export function usePagedList<T = any>(
   // 上一次触发加载时的筛选 / 排序组合：只有它变了才回到第 1 页，其余情况（挂载、effect 重跑）沿用当前页
   const lastTrigger = useRef(triggerKey)
 
-  const load = useCallback(async (p: number, ps: number) => {
+  // silent：轮询用的静默刷新 —— 不切加载态（不闪）、失败不弹 toast（每 3 秒一条会刷屏），错误照样写进 error
+  const load = useCallback(async (p: number, ps: number, opts?: { silent?: boolean }) => {
     const mine = ++seq.current
-    setLoading(true)
+    if (!opts?.silent) setLoading(true)
     try {
       const res = await fetcherRef.current({ page: p, page_size: ps, ...(filters ?? {}), sort: sort.field, order: sort.field ? sort.order : undefined })
       if (mine !== seq.current) return // 已有更新的请求发出，本次为过期响应，直接丢弃
@@ -113,7 +114,7 @@ export function usePagedList<T = any>(
       if (mine !== seq.current) return
       const text = errorText(e, fallbackText)
       setError(text)
-      toast.error(text)
+      if (!opts?.silent) toast.error(text)
     } finally {
       if (mine === seq.current) setLoading(false)
     }
@@ -147,10 +148,13 @@ export function usePagedList<T = any>(
 
   // 手动刷新：沿用当前页码与每页条数重新请求
   const reload = useCallback(() => load(page, pageSize), [load, page, pageSize])
+  // 轮询刷新：同上，但不闪加载态、失败不弹提示（单独一个函数而不是给 reload 加参数：
+  // reload 常被直接当 onClick / onRetry 传下去，事件对象会被误当成参数）
+  const reloadSilently = useCallback(() => load(page, pageSize, { silent: true }), [load, page, pageSize])
   const clearSelection = useCallback(() => setSelectedKeys([]), [])
 
   // items 当前页数据 / total 总条数 / load 指定页码加载 / reload 原地刷新 / error 失败文案
   // emptyText 必须一起返回：传了却没返回，调用方写了带操作按钮的空态也永远不显示
   // （2026-11-08 前它是死参数，向量模型页因此只剩裸的"暂无数据"，新用户找不到创建入口）。
-  return { items, total, page, pageSize, loading, error, sort, setSort, selectedKeys, setSelectedKeys, clearSelection, load, reload, emptyText }
+  return { items, total, page, pageSize, loading, error, sort, setSort, selectedKeys, setSelectedKeys, clearSelection, load, reload, reloadSilently, emptyText }
 }

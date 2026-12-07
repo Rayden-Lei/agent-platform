@@ -16,6 +16,7 @@ const AgentEditor = lazy(() => import('./pages/AgentEditor'))
 const Chat = lazy(() => import('./pages/Chat'))
 const KnowledgeBases = lazy(() => import('./pages/KnowledgeBases'))
 const KbDetail = lazy(() => import('./pages/KbDetail'))
+const KbDocumentDetail = lazy(() => import('./pages/KbDocumentDetail'))
 const Workflows = lazy(() => import('./pages/Workflows'))
 const WorkflowDetail = lazy(() => import('./pages/WorkflowDetail'))
 const WorkflowEditor = lazy(() => import('./pages/WorkflowEditor'))
@@ -66,6 +67,8 @@ export default function App() {
         <Route path="llm-logs" element={<LlmLogs />} />
         <Route path="knowledge-bases" element={<KnowledgeBases />} />
         <Route path="knowledge-bases/:id" element={<KbDetail />} />
+        {/* 文档二级页（docs/15 KB-04，D-01）：文档启停、下载原文件与切片的人工维护 */}
+        <Route path="knowledge-bases/:id/documents/:docId" element={<KbDocumentDetail />} />
         <Route path="workflows" element={<Workflows />} />
         <Route path="workflows/:id" element={<WorkflowDetail />} />
         {/* 新建与编辑共用同一个工作流编辑器页面，通过是否有 :id 区分 */}

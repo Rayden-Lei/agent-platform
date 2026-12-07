@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { FileText, Play, RotateCw, Settings, Upload } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
@@ -22,7 +22,6 @@ import DataTable, { type DataColumn } from '../table/DataTable'
 import Button from '../ui/Button'
 import Badge from '../ui/Badge'
 import InlineConfirm from '../ui/InlineConfirm'
-import ChunkDrawer from './ChunkDrawer'
 import RebuildNotice from './RebuildNotice'
 import { PROCESSING_STATUSES, docProgress, humanSeconds } from './docProgress'
 import { errorText } from '../../utils/errors'
@@ -108,8 +107,8 @@ function StatusCell({ doc }: { doc: DocumentRow }) {
 const canResume = (doc: DocumentRow) => doc.status === 'failed' || docProgress(doc).stalled
 
 export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
+  const navigate = useNavigate()
   const [filters, setFilters, resetFilters] = useQueryState(DOC_FILTER_DEFAULTS)
-  const [chunkDoc, setChunkDoc] = useState<DocumentRow | null>(null)
   const [uploading, setUploading] = useState<{ name: string; percent: number } | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const list = usePagedList<DocumentRow>((params) => listDocs(kbId, params), { filters, pageSize: 10, selectable: true, syncUrl: true })
@@ -119,7 +118,8 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
   const wasProcessing = useRef(false)
   const batch = useBatchAction(() => { list.clearSelection(); list.reload(); rebuild.reload(true); onChanged?.() })
   const processing = list.items.some((d) => PROCESSING.has(d.status))
-  const reloadList = list.reload
+  // 轮询用静默刷新：不闪加载态，接口持续失败时也不会每 3 秒弹一条提示（错误留在表格的错误占位里）
+  const reloadList = list.reloadSilently
   const reloadRebuild = rebuild.reload
 
   useEffect(() => {
@@ -157,12 +157,27 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
   const empty = <EmptyState description={filters.status || filters.q || filters.needs_rebuild ? '没有匹配的文档' : '还没有文档，点右上角上传（PDF / Word / Markdown / TXT）'} />
 
   const columns: DataColumn<DocumentRow>[] = [
-    { key: 'name', header: '文件名', primary: true, sortable: true, width: 220, cell: (d) => <span className="block truncate font-medium">{d.name}</span> },
+    {
+      key: 'name', header: '文件名', primary: true, sortable: true, width: 220,
+      // 文档名进二级页（docs/15 KB-04）：切片的人工维护都在那里，不再用抽屉
+      cell: (d) => (
+        <span className="flex items-center gap-1.5">
+          <Link to={`/knowledge-bases/${kbId}/documents/${d.id}`} className="block truncate font-medium hover:text-primary hover:underline" onClick={(e) => e.stopPropagation()}>{d.name}</Link>
+          {!d.is_enabled && <Badge tone="neutral">已停用</Badge>}
+        </span>
+      ),
+    },
     { key: 'file_type', header: '类型', width: 80, hideOnMobile: true, cell: (d) => d.file_type.toUpperCase() },
     { key: 'status', header: '状态 / 进度', sortable: true, width: 260, cell: (d) => <StatusCell doc={d} /> },
     {
-      key: 'chunk_count', header: '切片', width: 110, align: 'right', sortable: true, hideOnMobile: true,
-      cell: (d) => (d.chunk_total && d.chunk_total !== d.chunk_count ? `${d.chunk_count.toLocaleString()} / ${d.chunk_total.toLocaleString()}` : d.chunk_count.toLocaleString()),
+      key: 'chunk_count', header: '切片', width: 160, align: 'right', sortable: true, hideOnMobile: true,
+      // chunk_count 只算解析产物（进度按它算），人工新增的单独标出来
+      cell: (d) => (
+        <span className="whitespace-nowrap">
+          {d.chunk_total && d.chunk_total !== d.chunk_count ? `${d.chunk_count.toLocaleString()} / ${d.chunk_total.toLocaleString()}` : d.chunk_count.toLocaleString()}
+          <span className="text-muted-foreground">（人工 {d.manual_chunk_count.toLocaleString()}）</span>
+        </span>
+      ),
     },
     {
       key: 'error', header: '失败原因', hideOnMobile: true,
@@ -180,7 +195,8 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
       key: 'actions', header: '操作', width: 330, pinRight: true,
       cell: (d) => (
         <span className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          <Button size="sm" variant="secondary" icon={<FileText className="size-3.5" />} disabled={d.status !== 'ready'} onClick={() => setChunkDoc(d)}>切片</Button>
+          {/* 进文档二级页看切片（docs/15 KB-04）：处理中的文档只读，页面里会提示 */}
+          <Button size="sm" variant="secondary" icon={<FileText className="size-3.5" />} onClick={() => navigate(`/knowledge-bases/${kbId}/documents/${d.id}`)}>切片</Button>
           {canResume(d) && (
             <InlineConfirm message={`从已入库的第 ${d.chunk_count.toLocaleString()} 片接着处理（切片参数没变时不重来）？`} onConfirm={() => act(() => resumeDoc(kbId, d.id), '已排队继续处理', '继续处理失败')}>
               <Button size="sm" variant="primary" icon={<Play className="size-3.5" />}>继续处理</Button>
@@ -273,7 +289,6 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
         onSelectionChange={list.setSelectedKeys}
       />
 
-      <ChunkDrawer kbId={kbId} doc={chunkDoc} onClose={() => setChunkDoc(null)} />
       <BatchResultModal result={batch.result} onClose={batch.closeResult} nameOf={(id) => list.items.find((d) => d.id === id)?.name} />
     </div>
   )

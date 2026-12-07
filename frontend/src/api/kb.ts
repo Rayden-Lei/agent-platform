@@ -52,6 +52,10 @@ export interface DocumentRow {
   status: DocumentStatus | string
   chunk_count: number // 已入库切片数，处理中逐批递增
   chunk_total: number | null // 分片后确定的计划切片总数；解析阶段为空
+  // 文档启停（docs/15 KB-04）：停用后整篇切片不参与检索，切片与处理进度保留
+  is_enabled: boolean
+  // 人工新增的切片数：chunk_count 只算解析产物（处理进度按它算），人工的单独给
+  manual_chunk_count: number
   error: string | null
   created_at: string | null
   processing_started_at: string | null // 开始向量化入库的时间
@@ -60,7 +64,28 @@ export interface DocumentRow {
   resume_offset: number // 本次处理从第几片接着做（续处理时非 0）
   processing_node: string | null // 负责处理的后端节点（主机名）
 }
-export interface ChunkRow { id: number; content: string; meta: Record<string, unknown>; token_count: number }
+// 切片来源：parsed 是解析产物（重新解析 / 续处理会重建），manual 是人工新增（重建时保留，D-29）
+export type ChunkSource = 'parsed' | 'manual'
+export interface ChunkRow {
+  id: number
+  content: string
+  // meta 里除解析定位（index / page / sheet / row / heading / table）外还有入库时的向量后端快照
+  meta: Record<string, unknown>
+  token_count: number
+  is_enabled: boolean
+  source: ChunkSource | string
+  created_at: string | null
+  updated_at: string | null
+  updated_by: number | null
+  updated_by_username: string | null
+}
+// 切片列表：在分页结构上额外带文档维度信息，方便页面直接展示所属文档
+export interface ChunkPage extends Page<ChunkRow> { doc_id: number; doc_name: string }
+export interface ChunkInput { content: string }
+export interface ChunkUpdateInput { content?: string; is_enabled?: boolean }
+export type ChunkBatchAction = 'enable' | 'disable' | 'delete'
+// 新增 / 编辑切片的响应：embedding_degraded 为真表示向量服务降级成了 hash 向量，语义检索效果会变差
+export interface ChunkSaved extends ChunkRow { embedding_degraded?: boolean }
 export interface SearchHit {
   content: string
   score: number
@@ -118,6 +143,14 @@ export const deleteDoc = (kbId: number, docId: number) => del(`/knowledge-bases/
 export const resumeDoc = (kbId: number, docId: number) => post<{ id: number; status: string; chunk_count: number; chunk_total: number | null }>(`/knowledge-bases/${kbId}/documents/${docId}/resume`)
 export const reprocessDoc = (kbId: number, docId: number) => post<{ id: number; status: string }>(`/knowledge-bases/${kbId}/documents/${docId}/reprocess`)
 export const batchDocs = (kbId: number, ids: number[], action: 'delete' | 'reprocess') => batchAction(`/knowledge-bases/${kbId}/documents`, ids, action)
+// 单篇文档详情：与列表项同形（含 is_enabled、manual_chunk_count），给文档二级页用
+export const getDoc = (kbId: number, docId: number) => get<DocumentRow>(`/knowledge-bases/${kbId}/documents/${docId}`)
+// 文档启停：停用后整篇不参与检索，切片与处理进度保留
+export const updateDocEnabled = (kbId: number, docId: number, isEnabled: boolean) =>
+  put<DocumentRow>(`/knowledge-bases/${kbId}/documents/${docId}`, { is_enabled: isEnabled })
+// 下载原文件：文件名由服务端 Content-Disposition 给出，本地兜底名用文档名
+export const downloadDoc = (kbId: number, docId: number, filename: string) =>
+  downloadFile(`/knowledge-bases/${kbId}/documents/${docId}/download`, filename)
 // 需要重建的切片（docs/04 知识库一节）：degraded 入库时降级成 hash 向量；other_dim 不在本库当前维度的列里（检索被排除）；
 // other_model 入库时的模型名与当前绑定的不同。文档列表带 needs_rebuild=true 列出涉及的文档，重建 = 批量重新解析
 export interface KbRebuildStatus {
@@ -128,9 +161,20 @@ export interface KbRebuildStatus {
 }
 export const getKbRebuildStatus = (kbId: number) => get<KbRebuildStatus>(`/knowledge-bases/${kbId}/rebuild-status`)
 export const searchKB = (kbId: number, data: { query: string; top_k?: number; debug?: boolean }) => post<{ items: SearchHit[]; stats?: SearchStats }>(`/knowledge-bases/${kbId}/search`, data)
-// 切片列表：在分页结构上额外带文档维度信息，方便页面直接展示所属文档
+// 切片列表：服务端分页，可按正文、启停、来源筛选（q 按字面量匹配，最长 200）
 export const listDocChunks = (kbId: number, docId: number, params?: PageQuery) =>
-  get<Page<ChunkRow> & { doc_id: number; doc_name: string }>(`/knowledge-bases/${kbId}/documents/${docId}/chunks`, params)
+  get<ChunkPage>(`/knowledge-bases/${kbId}/documents/${docId}/chunks`, params)
+// 人工新增切片：去空白后 1～8000 字；文档处理中 400
+export const createChunk = (kbId: number, docId: number, data: ChunkInput) =>
+  post<ChunkSaved>(`/knowledge-bases/${kbId}/documents/${docId}/chunks`, data)
+// 编辑切片：content 变化才重算向量，is_enabled 只改启停（至少给一个）
+export const updateChunk = (kbId: number, docId: number, chunkId: number, data: ChunkUpdateInput) =>
+  put<ChunkSaved>(`/knowledge-bases/${kbId}/documents/${docId}/chunks/${chunkId}`, data)
+export const deleteChunk = (kbId: number, docId: number, chunkId: number) =>
+  del(`/knowledge-bases/${kbId}/documents/${docId}/chunks/${chunkId}`)
+// 批量启用 / 停用 / 删除：逐条独立执行，返回成功与失败清单
+export const batchChunks = (kbId: number, docId: number, ids: number[], action: ChunkBatchAction) =>
+  batchAction(`/knowledge-bases/${kbId}/documents/${docId}/chunks`, ids, action)
 
 // 知识库导出（docs/15 KB-16）：把一个库的全部切片导出成 CSV / JSONL（服务端按整个库生成，不是当前页）。
 // 文件名与后端 Content-Disposition 同格式：kb-<id>-YYYYMMDD.csv / .jsonl（后端按 UTC 日期取，这里也用 UTC，

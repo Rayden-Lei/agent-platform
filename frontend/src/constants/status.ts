@@ -3,6 +3,7 @@
 export type StatusDomain =
   | 'run' | 'runType' | 'runSource' | 'agent' | 'workflow' | 'document' | 'enabled' | 'role'
   | 'toolType' | 'auditAction' | 'auditResource' | 'breaker' | 'nodeStatus' | 'provider' | 'visibility' | 'thinking'
+  | 'chunkSource'
 
 export interface StatusMeta { label: string; color: string }
 
@@ -33,6 +34,8 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     failed: { label: '失败', color: 'error' },
   },
   enabled: { true: { label: '启用', color: 'success' }, false: { label: '停用', color: 'default' } },
+  // 切片来源（docs/15 KB-04）：解析产物会随重新解析重建，人工新增的在重建时保留（D-29）
+  chunkSource: { parsed: { label: '解析', color: 'blue' }, manual: { label: '人工', color: 'purple' } },
   role: { admin: { label: '管理员', color: 'red' }, developer: { label: '开发者', color: 'blue' }, caller: { label: '调用者', color: 'default' } },
   // MCP 工具（docs/17 §5）是从外部服务器同步来的，与内置、HTTP 并列成第三种来源
   toolType: { builtin: { label: '内置', color: 'blue' }, http: { label: 'HTTP', color: 'green' }, mcp: { label: 'MCP', color: 'purple' } },
@@ -74,6 +77,8 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     run_now: { label: '立即执行', color: 'cyan' },
     // 服务端导出（运行记录、知识库、审计日志）：导出的是可能含对话原文的批量数据，必须留痕
     export: { label: '导出', color: 'cyan' },
+    // 下载文档原文件（docs/15 KB-04）
+    download: { label: '下载', color: 'cyan' },
   },
   auditResource: {
     auth: { label: '登录', color: 'default' },
@@ -84,6 +89,8 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     api_key: { label: 'API Key', color: 'default' },
     knowledge_base: { label: '知识库', color: 'default' },
     document: { label: '文档', color: 'default' },
+    // 切片的人工增删改（docs/15 KB-04）
+    document_chunk: { label: '切片', color: 'default' },
     workflow: { label: '工作流', color: 'default' },
     tool: { label: '工具', color: 'default' },
     skill: { label: '技能', color: 'default' },
