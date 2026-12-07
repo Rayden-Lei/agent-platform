@@ -75,8 +75,11 @@ def _versions(workflow_id: int) -> list[int]:
 
 
 def _save(client, headers, workflow_id: int, graph: dict, name: str | None = None):
+    """保存草稿要带读到的 updated_at（乐观锁，docs/15 D-11）：不带的请求服务端一律 422。"""
+    current = client.get(f"/api/v1/workflows/{workflow_id}", headers=headers).json()
     return client.put(f"/api/v1/workflows/{workflow_id}", headers=headers,
-                      json={"name": name or f"pytest-wfp-{_uid()}", "description": "", "graph": graph})
+                      json={"name": name or f"pytest-wfp-{_uid()}", "description": "", "graph": graph,
+                            "expected_updated_at": current["updated_at"]})
 
 
 def _run(client, headers, workflow_id: int) -> dict:

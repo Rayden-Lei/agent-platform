@@ -9,6 +9,12 @@ const NEW_NAME = '未命名工作流'
 
 export interface PublishState { publishedVersion: number | null; hasUnpublished: boolean; draftVersion: number }
 
+export interface DraftStamp {
+  /** 读到的 workflows.updated_at，原样回传给保存接口（乐观锁，docs/15 D-11）。
+   *  必须是**原样字符串**：服务端给的是带时区带微秒的时间，重新序列化会丢微秒导致永远 409。 */
+  updatedAt: string | null
+}
+
 // 编辑器里"正在编辑的那份工作流"：名称 / 描述 / 画布节点与连线、线上版本状态、加载失败原因，
 // 以及未保存标记（与最近一次加载 / 保存的基线比较）。从 WorkflowEditor 拆出（2026-11-29，主文件超 300 行）。
 // 节点摘要的派生在下方 useNodeDetails：它要等 useNodeOptions 的数据，而 useNodeOptions 又要读这里的节点。
@@ -21,9 +27,14 @@ export function useWorkflowDraft(id: string | undefined) {
   const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdgeType>([])
   // 发布状态（FR-075）：编辑的是草稿，保存≠发布。头部据此提示「有未发布改动」
   const [publishState, setPublishState] = useState<PublishState>({ publishedVersion: null, hasUnpublished: false, draftVersion: 0 })
+  // 服务端的 updated_at（乐观锁用的前置版本）：保存成功 / 发布 / 恢复版本后都要换成新的
+  const [stamp, setStamp] = useState<DraftStamp>({ updatedAt: null })
   const [loadError, setLoadError] = useState<string | null>(null)
   const setDirty = useUnsaved((s) => s.setDirty)
   const baseline = useRef<string | null>(null)
+  // 重新加载的计数：保存遇到 409（被别人改过）后，用户选择"重新加载"就把它 +1，
+  // 触发下面的加载 effect 重跑，把库里的最新草稿拉回来（放弃本地修改）。
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     if (isNew) {
@@ -44,8 +55,12 @@ export function useWorkflowDraft(id: string | undefined) {
       setEdges(es)
       baseline.current = JSON.stringify({ name: wf.name, description: wf.description || '', graph: toGraph(ns, es) })
       setPublishState({ publishedVersion: wf.published_version, hasUnpublished: wf.has_unpublished_changes, draftVersion: wf.version })
+      setStamp({ updatedAt: wf.updated_at })
+      setLoadError(null)
+      // 重新加载后本地内容即库里的内容：清掉未保存标记（用户明确选择了放弃本地修改）
+      setDirty(false)
     }).catch((e) => { setLoadError(errorText(e, '加载工作流失败')) })
-  }, [id, isNew, setNodes, setEdges])
+  }, [id, isNew, setNodes, setEdges, reloadKey, setDirty])
 
   // 名称 / 描述 / 画布任一变化与基线不同即视为未保存；离开编辑器时清掉标记。
   // 有节点表单校验不过时也算未保存：坏值没写进 config，但离开会丢掉用户正在改的原文
@@ -61,10 +76,13 @@ export function useWorkflowDraft(id: string | undefined) {
     setDirty(false)
   }, [setDirty])
 
+  // 重新加载草稿：放弃本地修改，把库里的最新一版拉回来（409 冲突后的出路）
+  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+
   return {
     isNew, name, setName, description, setDescription,
     nodes, setNodes, onNodesChange, edges, setEdges, onEdgesChange,
-    publishState, setPublishState, loadError, markSaved,
+    publishState, setPublishState, loadError, markSaved, stamp, setStamp, reload,
   }
 }
 

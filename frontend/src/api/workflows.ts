@@ -29,6 +29,19 @@ export interface WorkflowDetail extends WorkflowRow {
   schedules: { id: number; name: string; cron: string; is_enabled: boolean; last_run_at: string | null }[]
 }
 export interface WorkflowInput { name: string; description?: string; graph: WorkflowGraph }
+// 更新草稿要带读到的 updated_at（乐观锁，docs/15 D-11）：与库中不一致 409「已被他人修改」，
+// 防止两个人同时编辑互相覆盖。**原样回传**服务端给的字符串（带时区带微秒，重新序列化会丢微秒导致永远 409）。
+export interface WorkflowUpdateInput extends WorkflowInput { expected_updated_at: string }
+// 检查清单的一条问题（docs/15 WF-03）：node_id 存在的项可点过去定位到节点；edge 是悬空连线的两端
+export interface WorkflowIssue {
+  code: string
+  level: 'error' | 'warning'
+  message: string
+  node_id?: string
+  edge?: { from: string; to: string }
+}
+// 图校验结果：结构错误也放在 errors 里（code=structure）；warning 不拦发布与试运行
+export interface WorkflowValidateResult { errors: WorkflowIssue[]; warnings: WorkflowIssue[] }
 // 开始 / 结束节点的输入输出声明（docs/15 WF-04）：运行弹窗、定时任务表单按它生成表单项，
 // 变量没有默认值即必填；引用写法 {{start.变量名}} 在变量列表里统一提示
 export interface WorkflowVariableDecl { name: string; type: 'text' | 'number' | 'integer' | 'boolean'; description: string; default: unknown; required: boolean }
@@ -63,7 +76,9 @@ export const listWorkflows = (params?: PageQuery) => get<Page<WorkflowRow>>('/wo
 export const getWorkflow = (id: number) => get<WorkflowDetail>(`/workflows/${id}`)
 export const createWorkflow = (data: WorkflowInput) => post<WorkflowRow>('/workflows', data)
 // 保存只改草稿；要让改动对外生效（运行 / 对话 / 定时任务 / API Key）必须再调 publishWorkflow
-export const updateWorkflow = (id: number, data: WorkflowInput) => put<WorkflowRow>(`/workflows/${id}`, data)
+export const updateWorkflow = (id: number, data: WorkflowUpdateInput) => put<WorkflowRow>(`/workflows/${id}`, data)
+// 图完整性检查（docs/15 WF-03）：只校验不落库，编辑器的检查清单用它
+export const validateWorkflow = (graph: WorkflowGraph) => post<WorkflowValidateResult>('/workflows/validate', { graph })
 export const deleteWorkflow = (id: number) => del(`/workflows/${id}`)
 export const duplicateWorkflow = (id: number) => post<WorkflowRow>(`/workflows/${id}/duplicate`)
 export const batchWorkflows = (ids: number[]) => batchAction('/workflows', ids, 'delete')

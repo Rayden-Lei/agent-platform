@@ -112,6 +112,8 @@ def test_workflow_lifecycle_is_audited(client, auth_headers):
 
     upd = client.put(f"/api/v1/workflows/{wf_id}", headers=auth_headers, json={
         "name": name + "-v2", "description": "", "graph": _graph(),
+        # 保存要带读到的 updated_at（乐观锁，docs/15 D-11）
+        "expected_updated_at": client.get(f"/api/v1/workflows/{wf_id}", headers=auth_headers).json()["updated_at"],
     })
     assert upd.status_code == 200, upd.text
     updated = _audits(client, auth_headers, "workflow", wf_id, "update")

@@ -155,7 +155,10 @@ def test_updating_to_invalid_graph_returns_400(client, auth_headers):
     wf = client.post("/api/v1/workflows", headers=auth_headers, json={"name": "pytest-parallel-upd", "description": "", "graph": _parallel_graph([_code("a", "result = 1")], [_code("b", "result = 2")])})
     assert wf.status_code == 200, wf.text
     try:
-        r = client.put(f"/api/v1/workflows/{wf.json()['id']}", headers=auth_headers, json={"name": "x", "description": "", "graph": _single_branch()})
+        current = client.get(f"/api/v1/workflows/{wf.json()['id']}", headers=auth_headers).json()
+        r = client.put(f"/api/v1/workflows/{wf.json()['id']}", headers=auth_headers,
+                       json={"name": "x", "description": "", "graph": _single_branch(),
+                             "expected_updated_at": current["updated_at"]})
         assert r.status_code == 400 and "至少需要 2 条分支" in r.json()["detail"]
     finally:
         client.delete(f"/api/v1/workflows/{wf.json()['id']}", headers=auth_headers)

@@ -9,6 +9,11 @@ from collections import defaultdict
 # 分支是线性链，只允许这五类节点；condition / loop / human_review / parallel / join 都会改变控制流，不进分支
 BRANCH_ALLOWED_TYPES = {"agent", "tool", "kb_retrieval", "code", "http"}
 
+# 图规模上限：编辑器里画的图远小于这个数。规则大多是"节点 × 连线"的遍历，
+# 不设上限时一个手写的超大请求就能把一次校验（以及保存、发布）跑满 CPU
+MAX_GRAPH_NODES = 500
+MAX_GRAPH_EDGES = 2000
+
 
 def _index(graph: dict) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, list[str]]]:
     nodes = {n["id"]: n for n in (graph.get("nodes") or []) if n.get("id")}
@@ -168,12 +173,60 @@ def _validate_branch_edges(graph: dict) -> list[str]:
     return errors
 
 
+def _is_ref(value) -> bool:
+    """节点 id / 连线端点能当字典键用：缺省，或字符串 / 整数（存量图里有整数 id）。"""
+    return value is None or (isinstance(value, (str, int)) and not isinstance(value, bool))
+
+
+def graph_shape_errors(graph) -> list[str]:
+    """图的基本形状：nodes / edges 是数组且每项是对象、节点 config 是对象、id 与端点可作键、规模不超上限。
+
+    其余规则都假定形状正确（直接取 node["config"].get(...)、拿 id 当字典键）：直接调接口传来的畸形数据
+    曾让保存与校验接口 500。形状不对时调用方只报这里的错误、不再往下跑，得到 400 而不是 500。
+    """
+    if not isinstance(graph, dict):
+        return ["图必须是对象"]
+    nodes, edges = graph.get("nodes"), graph.get("edges")
+    errors = [f"{name} 必须是数组" for name, value in (("nodes", nodes), ("edges", edges))
+              if value is not None and not isinstance(value, list)]
+    if errors:
+        return errors
+    nodes, edges = nodes or [], edges or []
+    if len(nodes) > MAX_GRAPH_NODES:
+        return [f"节点数 {len(nodes)} 超过上限 {MAX_GRAPH_NODES}"]
+    if len(edges) > MAX_GRAPH_EDGES:
+        return [f"连线数 {len(edges)} 超过上限 {MAX_GRAPH_EDGES}"]
+    for i, node in enumerate(nodes, start=1):
+        if not isinstance(node, dict):
+            errors.append(f"第 {i} 个节点必须是对象")
+        elif not _is_ref(node.get("id")):
+            errors.append(f"第 {i} 个节点的 id 必须是字符串")
+        elif node.get("config") is not None and not isinstance(node["config"], dict):
+            errors.append(f"节点 {node.get('id') or i} 的 config 必须是对象")
+    for i, edge in enumerate(edges, start=1):
+        if not isinstance(edge, dict):
+            errors.append(f"第 {i} 条连线必须是对象")
+        elif not (_is_ref(edge.get("from")) and _is_ref(edge.get("to"))):
+            errors.append(f"第 {i} 条连线的 from / to 必须是节点 id")
+    return errors
+
+
 def validate_graph(graph: dict) -> list[str]:
-    """返回错误文本列表（空列表即通过），规则见 11-差距补齐PRD 4.5.3。"""
+    """返回错误文本列表（空列表即通过），规则见 11-差距补齐PRD 4.5.3。形状不对时只返回形状错误。"""
+    shape = graph_shape_errors(graph)
+    if shape:
+        return shape
     errors: list[str] = []
     errors.extend(_validate_io_declarations(graph))
     errors.extend(_validate_loop_and_condition_config(graph))
     errors.extend(_validate_branch_edges(graph))
+    errors.extend(_validate_parallel_structure(graph))
+    return errors
+
+
+def _validate_parallel_structure(graph: dict) -> list[str]:
+    """并行 / 汇聚的结构规则（原有 validate_graph 的一部分，拆出来只为让完整性检查独立）。"""
+    errors: list[str] = []
     nodes, in_edges, branches = _branches(graph)
     tail_owner: dict[str, str] = {}  # 分支末节点 id → 所属 parallel id，供汇聚节点入边校验
     for pid, chains in branches.items():
@@ -201,6 +254,140 @@ def validate_graph(graph: dict) -> list[str]:
         if len(preds) < 2 or None in owners or len(owners) != 1:
             errors.append(f"汇聚节点 {jid} 的入边必须全部来自同一个并行节点且不少于 2 条")
     return errors
+
+
+# ===== 图完整性检查（docs/15 WF-03 / FR-076）=====
+#
+# 与 validate_graph 的分工：validate_graph 管**结构合法性**（并行汇聚、声明、分支值），
+# 保存草稿就拦；这里管**完整性**（有没有开始 / 结束节点、能不能走到、有没有填必填项），
+# 草稿允许半成品（半成品草稿要能存），但发布与试运行必须拦。
+#
+# 纯函数：不查库。引用的智能体 / 工具 / 知识库是否还在、是否启用，要查库，放在服务层
+# （workflow_service.check_references），两边的结果合成一份清单。
+
+# 各节点类型的必填项（config 键以 NodeConfigForm.tsx 与 engine.py 实际读取的为准）。
+# 键名直接进错误文案（"缺少必填项 agent_id"），前端按它定位到节点。
+REQUIRED_CONFIG: dict[str, tuple[str, ...]] = {
+    "agent": ("agent_id",),
+    "tool": ("tool_name",),
+    "kb_retrieval": ("kb_id",),
+    "http": ("url",),
+    "code": ("code",),
+    "condition": ("expression",),
+}
+
+# 这些类型没有必填项（或必填项由别的规则管），列出只是为了读代码时一眼看到全貌
+_NO_REQUIRED = {"start", "end", "parallel", "join", "human_review"}
+
+
+def _item(code: str, level: str, message: str, node_id: str | None = None,
+          edge: dict | None = None) -> dict:
+    """一条检查结果。node_id / edge 为空时不带这两个键（前端按有没有 node_id 决定能不能定位）。"""
+    item: dict = {"code": code, "level": level, "message": message}
+    if node_id:
+        item["node_id"] = node_id
+    if edge:
+        item["edge"] = edge
+    return item
+
+
+def _reachable_from_starts(nodes: dict[str, dict], out_edges: dict[str, list[str]], start_ids: list[str]) -> set[str]:
+    """从所有开始节点出发能走到的节点集合。
+
+    允许有环（循环节点的回边形成环）：用 visited 集合防重复访问，走过就不再展开。
+    """
+    seen: set[str] = set()
+    stack = list(start_ids)
+    while stack:
+        current = stack.pop()
+        if current in seen or current not in nodes:
+            continue
+        seen.add(current)
+        stack.extend(out_edges.get(current) or [])
+    return seen
+
+
+def check_graph_completeness(graph: dict) -> list[dict]:
+    """图完整性检查（docs/15 WF-03）：返回问题清单，每项 {code, level, message, node_id?, edge?}。
+
+    level 为 "error"（必须修，发布 / 试运行会拦）或 "warning"（提示，不拦）。
+    纯函数、不查库：引用对象是否存在 / 是否启用由服务层查库后补 missing_reference。
+    形状不对（graph_shape_errors）时返回空清单：那些错误由 validate_graph 报，这里的规则无从判断。
+    """
+    if graph_shape_errors(graph or {}):
+        return []
+    items: list[dict] = []
+    nodes, out_edges, in_edges = _index(graph or {})
+    edges = (graph or {}).get("edges") or []
+
+    start_ids = [nid for nid, n in nodes.items() if n.get("type") == "start"]
+    end_ids = {nid for nid, n in nodes.items() if n.get("type") == "end"}
+
+    if not start_ids:
+        items.append(_item("no_start", "error", "图里没有开始节点，流程无法启动"))
+    if not end_ids:
+        items.append(_item("no_end", "error", "图里没有结束节点，流程没有出口"))
+
+    # 连线端点不存在：节点被删了但连线还在（前端会一起删，但接口直调 / 历史数据会留）
+    for e in edges:
+        src, dst = e.get("from"), e.get("to")
+        if src not in nodes or dst not in nodes:
+            missing = src if src not in nodes else dst
+            items.append(_item("dangling_edge", "error", f"连线指向不存在的节点（{missing}）",
+                               edge={"from": src, "to": dst}))
+
+    # 从开始节点走不到的节点：孤立的节点永远不会被执行
+    if start_ids:
+        reachable = _reachable_from_starts(nodes, out_edges, start_ids)
+        for nid, node in nodes.items():
+            if nid in reachable:
+                continue
+            items.append(_item("unreachable_node", "error",
+                               f"节点 {nid} 从开始节点走不到，永远不会被执行", node_id=nid))
+
+    # 各类型节点的必填项
+    for nid, node in nodes.items():
+        ntype = str(node.get("type") or "")
+        if ntype in _NO_REQUIRED:
+            continue
+        config = node.get("config") or {}
+        for key in REQUIRED_CONFIG.get(ntype, ()):  # 未在表里的类型不查必填（start/end/parallel/join 已排除）
+            value = config.get(key)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                items.append(_item("missing_required", "error",
+                                   f"{ntype} 节点 {nid} 缺少必填项 {key}", node_id=nid))
+        # 循环节点：次数与表达式都没有 = 循环体不会执行（引擎按 count 缺省 1 跑一次，仍要提示）
+        if ntype == "loop":
+            has_count = isinstance(config.get("count"), int) and not isinstance(config.get("count"), bool)
+            expr = config.get("expression")
+            has_expr = isinstance(expr, str) and bool(expr.strip())
+            if not has_count and not has_expr:
+                items.append(_item("missing_required", "error",
+                                   f"循环节点 {nid} 没有循环次数也没有循环条件", node_id=nid))
+
+    # 非结束节点没有任何出边：流程会在这里结束（可能是画漏了出口）
+    for nid, node in nodes.items():
+        if node.get("type") == "end":
+            continue
+        if not out_edges.get(nid):
+            items.append(_item("dead_end", "warning",
+                               f"节点 {nid} 没有任何出边，流程会在这里结束", node_id=nid))
+
+    # 少画的分支：条件节点没画 false、循环节点没画 exit —— 走到那个分支时流程直接结束。
+    # 循环节点的 loop 分支缺失已经是结构错误（validate_graph 会报"缺少 loop 分支"），
+    # 这里不再重复报一遍 warning —— 同一件事只说一次。
+    for nid, node in nodes.items():
+        ntype = node.get("type")
+        if ntype not in ("condition", "loop"):
+            continue
+        got = {edge_branch(e, ntype) for e in edges if e.get("from") == nid}
+        for value in BRANCH_VALUES[ntype][1]:
+            if value in got or (ntype == "loop" and value == "loop"):
+                continue
+            items.append(_item("missing_branch", "warning",
+                               f"{BRANCH_VALUES[ntype][0]} {nid} 没有画 {value} 分支，走到该分支时流程结束", node_id=nid))
+
+    return items
 
 
 def branch_predecessors(graph: dict) -> dict[str, str]:

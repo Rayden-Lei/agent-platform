@@ -13,7 +13,7 @@ from app.core.audit import record_audit
 from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.db.session import SessionLocal, rows_to_dict
-from app.db.models import ApiKey, Run, ScheduledJob, User, Workflow, WorkflowVersion
+from app.db.models import Agent, ApiKey, KnowledgeBase, Run, ScheduledJob, Tool, User, Workflow, WorkflowVersion
 from app.runtime.workflow_config import SNAPSHOT_FIELDS, load_version_config, normalize_snapshot, resolve_live_config, snapshot_of
 from app.services import api_key_service, run_service
 from app.workflow import cancel as workflow_cancel
@@ -21,7 +21,7 @@ from app.workflow import runner as workflow_runner
 from app.workflow.checkpointer import delete_thread_safely
 from app.workflow.engine import ReviewRejected, WorkflowState, build_workflow, review_verdict
 from app.workflow.io_contract import build_initial_state, end_outputs, start_variables
-from app.workflow.validation import validate_graph
+from app.workflow.validation import check_graph_completeness, graph_shape_errors, validate_graph
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,101 @@ def check_graph(graph: dict) -> None:
     errors = validate_graph(graph or {})
     if errors:
         raise BizError(400, "图校验失败：" + "；".join(errors))
+
+
+# ===== 图完整性检查（docs/15 WF-03 / FR-076）=====
+#
+# 分层与 validate_graph 一致：**草稿**允许半成品（缺必填项、没画完分支都能存），
+# **发布**与**编辑器试运行**必须完整；已发布的旧图照跑不误（运行入口不新增拦截）。
+
+
+# 引用 id 的配置键 → 所在节点类型
+REF_NODE_TYPES = {"agent_id": "agent", "kb_id": "kb_retrieval"}
+
+
+def _ref_id(value) -> int | None:
+    """节点配置里引用的 id：整数，或纯数字字符串（存量图有把 id 存成字符串的，引擎 _require_int 也兼容）。
+    其他值（空、布尔、非数字）返回 None：没填由完整性检查的 missing_required 报，填了却不是 id 由调用处报。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _missing_references(db: Session, graph: dict) -> list[dict]:
+    """图里引用的智能体 / 工具 / 知识库是否还在、能不能用（查库，按 id / 名字批量 IN 查一次，不逐节点查）。
+
+    这些引用在图 JSON 里没有外键：智能体 / 知识库被删了、工具被停用了，图里还留着那个 id，
+    运行到那个节点才失败。发布与试运行要在这里拦下（error，code=missing_reference）。
+    """
+    nodes = [n for n in (graph or {}).get("nodes") or [] if n.get("id")]
+    agent_ids = {_ref_id((n.get("config") or {}).get("agent_id")) for n in nodes if n.get("type") == "agent"} - {None}
+    kb_ids = {_ref_id((n.get("config") or {}).get("kb_id")) for n in nodes if n.get("type") == "kb_retrieval"} - {None}
+    tool_names = {str((n.get("config") or {}).get("tool_name")).strip() for n in nodes
+                  if n.get("type") == "tool" and str((n.get("config") or {}).get("tool_name") or "").strip()}
+
+    found_agents = rows_to_dict(db.query(Agent.id, Agent.status).filter(Agent.id.in_(agent_ids)).all()) if agent_ids else {}
+    found_kbs = {row[0] for row in db.query(KnowledgeBase.id).filter(KnowledgeBase.id.in_(kb_ids)).all()} if kb_ids else set()
+    found_tools = rows_to_dict(db.query(Tool.name, Tool.is_enabled).filter(Tool.name.in_(tool_names)).all()) if tool_names else {}
+
+    items: list[dict] = []
+    for n in nodes:
+        config = n.get("config") or {}
+        ntype, nid = n.get("type"), n.get("id")
+        for key, label in (("agent_id", "智能体"), ("kb_id", "知识库检索")):
+            raw = config.get(key) if ntype == REF_NODE_TYPES[key] else None
+            if raw not in (None, "") and _ref_id(raw) is None:
+                # 填了却不是 id（如 "abc"）：完整性检查只看"有没有填"会放过，运行时 _require_int 才报错
+                items.append({"code": "missing_reference", "level": "error", "node_id": nid,
+                              "message": f"{label}节点 {nid} 的 {key}「{raw}」不是有效的 id"})
+        agent_id = _ref_id(config.get("agent_id")) if ntype == "agent" else None
+        if agent_id is not None:
+            status = found_agents.get(agent_id)
+            if status is None:
+                items.append({"code": "missing_reference", "level": "error", "node_id": nid,
+                              "message": f"智能体节点 {nid} 引用的智能体 #{agent_id} 不存在"})
+            elif status != "published":
+                reason = "已下线" if status == "offline" else "未发布"
+                items.append({"code": "missing_reference", "level": "error", "node_id": nid,
+                              "message": f"智能体节点 {nid} 引用的智能体 #{agent_id} {reason}"})
+        kb_id = _ref_id(config.get("kb_id")) if ntype == "kb_retrieval" else None
+        if kb_id is not None and kb_id not in found_kbs:
+            items.append({"code": "missing_reference", "level": "error", "node_id": nid,
+                          "message": f"知识库检索节点 {nid} 引用的知识库 #{kb_id} 不存在"})
+        if ntype == "tool":
+            name = str(config.get("tool_name") or "").strip()
+            if name and name not in found_tools:
+                items.append({"code": "missing_reference", "level": "error", "node_id": nid,
+                              "message": f"工具节点 {nid} 引用的工具「{name}」不存在"})
+            elif name and not found_tools.get(name):
+                items.append({"code": "missing_reference", "level": "error", "node_id": nid,
+                              "message": f"工具节点 {nid} 引用的工具「{name}」已停用"})
+    return items
+
+
+def check_graph_issues(db: Session, graph: dict) -> list[dict]:
+    """完整的检查清单：结构错误（validate_graph）+ 完整性问题 + 引用检查。
+
+    返回 [{code, level, message, node_id?, edge?}]，level 为 error / warning。
+    """
+    items: list[dict] = []
+    for text in validate_graph(graph or {}):
+        items.append({"code": "structure", "level": "error", "message": text})
+    if graph_shape_errors(graph or {}):
+        return items  # 形状不对时其余检查无从判断（也会因取不到 config / 拿列表当键而 500），只报形状错误
+    items.extend(check_graph_completeness(graph or {}))
+    items.extend(_missing_references(db, graph or {}))
+    return items
+
+
+def _reject_incomplete(db: Session, graph: dict) -> None:
+    """发布 / 试运行前的完整性闸门：只要有 error 就 400，detail 与结构校验同一格式（逐条拼接）。"""
+    errors = [i for i in check_graph_issues(db, graph) if i.get("level") == "error"]
+    if errors:
+        raise BizError(400, "图校验失败：" + "；".join(i["message"] for i in errors))
 
 
 SORTABLE = {"id": Workflow.id, "name": Workflow.name, "status": Workflow.status, "version": Workflow.version, "updated_at": Workflow.updated_at}
@@ -182,9 +277,15 @@ def update_workflow(db: Session, workflow_id: int, data, user: User | None = Non
     保存 ≠ 发布：改完图要点"发布"才对外生效。2026-11-15 前这里保存即上线，
     改一次图会立刻影响已绑定的定时任务与已发出的 API 调用方，出事无法回滚。
     写审计 update：发布语义下它只改草稿，但"谁在什么时候改了哪版草稿"仍是回滚时判断的依据。
+
+    expected_updated_at 与库中不一致 409：两个人同时编辑时后保存的人不会悄悄覆盖前一个人的修改
+    （docs/15 D-11，与智能体 update_agent 同一套）。比较前先锁行（SELECT … FOR UPDATE），
+    否则两个并发请求可能都读到同一个旧值、双双通过校验后互相覆盖。
     """
     check_graph(data.graph)
-    w = get_workflow(db, workflow_id)
+    w = _lock_workflow(db, workflow_id)
+    if w.updated_at != data.expected_updated_at:
+        raise BizError(409, "已被他人修改，请刷新后再改")
     w.name = data.name
     w.description = data.description
     w.graph = data.graph
@@ -238,9 +339,14 @@ def _go_live(db: Session, w: Workflow, snapshot: dict, user: User, note: str | N
 
 def publish_workflow(db: Session, workflow_id: int, user: User, note: str | None = None) -> dict:
     """发布草稿：草稿成为新的线上版本（docs/15 FR-075）。发布前跑完整图校验，不通过 400 且不生成版本。
-    草稿与线上一致时返回 unchanged 不生成版本（双击不会连出两个版本，与智能体同一语义）。"""
+    草稿与线上一致时返回 unchanged 不生成版本（双击不会连出两个版本，与智能体同一语义）。
+
+    发布比保存多拦一层：完整性问题（缺开始 / 结束节点、必填项没填、引用对象没了）与 missing_reference
+    （docs/15 WF-03）。保存只拦结构错误 —— 半成品草稿要能存下来慢慢改。
+    """
     w = _lock_workflow(db, workflow_id)
     check_graph(w.graph)
+    _reject_incomplete(db, w.graph)
     result = _go_live(db, w, snapshot_of(w), user, note)
     db.commit()
     db.refresh(w)
@@ -336,7 +442,7 @@ def _interrupt_value(result: GraphOutput[WorkflowState]):
     return result.interrupts[0].value if result.interrupts else None
 
 
-async def test_run_workflow(graph: dict, inputs: dict | None, role: str | None = None) -> dict:
+async def test_run_workflow(db: Session, graph: dict, inputs: dict | None, role: str | None = None) -> dict:
     """编辑器内测试运行：用**请求内联的 graph（草稿）**直接执行，不落库。图结构不合法 400、入参不合法 400
     （都在 try 之外，不能被吞成 failed）。
 
@@ -347,6 +453,7 @@ async def test_run_workflow(graph: dict, inputs: dict | None, role: str | None =
     入参按开始节点声明校验（io_contract），与正式运行同一套规则——测试通过就意味着正式运行也能跑通。
     """
     check_graph(graph)
+    _reject_incomplete(db, graph)
     initial = WorkflowState(**build_initial_state(graph, inputs))
     # 试运行没有外部可见的终态（不建运行记录），也不存在"过几天回来续跑"——所以**跑完就清**，
     # 放在 finally 里：中断、失败、成功三种结局都要清，否则编辑器点一次就永久留一份检查点。

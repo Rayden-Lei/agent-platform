@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.batch import BatchIn, run_batch
@@ -24,10 +24,33 @@ router = APIRouter(prefix="/workflows", tags=["workflows"])
 
 
 class WorkflowIn(BaseModel):
-    """创建 / 更新工作流的请求体：graph 为工作流图定义（节点与连线）。"""
+    """创建工作流的请求体：graph 为工作流图定义（节点与连线）。"""
 
     name: str
     description: str = ""
+    graph: dict
+
+
+class WorkflowUpdateIn(WorkflowIn):
+    """更新草稿的请求体：整体覆盖 + 必带 expected_updated_at（乐观锁，docs/15 D-11）。
+
+    expected_updated_at 是读取时拿到的 updated_at，**原样回传**（带时区、带微秒）。
+    与库中不一致时 409「已被他人修改，请刷新后再改」：两个人同时编辑时后保存的人不会静默覆盖前一个人。
+    """
+
+    expected_updated_at: datetime
+
+    @field_validator("expected_updated_at")
+    @classmethod
+    def _require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+            raise ValueError("expected_updated_at 必须带时区，原样回传读取时拿到的 updated_at")
+        return value
+
+
+class WorkflowValidateIn(BaseModel):
+    """图校验请求体：只传 graph，不落库（docs/15 WF-03）。"""
+
     graph: dict
 
 
@@ -103,11 +126,25 @@ def create_workflow(data: WorkflowIn, db: Session = Depends(get_db), user: User 
     return workflow_service.create_workflow(db, data, user)
 
 
-# 固定路径必须声明在 /{workflow_id} 之前，否则 "test-run" / "batch" 会被当成 workflow_id 解析失败
+# 固定路径必须声明在 /{workflow_id} 之前，否则 "test-run" / "batch" / "validate" 会被当成 workflow_id 解析失败
 @router.post("/test-run")
 async def test_run_workflow(data: TestRunIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """试运行：用请求内联的 graph 直接执行，不落库；graph 或入参不合法 400。"""
-    return await workflow_service.test_run_workflow(data.graph, data.inputs, role=user.role)
+    return await workflow_service.test_run_workflow(db, data.graph, data.inputs, role=user.role)
+
+
+@router.post("/validate")
+def validate_workflow_graph(data: WorkflowValidateIn, db: Session = Depends(get_db),
+                            user: User = Depends(require_roles("admin", "developer"))):
+    """图完整性检查（docs/15 WF-03）：只校验不落库，返回 {errors, warnings}。
+
+    编辑器的"检查清单"用它：每项 {code, message, node_id?, edge?}，node_id 存在的项可点过去定位到节点。
+    error 会拦发布与试运行，warning 只提示。结构错误（validate_graph 的规则）也放在 errors 里，code=structure。
+    """
+    items = workflow_service.check_graph_issues(db, data.graph)
+    errors = [i for i in items if i.get("level") == "error"]
+    warnings = [i for i in items if i.get("level") == "warning"]
+    return {"errors": errors, "warnings": warnings}
 
 
 @router.post("/batch")
@@ -134,10 +171,13 @@ def get_workflow_parameters(workflow_id: int, request: Request, db: Session = De
 
 
 @router.put("/{workflow_id}")
-def update_workflow(workflow_id: int, data: WorkflowIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+def update_workflow(workflow_id: int, data: WorkflowUpdateIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """按 ID 更新工作流**草稿**（草稿修订号 +1，线上不变）。graph 不合法 400。
 
     保存 ≠ 发布：要让改动对外生效（运行、对话、定时任务、API Key）必须再调 publish。
+
+    必带 expected_updated_at（读取时的 updated_at 原样回传）：与库中不一致 409「已被他人修改，请刷新后再改」，
+    防止两个人同时编辑互相覆盖（docs/15 D-11）。
     """
     return workflow_service.update_workflow(db, workflow_id, data, user)
 

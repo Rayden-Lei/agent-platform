@@ -214,13 +214,48 @@ def test_available_list_reads_live_snapshot_not_draft(client, auth_headers, make
 
 
 def test_workflow_agent_node_refuses_unpublished_agent(client, auth_headers, make_agent):
+    """节点里的智能体未发布：发布工作流就被拦下（400，missing_reference）。
+
+    2026-12-06 起（docs/15 WF-03）发布前会查引用的智能体在不在、发布没发布：
+    这种图发出去必然在运行时失败，没有理由放它上线。已发布的老图不受影响（运行入口不新增拦截）。
+    """
     agent = make_agent(publish=False)
     graph = {"nodes": [{"id": "s", "type": "start", "config": {"variables": [{"name": "input", "type": "text", "description": ""}]}}, {"id": "a", "type": "agent", "config": {"agent_id": agent["id"]}}, {"id": "e", "type": "end", "config": {}}],
              "edges": [{"from": "s", "to": "a"}, {"from": "a", "to": "e"}]}
     wf = client.post("/api/v1/workflows", headers=auth_headers, json={"name": "pytest-pub-wf", "description": "", "graph": graph}).json()
     try:
-        # 工作流也要先发布才能运行（FR-075）；这里要验的是"节点里的智能体未发布"，不是工作流本身
-        publish_workflow(client, auth_headers, wf["id"])
+        # 保存草稿不受影响（半成品草稿要能存），发布才拦
+        p = client.post(f"/api/v1/workflows/{wf['id']}/publish", headers=auth_headers)
+        assert p.status_code == 400, p.text
+        assert "图校验失败" in p.json()["detail"] and "未发布" in p.json()["detail"]
+        assert client.get(f"/api/v1/workflows/{wf['id']}", headers=auth_headers).json()["published_version"] is None
+    finally:
+        client.delete(f"/api/v1/workflows/{wf['id']}", headers=auth_headers)
+
+
+def test_workflow_with_unpublished_agent_fails_at_runtime_for_legacy_published_graph(client, auth_headers, make_agent):
+    """已发布的旧图（引用了后来未发布的智能体）运行仍按老语义：节点失败「智能体未发布」。
+
+    运行入口不新增拦截：已发布的旧图不能因为新规则突然跑不了（docs/15 WF-03 的分层）。
+    """
+    agent = make_agent(publish=False)
+    graph = {"nodes": [{"id": "s", "type": "start", "config": {"variables": [{"name": "input", "type": "text", "description": ""}]}}, {"id": "a", "type": "agent", "config": {"agent_id": agent["id"]}}, {"id": "e", "type": "end", "config": {}}],
+             "edges": [{"from": "s", "to": "a"}, {"from": "a", "to": "e"}]}
+    wf = client.post("/api/v1/workflows", headers=auth_headers, json={"name": "pytest-pub-legacy-wf", "description": "", "graph": graph}).json()
+    try:
+        # 绕过发布校验造一份线上版本（模拟"新规则之前就发布了的旧图"）
+        from app.db.models import Workflow, WorkflowVersion
+        db = SessionLocal()
+        try:
+            db.add(WorkflowVersion(workflow_id=wf["id"], version=1,
+                                   snapshot={"name": wf["name"], "description": "", "graph": graph},
+                                   created_by=client.get("/api/v1/auth/me", headers=auth_headers).json()["id"]))
+            row = db.get(Workflow, wf["id"])
+            row.published_version = 1
+            row.status = "published"
+            db.commit()
+        finally:
+            db.close()
         r = client.post(f"/api/v1/workflows/{wf['id']}/run", headers=auth_headers, json={"inputs": {"input": "hi"}}).json()
         assert r["status"] == "failed" and "智能体未发布" in r["error"]
     finally:

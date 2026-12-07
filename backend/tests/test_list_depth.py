@@ -44,8 +44,20 @@ def test_batch_reports_per_item_failure_and_continues(client, auth_headers):
 # ---------- 工具：启停 ----------
 
 def test_disabled_tool_is_not_exposed_to_model_and_fails_workflow_node(client, auth_headers):
+    """停用的工具不再暴露给模型；工作流里引用它的节点也会失败。
+
+    2026-12-06 起有两条路径（docs/15 WF-03）：试运行在**发布前**就被拦下（400「图校验失败：…工具已停用」，
+    missing_reference）；已发布的工作流不受新规则影响，跑起来仍是节点失败（"工具已停用"）。
+    两条都验：前者是新增的提前拦截，后者是运行期行为没有变。
+    """
     t = _tool(client, auth_headers, "pytest_toggle_tool_" + uuid.uuid4().hex[:4])
     try:
+        graph = {"nodes": [{"id": "s", "type": "start", "config": {"variables": [{"name": "input", "type": "text", "description": ""}]}}, {"id": "t", "type": "tool", "config": {"tool_name": t["name"], "args": {}}}, {"id": "e", "type": "end", "config": {}}],
+                 "edges": [{"from": "s", "to": "t"}, {"from": "t", "to": "e"}]}
+        # 先在工具可用时把工作流发布出去（运行读线上版本，FR-075）
+        wf = client.post("/api/v1/workflows", headers=auth_headers, json={
+            "name": "pytest-toggle-wf-" + uuid.uuid4().hex[:4], "description": "", "graph": graph}).json()
+        publish_workflow(client, auth_headers, wf["id"])
         r = client.post(f"/api/v1/tools/{t['id']}/toggle", headers=auth_headers)
         assert r.json() == {"id": t["id"], "is_enabled": False}
         from app.db.models import Tool
@@ -56,11 +68,15 @@ def test_disabled_tool_is_not_exposed_to_model_and_fails_workflow_node(client, a
             db.close()
         detail = client.get(f"/api/v1/tools/{t['id']}", headers=auth_headers).json()
         assert detail["is_enabled"] is False and detail["agents"] == []
-        graph = {"nodes": [{"id": "s", "type": "start", "config": {"variables": [{"name": "input", "type": "text", "description": ""}]}}, {"id": "t", "type": "tool", "config": {"tool_name": t["name"], "args": {}}}, {"id": "e", "type": "end", "config": {}}],
-                 "edges": [{"from": "s", "to": "t"}, {"from": "t", "to": "e"}]}
-        run = client.post("/api/v1/workflows/test-run", headers=auth_headers, json={"graph": graph, "inputs": {"input": "x"}}).json()
+        # 已发布的工作流照旧跑：节点失败，错误文本是"工具已停用"
+        run = client.post(f"/api/v1/workflows/{wf['id']}/run", headers=auth_headers, json={"inputs": {"input": "x"}}).json()
         assert run["status"] == "failed" and "工具已停用" in run["error"]
+        # 试运行（读草稿）在发布前就拦下：400「图校验失败：…」
+        blocked = client.post("/api/v1/workflows/test-run", headers=auth_headers, json={"graph": graph, "inputs": {"input": "x"}})
+        assert blocked.status_code == 400, blocked.text
+        assert "已停用" in blocked.json()["detail"]
         assert client.post(f"/api/v1/tools/{t['id']}/toggle", headers=auth_headers).json()["is_enabled"] is True
+        client.delete(f"/api/v1/workflows/{wf['id']}", headers=auth_headers)
     finally:
         client.delete(f"/api/v1/tools/{t['id']}", headers=auth_headers)
 

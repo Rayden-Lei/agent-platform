@@ -5,9 +5,8 @@ import '@xyflow/react/dist/style.css'
 import { toast } from 'sonner'
 import { useNavigate, useParams } from 'react-router-dom'
 import { testRunWorkflow } from '../api'
-import { PaletteList, buildDetail, degreeOf, paletteOf, startVariablesOf, toGraph, type FlowEdgeType, type FlowNodeType } from './workflow/palette'
+import { PaletteList, paletteOf, startVariablesOf, toGraph, type FlowEdgeType, type FlowNodeType } from './workflow/palette'
 import { nodeTypes } from './workflow/FlowNode'
-import { collectNodeConfig, configToFormValues, type NodeFormValues } from './workflow/NodeConfigForm'
 import ConfigPanel from './workflow/ConfigPanel'
 import { nextBranchLabel } from './workflow/edgeBranches'
 import EditorHeader from './workflow/EditorHeader'
@@ -15,6 +14,10 @@ import { DeleteNodesModal, useDeleteConfirm } from './workflow/DeleteNodesConfir
 import { useNodeOptions } from './workflow/useNodeOptions'
 import { useNodeDetails, useWorkflowDraft } from './workflow/useWorkflowDraft'
 import { useSaveAndPublish } from './workflow/useSaveAndPublish'
+import { useChecklistPanel } from './workflow/useChecklistPanel'
+import { useNodeEditing, emptyLookups, type NodeLookups } from './workflow/useNodeEditing'
+import { reportInvalidNode } from './workflow/locate'
+import ChecklistPanel from './workflow/ChecklistPanel'
 import { useGuardedNavigate } from '../hooks/useGuardedNavigate'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/shadcn/sheet'
 import Button from '../components/ui/Button'
@@ -33,26 +36,29 @@ function EditorInner() {
   const {
     isNew, name, setName, description, setDescription,
     nodes, setNodes, onNodesChange, edges, setEdges, onEdgesChange,
-    publishState, setPublishState, loadError, markSaved,
+    publishState, setPublishState, loadError, markSaved, stamp, setStamp, reload,
   } = useWorkflowDraft(id)
-  // 当前选中的节点/连线：两者互斥，决定右侧配置面板展示什么
-  const [selectedNode, setSelectedNode] = useState<FlowNodeType | null>(null)
-  const [selectedEdge, setSelectedEdge] = useState<FlowEdgeType | null>(null)
-  // 节点配置表单的值（受控）：与选中节点一一对应
-  const [nodeValues, setNodeValues] = useState<NodeFormValues>(() => configToFormValues({}))
-  const [nodeErrorField, setNodeErrorField] = useState<string | null>(null)
+  // 算节点摘要 / 收集工具参数要用的下拉数据：由编辑器持有 ref，每渲染后写入最新值
+  // （选中状态来自 useNodeEditing，用 ref 才不会形成循环依赖）
+  const lookupsRef = useRef<NodeLookups>(emptyLookups)
+  // 当前选中的节点/连线与节点配置表单：由 useNodeEditing 管（主文件有 300 行上限）
+  const {
+    selectedNode, selectedEdge, nodeValues, nodeErrorField, edgeLabel,
+    selectNode, selectEdge, clearSelection, onNodeChange, changeEdgeLabel,
+  } = useNodeEditing({ edges, setNodes, setEdges, lookupsRef })
   // 选中工具节点的工具名取表单的当前值：selectedNode 是点选那一刻的快照，下拉换了工具它不会跟着变
   // （2026-11-29 前参数表单按快照取声明，换工具后仍显示上一个工具的参数，要重新点一下节点才对）
   const selectedToolName = selectedNode?.data.nodeType === 'tool' ? nodeValues.tool_name : undefined
   const options = useNodeOptions(nodes, selectedToolName)
   const { agents, tools, kbs, agentList } = options
   useNodeDetails(setNodes, edges, { ready: options.ready, agents: agentList, tools: tools.items })
+  // 当前选中节点绑定的工具的参数声明：工具节点按声明逐字段渲染参数（docs/17 §3）
+  const selectedToolParams = tools.find(selectedToolName)?.config?.parameters
+  lookupsRef.current = { agentList, tools: tools.items, toolParams: selectedToolParams }
   // 测试运行状态：按开始节点声明填的入参 / 结果 / 请求中标记（docs/15 WF-04：不再手写 JSON 字典）
   const [testInputs, setTestInputs] = useState<Record<string, unknown>>({})
   const [testResult, setTestResult] = useState<any>(null)
   const [testing, setTesting] = useState(false)
-  // 连线分支值（条件 true/false、循环 loop/exit）的输入框内容，与选中连线的 label 同步
-  const [edgeLabel, setEdgeLabel] = useState('')
   const [showPalette, setShowPalette] = useState(false)
   const deletion = useDeleteConfirm()
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -93,59 +99,22 @@ function EditorInner() {
   const onConnect = useCallback((conn: Connection) => setEdges((eds) => addEdge<FlowEdgeType>(
     { ...conn, label: nextBranchLabel(getNode(conn.source)?.data?.nodeType as string | undefined, conn.source, eds) }, eds)), [setEdges, getNode])
 
-  // 选中节点并回填表单值。上次改出错的节点回填出错时的原文，不拿旧 config 盖掉没改完的内容
-  const selectNode = (node: FlowNodeType) => {
-    setSelectedNode(node)
-    setSelectedEdge(null)
-    setNodeErrorField(node.data.errorField ?? null)
-    setNodeValues(node.data.formDraft ?? configToFormValues(node.data.config))
-  }
   const onNodeClick = (_: React.MouseEvent, node: FlowNodeType) => selectNode(node)
-  // 点击连线：编辑分支值（label）；点击空白处取消所有选中
-  const onEdgeClick = (_: React.MouseEvent, edge: FlowEdgeType) => { setSelectedEdge(edge); setSelectedNode(null); setEdgeLabel(typeof edge.label === 'string' ? edge.label : '') }
-  const onPaneClick = () => { setSelectedNode(null); setSelectedEdge(null) }
-
-  // 节点配置随改随写回（此前要点"应用配置"，不点就悄悄丢，docs/15 2.3 第 19 条）。
-  // 校验不过：字段标红，节点上记下错误与表单原文，config 保持上一次合法的值，保存与测试运行会被拦下
-  const onNodeChange = (patch: Partial<NodeFormValues>) => {
-    if (!selectedNode) return
-    const next = { ...nodeValues, ...patch }
-    setNodeValues(next)
-    const nid = selectedNode.id
-    const collected = collectNodeConfig(selectedNode.data.nodeType, next, selectedNode.data.nodeType === 'tool' ? selectedToolParams : undefined)
-    if ('error' in collected) {
-      setNodeErrorField(collected.field)
-      setNodes((nds) => nds.map((n) => (n.id === nid ? { ...n, data: { ...n.data, configError: collected.error, errorField: collected.field, formDraft: next } } : n)))
-      return
-    }
-    setNodeErrorField(null)
-    const detail = buildDetail(selectedNode.data.nodeType, collected.config, agentList, tools.items, degreeOf(nid, edges))
-    setNodes((nds) => nds.map((n) => (n.id === nid ? { ...n, data: { ...n.data, config: collected.config, detail, configError: undefined, errorField: undefined, formDraft: undefined } } : n)))
-  }
-
-  // 分支值随输入写回连线 label（条件分支为 true/false，循环分支为 loop/exit）
-  const changeEdgeLabel = (value: string) => {
-    setEdgeLabel(value)
-    if (selectedEdge) setEdges((eds) => eds.map((e) => (e.id === selectedEdge.id ? { ...e, label: value || undefined } : e)))
-  }
+  const onEdgeClick = (_: React.MouseEvent, edge: FlowEdgeType) => selectEdge(edge)
+  const onPaneClick = () => clearSelection()
 
   // 删除后清掉指向已删元素的选中，否则右侧面板还停在已删的节点上（Backspace 删除此前就有这个问题）
   const onDeleted = ({ nodes: ns, edges: es }: { nodes: FlowNodeType[]; edges: FlowEdgeType[] }) => {
-    if (selectedNode && ns.some((n) => n.id === selectedNode.id)) setSelectedNode(null)
-    if (selectedEdge && es.some((e) => e.id === selectedEdge.id)) setSelectedEdge(null)
+    if (selectedNode && ns.some((n) => n.id === selectedNode.id)) clearSelection()
+    if (selectedEdge && es.some((e) => e.id === selectedEdge.id)) clearSelection()
   }
   const deleteSelected = () => deleteElements({ nodes: selectedNode ? [{ id: selectedNode.id }] : [], edges: selectedEdge ? [{ id: selectedEdge.id }] : [] })
 
+  // 把某个节点移到视口中央（检查清单点项定位用）
+  const fitTo = (nodeId: string) => fitView({ nodes: [{ id: nodeId }], maxZoom: 1.2, duration: 300 })
+
   // 有节点配置校验不过时拦下保存与测试运行：提示是哪个节点，选中它并移到视口里（AC-034 ③）
-  const blockedByInvalidNode = () => {
-    const bad = nodes.find((n) => n.data.configError)
-    if (!bad) return false
-    toast.error(`节点「${bad.data.label}${bad.data.detail ? ' · ' + bad.data.detail : ''}」配置有误：${bad.data.configError}`)
-    // 已选中的不重选：重选会清掉当前的标红
-    if (bad.id !== selectedNode?.id) selectNode(bad)
-    fitView({ nodes: [{ id: bad.id }], maxZoom: 1.2, duration: 300 })
-    return true
-  }
+  const blockedByInvalidNode = () => reportInvalidNode(nodes, selectedNode?.id, selectNode, fitTo)
 
   // 测试运行：把当前画布序列化成与保存一致的 graph，提交给后端试跑（不落库），
   // 结果分成功/待审核/失败三种状态展示；图校验失败的 400 直接提示 detail
@@ -158,14 +127,18 @@ function EditorInner() {
     try { setTestResult(await testRunWorkflow({ graph: toGraph(nodes, edges), inputs }) as any) } catch (e: any) { toast.error(e.response?.data?.detail || '测试失败') } finally { setTesting(false) }
   }
 
+  // 检查清单（docs/15 WF-03）：图变化后防抖校验、点项定位、发布前拦截、409 冲突后的重载
+  const { checklist, open: checklistOpen, setOpen: setChecklistOpen, openPanel, locateNode, openPublish, onConflict } =
+    useChecklistPanel({ nodes, edges, selectNode, fitTo, reload })
+
   // 保存与发布序列化的是同一份 graph，与测试运行一致
   const { saving, publishing, showPublish, setShowPublish, onSave, onPublish } = useSaveAndPublish({
     id, isNew, name, description, graph: () => toGraph(nodes, edges), blocked: blockedByInvalidNode, testing, markSaved, setPublishState,
+    updatedAt: stamp.updatedAt, onStamp: (updatedAt) => setStamp({ updatedAt }), onConflict,
   })
 
-  // 当前选中节点绑定的工具的参数声明：工具节点按声明逐字段渲染参数（docs/17 §3），
-  // 与工具页在线测试同一条路径；切工具/切节点时立刻换。工具不在第一页时由 useNodeOptions 按名称补取
-  const selectedToolParams = tools.find(selectedToolName)?.config?.parameters
+  // 发布前有 error 时先打开清单而不是直接发请求（清单能逐条定位到出问题的节点）
+  const onPublishClick = async () => { if (await openPublish()) setShowPublish(true) }
 
   // 开始节点声明的输入变量：测试运行区按它生成输入框
   const startVariables = useMemo(() => startVariablesOf(nodes), [nodes])
@@ -244,8 +217,11 @@ function EditorInner() {
         saving={saving}
         publishing={publishing}
         testing={testing}
-        onPublish={() => setShowPublish(true)}
+        onPublish={onPublishClick}
         onSave={onSave}
+        checklistErrorCount={checklist.errorCount}
+        checklistWarningCount={checklist.warningCount}
+        onOpenChecklist={openPanel}
       />
 
       {isMobile ? (
@@ -271,12 +247,29 @@ function EditorInner() {
         </SheetContent>
       </Sheet>
 
-      <Sheet open={isMobile && !!(selectedNode || selectedEdge)} onOpenChange={(open) => { if (!open) { setSelectedNode(null); setSelectedEdge(null) } }}>
+      <Sheet open={isMobile && !!(selectedNode || selectedEdge)} onOpenChange={(open) => { if (!open) clearSelection() }}>
         <SheetContent side="bottom" className="h-[75%] p-4">
           <SheetHeader className="p-0">
             <SheetTitle className="text-[14px]">{selectedNode ? '节点配置 · ' + selectedNode.data.label : selectedEdge ? '连线配置' : '配置'}</SheetTitle>
           </SheetHeader>
           <div className="mt-3 overflow-auto">{configContent}</div>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={checklistOpen} onOpenChange={setChecklistOpen}>
+        <SheetContent side="right" className="w-[380px] p-4">
+          <SheetHeader className="p-0">
+            <SheetTitle className="text-[14px]">检查清单</SheetTitle>
+          </SheetHeader>
+          <div className="mt-3 min-h-0 flex-1 overflow-auto">
+            <ChecklistPanel
+              errors={checklist.errors}
+              warnings={checklist.warnings}
+              error={checklist.error}
+              loading={checklist.loading}
+              onLocate={locateNode}
+            />
+          </div>
         </SheetContent>
       </Sheet>
 

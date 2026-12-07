@@ -1,10 +1,11 @@
-import { ArrowLeft, Blocks } from 'lucide-react'
+import { ArrowLeft, Blocks, ClipboardCheck } from 'lucide-react'
 import { Input } from '@/components/shadcn/input'
 import Button from '../../components/ui/Button'
 import EditorPublishBar from '../../components/workflows/EditorPublishBar'
+import { ChecklistBadge } from './ChecklistPanel'
 import type { PublishState } from './useWorkflowDraft'
 
-// 工作流编辑器顶栏：返回、（移动端）节点库入口、名称与描述、保存 / 发布。从 WorkflowEditor 拆出，状态都在页面里
+// 工作流编辑器顶栏：返回、（移动端）节点库入口、名称与描述、检查清单、保存 / 发布。从 WorkflowEditor 拆出，状态都在页面里
 interface Props {
   isNew: boolean
   isMobile: boolean
@@ -20,6 +21,10 @@ interface Props {
   testing: boolean
   onPublish: () => void
   onSave: () => void
+  // 检查清单（docs/15 WF-03）：徽标显示错误数 / 警告数
+  checklistErrorCount: number
+  checklistWarningCount: number
+  onOpenChecklist: () => void
 }
 
 export default function EditorHeader(p: Props) {
@@ -49,16 +54,29 @@ export default function EditorHeader(p: Props) {
           />
         )}
       </div>
-      <EditorPublishBar
-        isNew={p.isNew}
-        publishedVersion={p.publishState.publishedVersion}
-        hasUnpublished={p.publishState.hasUnpublished}
-        saving={p.saving}
-        publishing={p.publishing}
-        testing={p.testing}
-        onPublish={p.onPublish}
-        onSave={p.onSave}
-      />
+      <div className="flex shrink-0 items-center gap-2">
+        {/* 检查清单（docs/15 WF-03）：徽标给出错误 / 警告数，点开逐项定位 */}
+        <Button
+          variant="secondary"
+          size="md"
+          icon={<ClipboardCheck />}
+          onClick={p.onOpenChecklist}
+          title="检查清单：图完整性问题（缺开始 / 结束节点、必填项没填、引用的对象没了）"
+        >
+          检查清单
+          <ChecklistBadge errorCount={p.checklistErrorCount} warningCount={p.checklistWarningCount} />
+        </Button>
+        <EditorPublishBar
+          isNew={p.isNew}
+          publishedVersion={p.publishState.publishedVersion}
+          hasUnpublished={p.publishState.hasUnpublished}
+          saving={p.saving}
+          publishing={p.publishing}
+          testing={p.testing}
+          onPublish={p.onPublish}
+          onSave={p.onSave}
+        />
+      </div>
     </div>
   )
 }
