@@ -21,7 +21,7 @@ from app.runtime.agent_config import AgentRunConfig, load_version_config, resolv
 from app.runtime.retrieval import EMPTY_RETRIEVAL, kb_context_block, retrieve_all
 from app.runtime.skills import enabled_skills, skills_block
 from app.schemas import AgentIn
-from app.services import agent_service, api_key_service, chat_turn, conversation_service, run_service
+from app.services import agent_service, api_key_service, chat_turn, conversation_service, model_service, run_service
 from app.tools.langchain_tools import build_tools
 
 logger = logging.getLogger(__name__)
@@ -122,6 +122,8 @@ def _build_history_messages(conversation: Conversation, rows: list, max_messages
 def refresh_conversation_summary(db: Session, model: ModelConfig, llm: Any, conversation: Conversation, max_messages: int | None = None) -> bool:
     """把攒够一批的待折叠消息并进会话摘要并落库。返回是否更新了摘要。
 
+    配置了系统任务模型且它可用时用它做摘要，否则用智能体自己的模型（docs/15 RS-02）；
+    一次调用只读一次默认配置，失败按摘要原有语义降级，不换模型重试。
     失败时旧摘要与边界不动（下一轮再试），截断文本不当摘要落库。既可由对话路由在响应后异步调用，也可直接调用（测试）。
     """
     max_messages = max_messages or settings.CHAT_HISTORY_MAX_MESSAGES
@@ -129,6 +131,9 @@ def refresh_conversation_summary(db: Session, model: ModelConfig, llm: Any, conv
     pending_rows, _, summary = _split_history(conversation, rows, max_messages)
     if len(pending_rows) < settings.CHAT_SUMMARY_BATCH_MESSAGES:
         return False
+    task_model = model_service.system_task_model(db)
+    if task_model is not None:
+        model, llm = task_model, build_llm(task_model)
     new_summary = _summarize_history(model, llm, summary, _history_to_messages(pending_rows))
     if not new_summary:
         return False
@@ -215,10 +220,13 @@ def _rewrite_queries(model: ModelConfig, llm: Any, message_text: str) -> list[st
     return queries or [message_text]
 
 
-def _queries_for(model: ModelConfig, llm: Any, message_text: str) -> list[str]:
-    """检索用的查询集合：默认只用原问题；开启 RAG_QUERY_REWRITE_ENABLED 才让模型改写（多一次模型调用）。"""
+def _queries_for(model: ModelConfig, llm: Any, message_text: str, task_model: ModelConfig | None = None) -> list[str]:
+    """检索用的查询集合：默认只用原问题；开启 RAG_QUERY_REWRITE_ENABLED 才让模型改写（多一次模型调用）。
+    task_model 是系统任务模型（配置了才传）：改写用它，与摘要走同一口径；调用失败仍按原查询降级。"""
     if not settings.RAG_QUERY_REWRITE_ENABLED:
         return [message_text]
+    if task_model is not None:
+        return _rewrite_queries(task_model, build_llm(task_model), message_text)
     return _rewrite_queries(model, llm, message_text)
 
 
@@ -289,7 +297,8 @@ def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, ro
     started = time.perf_counter()
     if cfg.kb_ids:
         clock = chat_trace.Clock()
-        queries = _queries_for(model, llm, message_text)
+        task_model = model_service.system_task_model(db) if settings.RAG_QUERY_REWRITE_ENABLED else None
+        queries = _queries_for(model, llm, message_text, task_model)
         if trace and settings.RAG_QUERY_REWRITE_ENABLED:
             steps.append(chat_trace.make_step("rewrite", "查询改写", clock, input={"message": message_text}, output=queries))
         kb_names = rows_to_dict(db.query(KnowledgeBase.id, KnowledgeBase.name).filter(KnowledgeBase.id.in_(cfg.kb_ids)).all()) if trace else None

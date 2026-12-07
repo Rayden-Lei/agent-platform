@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
+import { Checkbox } from '@/components/shadcn/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
 import { compactParams, createModel, updateModel, type ModelInput, type ModelParams, type ModelRow } from '../../api'
+import { MODEL_CAPABILITIES, type ModelCapability } from '../../constants/modelCapabilities'
 import { statusOptions } from '../../constants/status'
 import { errorText } from '../../utils/errors'
 import ModelParamsFields from './ModelParamsFields'
@@ -21,6 +23,8 @@ interface FormValues {
   api_base: string
   api_key: string
   model_name: string
+  capabilities: ModelCapability[]
+  context_window: string
   thinking: '' | 'disabled' | 'enabled'
   params: ModelParams
   price_input: string
@@ -31,11 +35,14 @@ type Errors = Partial<Record<keyof FormValues, string>>
 
 const EMPTY: FormValues = {
   name: '', provider: 'openai', api_base: '', api_key: '', model_name: '',
+  capabilities: [], context_window: '',
   thinking: '', params: {}, price_input: '', price_output: '',
 }
 
 // 价格输入框留空表示未配置（null），不是 0：成本统计据此判断"无法计算"
 const priceOf = (text: string): number | null => (text.trim() === '' ? null : Number(text))
+// 上下文长度留空表示未配置（null），后端范围 1～2000000
+const contextWindowOf = (text: string): number | null => (text.trim() === '' ? null : Number(text))
 
 export default function ModelForm({ open, editing, onClose, onSaved }: Props) {
   const [values, setValues] = useState<FormValues>(EMPTY)
@@ -53,6 +60,8 @@ export default function ModelForm({ open, editing, onClose, onSaved }: Props) {
       api_base: editing.api_base,
       api_key: '',
       model_name: editing.model_name,
+      capabilities: editing.capabilities ?? [],
+      context_window: editing.context_window === null || editing.context_window === undefined ? '' : String(editing.context_window),
       thinking: p.thinking ?? '',
       params: { temperature: p.temperature ?? undefined, top_p: p.top_p ?? undefined, max_tokens: p.max_tokens ?? undefined },
       price_input: editing.price_input === null || editing.price_input === undefined ? '' : String(editing.price_input),
@@ -74,6 +83,8 @@ export default function ModelForm({ open, editing, onClose, onSaved }: Props) {
     if (!editing && !values.api_key.trim()) next.api_key = '请输入 API Key'
     if (values.price_input.trim() && Number.isNaN(Number(values.price_input))) next.price_input = '请输入数字'
     if (values.price_output.trim() && Number.isNaN(Number(values.price_output))) next.price_output = '请输入数字'
+    const window = contextWindowOf(values.context_window)
+    if (window !== null && (!Number.isInteger(window) || window < 1 || window > 2000000)) next.context_window = '请输入 1～2000000 之间的整数'
     if (Object.keys(next).length) { setErrors(next); return }
 
     // 默认参数只提交填了的键（后端只认 temperature / top_p / max_tokens / thinking，未知键 422）；"跟随模型默认"即不设置
@@ -84,6 +95,8 @@ export default function ModelForm({ open, editing, onClose, onSaved }: Props) {
       api_base: values.api_base.trim(),
       model_name: values.model_name.trim(),
       default_params,
+      capabilities: values.capabilities,
+      context_window: contextWindowOf(values.context_window),
       price_input: priceOf(values.price_input),
       price_output: priceOf(values.price_output),
       api_key: values.api_key || undefined,
@@ -160,6 +173,44 @@ export default function ModelForm({ open, editing, onClose, onSaved }: Props) {
           <Label htmlFor="model-model-name">模型名</Label>
           <Input id="model-model-name" value={values.model_name} onChange={(e) => set('model_name', e.target.value)} placeholder="deepseek-v4-pro-0813" aria-invalid={!!errors.model_name} />
           {errors.model_name && <p className="m-0 text-[12.5px] text-destructive">{errors.model_name}</p>}
+        </div>
+
+        <div className="flex flex-col gap-3.5 border-t border-border pt-3.5">
+          <h3 className="m-0 text-[13px] font-medium text-foreground">能力与上下文（只用于展示与选型，不影响调用参数）</h3>
+
+          <div className="flex flex-col gap-1.5">
+            <Label>能力标签（可多选）</Label>
+            <div className="flex flex-wrap gap-x-5 gap-y-2 pt-0.5">
+              {MODEL_CAPABILITIES.map((c) => (
+                <label key={c.value} className="inline-flex cursor-pointer items-center gap-2 text-[13px]" title={c.hint}>
+                  <Checkbox
+                    checked={values.capabilities.includes(c.value)}
+                    onCheckedChange={(v) => set('capabilities', v === true
+                      ? [...values.capabilities, c.value]
+                      : values.capabilities.filter((x) => x !== c.value))}
+                  />
+                  {c.label}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="model-context-window">上下文长度（token）</Label>
+            <Input
+              id="model-context-window"
+              type="number"
+              min={1}
+              max={2000000}
+              value={values.context_window}
+              onChange={(e) => set('context_window', e.target.value)}
+              placeholder="可选，例如 128000"
+              aria-invalid={!!errors.context_window}
+            />
+            {errors.context_window
+              ? <p className="m-0 text-[12.5px] text-destructive">{errors.context_window}</p>
+              : <p className="m-0 text-[12px] text-muted-foreground">模型单次可接收的最大 token 数；留空表示未知。</p>}
+          </div>
         </div>
 
         <div className="flex flex-col gap-3.5 border-t border-border pt-3.5">

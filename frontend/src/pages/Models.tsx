@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import { Plus, Zap } from 'lucide-react'
-import { batchModels, deleteModel, getModel, getModelUsage, listModels, testModel, toggleModel, type ModelRow } from '../api'
+import { batchModels, deleteModel, getModel, getModelDefaults, getModelUsage, listModels, testModel, toggleModel, type ModelRow } from '../api'
 import { useAuth } from '../store/auth'
 import { usePagedList } from '../hooks/usePagedList'
 import { useQueryState } from '../hooks/useQueryState'
@@ -20,6 +20,7 @@ import BatchActionBar from '../components/common/BatchActionBar'
 import BatchResultModal from '../components/common/BatchResultModal'
 import ModelForm from '../components/models/ModelForm'
 import ModelDrawer from '../components/models/ModelDrawer'
+import SystemDefaults from '../components/models/SystemDefaults'
 import { buildModelColumns } from '../components/models/modelColumns'
 import DataTable from '../components/table/DataTable'
 import Button from '../components/ui/Button'
@@ -41,6 +42,7 @@ export default function Models() {
   const { status, refresh } = useSystemStatus(30000)
   const breakers = useMemo(() => Object.fromEntries((status?.model_breakers ?? []).map((b) => [b.model_id, b])), [status])
   const usage = useAsyncData(async () => Object.fromEntries((await getModelUsage({ days: 7 })).items.map((u) => [u.model_id, u])), [])
+  const defaults = useAsyncData(getModelDefaults, [], { errorText: '加载默认模型失败' })
   const list = usePagedList<ModelRow>(listModels, { filters, selectable: canManage, syncUrl: true, emptyText: <EmptyState description="还没有接入模型。新增一个 OpenAI 兼容端点后，智能体才能对话。" action={canManage ? { label: '新增模型', onClick: () => { setEditing(null); setFormOpen(true) } } : undefined} /> })
   const batch = useBatchAction(() => { list.clearSelection(); list.reload() })
   // ?open= 深链：列表可能还没加载完或该模型不在当前筛选内，直接取详情打开
@@ -51,18 +53,20 @@ export default function Models() {
     setTestingId(record.id)
     try {
       const res = await testModel(record.id)
-      if (res.data.ok) toast.success(`连通正常：${res.data.reply || ''}`)
-      else toast.error(`连通失败：${res.data.error || '未知错误'}`)
+      const time = `耗时 ${res.data.latency_ms} ms${res.data.ttft_ms === null ? '' : `，首 token ${res.data.ttft_ms} ms`}`
+      if (res.data.ok) toast.success(`连通正常：${res.data.reply || ''}（${time}）`)
+      else toast.error(`连通失败：${res.data.error || '未知错误'}（${time}）`)
     } catch (e) { toast.error(errorText(e, '测试失败')) } finally { setTestingId(null); refresh() }
   }
   const onToggle = async (m: ModelRow) => { await toggleModel(m.id); list.reload() }
   const onDelete = async (m: ModelRow) => { try { await deleteModel(m.id); list.reload() } catch (e) { toast.error(errorText(e, '删除失败')) } }
   const onEdit = (m: ModelRow) => { setEditing(m); setFormOpen(true) }
-  const columns = useMemo(() => buildModelColumns({ sort: list.sort, breakers, usage: usage.data ?? {}, testingId, canManage, onOpen: setCurrent, onToggle, onTest, onEdit, onDelete }), [list.sort, breakers, usage.data, testingId, canManage]) // eslint-disable-line react-hooks/exhaustive-deps
+  const columns = useMemo(() => buildModelColumns({ sort: list.sort, breakers, usage: usage.data ?? {}, defaults: defaults.data, testingId, canManage, onOpen: setCurrent, onToggle, onTest, onEdit, onDelete }), [list.sort, breakers, usage.data, defaults.data, testingId, canManage]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <ListPage
       header={<PageHeader icon={<Zap />} title="模型管理" description="LLM 接入配置；价格用于成本统计，连续失败会触发熔断，连通测试成功即恢复。" extra={canManage && <Button variant="primary" size="md" icon={<Plus />} onClick={() => { setEditing(null); setFormOpen(true) }}>新增模型</Button>} />}
+      stats={<SystemDefaults defaults={defaults.data} loading={defaults.loading} error={defaults.error} canManage={canManage} onSaved={() => defaults.reload(true)} />}
       filters={
         <FilterBar onReset={resetFilters} onRefresh={() => { list.reload(); usage.reload(true); refresh() }} loading={list.loading}
         activeCount={Object.values(filters).filter(Boolean).length}>
@@ -107,7 +111,7 @@ export default function Models() {
         selectedKeys={list.selectedKeys}
         onSelectionChange={list.setSelectedKeys}
       />
-      <ModelForm open={formOpen} editing={editing} onClose={() => setFormOpen(false)} onSaved={() => { list.reload(); setCurrent(null) }} />
+      <ModelForm open={formOpen} editing={editing} onClose={() => setFormOpen(false)} onSaved={() => { list.reload(); setCurrent(null); defaults.reload(true) }} />
       <ModelDrawer model={current} breaker={current ? breakers[current.id] : undefined} testing={testingId === current?.id} canManage={canManage} onClose={() => setCurrent(null)} onTest={onTest} onEdit={onEdit} />
       <BatchResultModal result={batch.result} onClose={batch.closeResult} nameOf={(id) => list.items.find((m) => m.id === id)?.name} />
     </ListPage>

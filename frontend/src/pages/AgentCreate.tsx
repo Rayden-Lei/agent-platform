@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Bot, Check, ChevronDown, Search } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { createAgent, listModels, OPTIONS_PAGE, type ModelRow } from '../api'
+import { createAgent, getModelDefaults, listModels, OPTIONS_PAGE, type ModelRow } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { useGuardedNavigate } from '../hooks/useGuardedNavigate'
 import { useUnsaved } from '../store/unsaved'
@@ -23,6 +23,9 @@ export default function AgentCreate() {
   const guardedNavigate = useGuardedNavigate()
   const setDirty = useUnsaved((s) => s.setDirty)
   const models = useAsyncData(() => listModels(OPTIONS_PAGE), [], { errorText: '加载模型失败' })
+  // 默认对话模型（docs/15 RS-02）：只做预选，取不到就不预选，不影响手选
+  const defaults = useAsyncData(getModelDefaults, [], { errorText: '加载默认模型失败' })
+  const autoPicked = useRef(false)
   const [saving, setSaving] = useState(false)
   const [values, setValues] = useState<{ name: string; model_id?: number; description: string }>({ name: '', model_id: undefined, description: '' })
   const [errors, setErrors] = useState<{ name?: string; model_id?: string; description?: string }>({})
@@ -31,10 +34,20 @@ export default function AgentCreate() {
     setValues((s) => ({ ...s, [key]: v }))
     setErrors((e) => (e[key] ? { ...e, [key]: undefined } : e))
   }
-  // 有内容才算"有未保存的修改"，用来拦后退（原页面同样口径）
-  const filled = !!(values.name || values.model_id || values.description)
+  // 有内容才算"有未保存的修改"，用来拦后退（原页面同样口径）；自动预选的模型不算用户改动
+  const filled = !!(values.name || values.description || (values.model_id && !autoPicked.current))
   useEffect(() => { setDirty(filled) }, [filled, setDirty])
   useEffect(() => () => setDirty(false), [setDirty])
+
+  // 模型列表就绪后预选默认对话模型：用户已有选择 / 已预选过就不覆盖
+  useEffect(() => {
+    const ref = defaults.data?.default_chat_model
+    if (!ref || values.model_id || autoPicked.current) return
+    const available = (models.data?.items ?? []).some((m) => m.id === ref.id && m.is_enabled)
+    if (!available) return
+    autoPicked.current = true
+    setValues((s) => (s.model_id ? s : { ...s, model_id: ref.id }))
+  }, [defaults.data, models.data, values.model_id])
 
   const onCreate = async () => {
     const next: typeof errors = {}
@@ -85,14 +98,14 @@ export default function AgentCreate() {
               <Label className="text-[13px]">模型</Label>
               <ModelSelect
                 value={values.model_id}
-                onChange={(id) => set('model_id', id)}
+                onChange={(id) => { autoPicked.current = false; set('model_id', id) }}
                 loading={models.loading}
                 models={models.data?.items ?? []}
                 invalid={!!errors.model_id}
               />
               {errors.model_id
                 ? <p className="m-0 text-[12.5px] text-destructive">{errors.model_id}</p>
-                : <p className="m-0 text-[12.5px] text-muted-foreground">模型参数可在装配页按智能体覆盖</p>}
+                : <p className="m-0 text-[12.5px] text-muted-foreground">{defaults.error ? `默认模型读取失败，未预选：${defaults.error}` : '模型参数可在装配页按智能体覆盖'}</p>}
             </div>
 
             <div className="flex flex-col gap-1.5">

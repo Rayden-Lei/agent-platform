@@ -40,6 +40,10 @@ class ModelConfig(Base, TimestampMixin):
     api_key_enc: Mapped[str] = mapped_column(Text, nullable=False)
     model_name: Mapped[str] = mapped_column(String(128), nullable=False)
     default_params: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    # 能力标签（docs/15 RS-02）：取值只允许 vision（图片理解）/ tools（工具调用）/ reasoning（深度思考），去重保序
+    capabilities: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # 上下文窗口上限（token，1～2000000）；未配置为空，表示"未知 / 不展示"
+    context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     price_input: Mapped[float | None] = mapped_column(Float, nullable=True)
     price_output: Mapped[float | None] = mapped_column(Float, nullable=True)

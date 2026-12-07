@@ -13,7 +13,7 @@ from app.core.deps import require_roles
 from app.core.pagination import PageParams, SortParams, page_params, sort_params
 from app.db.models import User
 from app.db.session import get_db
-from app.schemas import ModelIn, ModelOut, Page
+from app.schemas import ModelDefaultsIn, ModelIn, ModelOut, Page
 from app.services import model_service
 
 router = APIRouter(prefix="/models", tags=["models"])
@@ -44,6 +44,18 @@ def create_model(data: ModelIn, db: Session = Depends(get_db), user: User = Depe
 
 
 # 固定路径必须声明在 /{model_id} 之前
+@router.get("/defaults")
+def get_model_defaults(db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """系统默认模型（默认对话模型 / 系统任务模型）；存的模型已删除或停用时对应项返回 null。admin / developer。"""
+    return model_service.get_model_defaults(db)
+
+
+@router.put("/defaults")
+def update_model_defaults(data: ModelDefaultsIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
+    """改系统默认模型：两个字段都必须出现，null 表示清除；模型不存在或已停用 400。仅 admin。"""
+    return model_service.update_model_defaults(db, data, user)
+
+
 @router.post("/batch")
 def batch_models(data: ModelBatchIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin"))):
     """批量启用 / 停用 / 删除：逐条独立执行并返回成功与失败清单（被引用的模型删除 409 进失败清单）。仅 admin。"""

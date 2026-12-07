@@ -15,6 +15,7 @@ import TimeCell from '../common/TimeCell'
 import StatCards from '../layout/StatCards'
 import { formatCost, formatNumber, formatPercent } from '../../utils/format'
 import { formatDuration } from '../../utils/time'
+import { capabilityLabel } from '../../constants/modelCapabilities'
 import { BreakerTag, priceText } from './modelColumns'
 
 // 模型详情抽屉：配置信息、熔断状态、区间用量（来自 /stats/models）、绑定它的智能体；测试 / 编辑在抽屉头部。
@@ -84,6 +85,14 @@ export default function ModelDrawer({ model, breaker, testing, canManage, onClos
               </span>
             </Field>
             <Field label="价格（元 / 百万 token）">{priceText(model.price_input, model.price_output)}</Field>
+            <Field label="能力">
+              {model.capabilities?.length
+                ? <span className="inline-flex flex-wrap gap-1">{model.capabilities.map((c) => <Badge key={c} tone="info">{capabilityLabel(c)}</Badge>)}</span>
+                : <span className="text-muted-foreground">未标注</span>}
+            </Field>
+            <Field label="上下文长度">
+              {model.context_window ? <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatNumber(model.context_window)} token</span> : <span className="text-muted-foreground">未配置</span>}
+            </Field>
             <Field label="思考模式">
               {model.default_params?.thinking
                 ? <StatusTag domain="thinking" value={String(model.default_params.thinking)} />

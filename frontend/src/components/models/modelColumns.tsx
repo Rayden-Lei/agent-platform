@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import type { ModelBreakerStatus, ModelRow, ModelUsageRow } from '../../api'
+import type { ModelBreakerStatus, ModelDefaults, ModelRow, ModelUsageRow } from '../../api'
 import type { DataColumn, SortState } from '../table/DataTable'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
@@ -7,12 +7,14 @@ import InlineConfirm from '../ui/InlineConfirm'
 import EnableSwitch from '../common/EnableSwitch'
 import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
+import { capabilityLabel } from '../../constants/modelCapabilities'
 import { formatCost, formatNumber } from '../../utils/format'
 
 interface Options {
   sort: SortState
   breakers: Record<number, ModelBreakerStatus>
   usage: Record<number, ModelUsageRow>
+  defaults?: ModelDefaults | null
   testingId: number | null
   canManage: boolean
   onOpen: (model: ModelRow) => void
@@ -43,19 +45,31 @@ export function priceText(input: number | null, output: number | null): string {
 }
 
 // 模型列表列定义：名称打开抽屉；状态列为启停开关 + 熔断标签；近 7 天用量来自 /stats/models。
-export function buildModelColumns({ breakers, usage, testingId, canManage, onOpen, onToggle, onTest, onEdit, onDelete }: Options): DataColumn<ModelRow>[] {
+export function buildModelColumns({ breakers, usage, defaults, testingId, canManage, onOpen, onToggle, onTest, onEdit, onDelete }: Options): DataColumn<ModelRow>[] {
+  const isDefault = (r: ModelRow, role: 'default_chat_model' | 'system_task_model') =>
+    (role === 'default_chat_model' ? defaults?.default_chat_model : defaults?.system_task_model)?.id === r.id
   return [
     { key: 'id', header: 'ID', width: 64, sortable: true, cell: (r) => <span style={{ color: 'var(--fg-muted)' }}>{r.id}</span> },
     {
-      key: 'name', header: '名称', sortable: true, primary: true, width: 180,
+      key: 'name', header: '名称', sortable: true, primary: true, width: 210,
       cell: (r) => (
-        <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(r) }} className="relative after:absolute after:-inset-y-1.5 after:content-[''] hover:underline text-left truncate" style={{ color: 'var(--fg)', fontWeight: 550 }}>
-          {r.name}
-        </button>
+        <span className="inline-flex items-center gap-1.5">
+          <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(r) }} className="relative after:absolute after:-inset-y-1.5 after:content-[''] hover:underline text-left truncate" style={{ color: 'var(--fg)', fontWeight: 550 }}>
+            {r.name}
+          </button>
+          {isDefault(r, 'default_chat_model') && <Badge tone="accent" title="新建智能体时预选它">默认对话</Badge>}
+          {isDefault(r, 'system_task_model') && <Badge tone="info" title="对话摘要与检索改写用它">系统任务</Badge>}
+        </span>
       ),
     },
     { key: 'provider', header: '提供商', width: 110, sortable: true, hideOnMobile: true, cell: (r) => <StatusTag domain="provider" value={r.provider} /> },
     { key: 'model_name', header: '模型名', width: 170, hideOnMobile: true, cell: (r) => <span className="truncate block" style={{ color: 'var(--fg-muted)' }}>{r.model_name}</span> },
+    {
+      key: 'capabilities', header: '能力', width: 150, hideOnMobile: true,
+      cell: (r) => (r.capabilities.length
+        ? <span className="inline-flex flex-wrap gap-1">{r.capabilities.map((c) => <Badge key={c} tone="info">{capabilityLabel(c)}</Badge>)}</span>
+        : <span style={{ color: 'var(--fg-subtle)' }}>-</span>),
+    },
     {
       key: 'price', header: '价格（元/百万 token）', width: 168, align: 'right', hideOnMobile: true,
       cell: (r) => (r.price_input === null && r.price_output === null

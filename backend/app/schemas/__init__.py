@@ -239,6 +239,22 @@ class ModelIn(BaseModel):
     default_params: ModelParams = Field(default_factory=ModelParams)
     price_input: Optional[float] = Field(None, ge=0)
     price_output: Optional[float] = Field(None, ge=0)
+    # 能力标签（docs/15 RS-02）：集合外的值 422；重复值去重保序后落库
+    capabilities: list[Literal["vision", "tools", "reasoning"]] = Field(default_factory=list)
+    context_window: Optional[int] = Field(None, ge=1, le=2000000)
+
+    @field_validator("capabilities")
+    @classmethod
+    def _dedupe_capabilities(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
+
+
+class ModelDefaultsIn(BaseModel):
+    """系统默认模型（PUT /models/defaults）：两个字段都必须出现，null 表示清除该项。"""
+
+    model_config = ConfigDict(extra="forbid")
+    default_chat_model_id: Optional[int]
+    system_task_model_id: Optional[int]
 
 
 class ModelOut(BaseModel):
@@ -249,6 +265,8 @@ class ModelOut(BaseModel):
     api_base: str
     model_name: str
     default_params: dict
+    capabilities: list[str] = Field(default_factory=list)
+    context_window: Optional[int] = None
     is_enabled: bool
     price_input: Optional[float] = None
     price_output: Optional[float] = None
