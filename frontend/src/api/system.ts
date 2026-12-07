@@ -21,10 +21,25 @@ export interface DegradedItem { item: 'embedding' | 'login_guard' | 'rate_limit'
 // 当前检索不了的知识库（绑定的向量模型被停用/删除，2026-11-18 起）：结构化清单，前端不必解析 degraded 的文案
 export interface KbUnsearchableStatus { id: number; name: string; embedding_model_id: number | null; reason: string }
 // is_leader（2026-11-18 起）：本实例是否持有调度锁；false = 从实例（定时任务由持锁实例执行，registered_jobs=0 属正常）；null = 调度器未启动
-export interface SchedulerStatus { running: boolean; registered_jobs: number; enabled_jobs: number; is_leader: boolean | null; reason?: string | null }
+// periodic_jobs / system_jobs / manual_jobs（2026-12-06 起）：按 job id 分类的注册情况，
+// registered_jobs 仍是三者之和（含义不变）。system_jobs 是系统周期任务（如数据保留清理）
+export interface SchedulerSystemJob { id: string; next_run_at: string | null }
+export interface SchedulerStatus {
+  running: boolean
+  registered_jobs: number
+  periodic_jobs: number
+  system_jobs: SchedulerSystemJob[]
+  manual_jobs: number
+  enabled_jobs: number
+  is_leader: boolean | null
+  reason?: string | null
+}
 export interface RerankStatus { mode: 'model' | 'lexical'; configured: boolean; provider: string | null; model: string | null; reason: string | null; last_error: { at: string; error: string } | null }
 export interface SystemStatus {
   app: string
+  // version（2026-12-06 起）：取自 APP_VERSION，未配置为 null；started_at 是进程启动时刻（带时区），不是请求时间
+  version: string | null
+  started_at: string
   database: { ok: boolean; reason: string | null }
   embedding: EmbeddingStatus
   rerank: RerankStatus

@@ -5,6 +5,7 @@
 """
 import logging
 import sys
+from datetime import datetime, timezone
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -22,6 +23,14 @@ from app.runtime import sandbox
 from app.services import auth_service
 
 logger = logging.getLogger(__name__)
+
+# 进程启动时刻：模块导入时记一次，不是每次请求的 now()。状态页的"已运行时长"据此计算，
+# 因此必须放在模块级；写在 get_system_status 里会把请求时间当成启动时间。
+PROCESS_STARTED_AT = datetime.now(timezone.utc)
+
+# "立即执行"一次性任务的 job id 前缀（scheduler.trigger_now）。与 scheduler 的注册口径保持一致：
+# 数字串是用户定时任务、manual- 前缀是一次性手动任务、其余是系统周期任务（如 system:data-retention）。
+MANUAL_JOB_PREFIX = "manual-"
 
 
 def _database_status(db: Session) -> dict:
@@ -44,21 +53,57 @@ def _scheduler_status(db: Session) -> dict:
     多实例选主（2026-11-18）：is_leader 表示本实例是否持有调度锁。
     False 时 registered_jobs 为 0 是**正常**的（定时任务由持锁实例执行），不能报成降级，
     否则每个从实例都会让全局横幅一直挂着"N 个任务未注册"。
+
+    任务分类（2026-12-06，docs/15 OP-16）：job id 是调度器注册时定的，与 scheduler 的实现同源——
+    数字串是用户定时任务（periodic_jobs）、manual- 前缀是"立即执行"的一次性任务（manual_jobs）、
+    其余是系统周期任务（system_jobs，如数据保留清理）。registered_jobs 仍是三类之和，
+    含义不变；分类只是为了让人在状态页看出"注册的都是什么"。
     """
     enabled = db.query(ScheduledJob).filter(ScheduledJob.is_enabled == True).count()  # noqa: E712
+    status = {
+        "running": False,
+        "registered_jobs": 0,
+        "periodic_jobs": 0,
+        "system_jobs": [],
+        "manual_jobs": 0,
+        "enabled_jobs": enabled,
+        # 未启动 = 没尝试过选主，is_leader 如实报 None（前端据此区分"未启动"与"从实例"）
+        "is_leader": None,
+    }
     try:
         from app.core.scheduler import is_leader, peek_scheduler
 
         sched = peek_scheduler()
         if sched is None:
-            # 未启动 = 没尝试过选主，is_leader 如实报 None（前端据此区分"未启动"与"从实例"）
-            return {"running": False, "registered_jobs": 0, "enabled_jobs": enabled, "is_leader": None}
-        registered = len(sched.get_jobs())
-        return {"running": bool(sched.running), "registered_jobs": registered, "enabled_jobs": enabled,
-                "is_leader": is_leader()}
+            return status
+        jobs = sched.get_jobs()
+        periodic = 0
+        manual = 0
+        system = []
+        for job in jobs:
+            job_id = str(job.id)
+            if job_id.startswith(MANUAL_JOB_PREFIX):
+                manual += 1
+            elif job_id.isdigit():
+                periodic += 1
+            else:
+                # next_run_time 是带时区的 datetime；调度器暂停 / 任务刚注册时为 None
+                next_run = getattr(job, "next_run_time", None)
+                system.append({"id": job_id, "next_run_at": next_run.isoformat() if next_run is not None else None})
+        system.sort(key=lambda item: item["id"])
+        status.update({
+            "running": bool(sched.running),
+            "registered_jobs": len(jobs),
+            "periodic_jobs": periodic,
+            "system_jobs": system,
+            "manual_jobs": manual,
+            "is_leader": is_leader(),
+        })
+        return status
     except Exception as e:
         logger.exception("读取调度器状态失败")
-        return {"running": False, "registered_jobs": 0, "enabled_jobs": enabled, "is_leader": None, "reason": str(e)[:200]}
+        status["reason"] = str(e)[:200]
+        return status
 
 
 # 状态接口里最多列出多少个不可检索的库：库可能很多（一次事故里所有绑同一个模型的库全不可用），
@@ -156,6 +201,10 @@ def get_system_status(db: Session, real_ip_header: bool = False) -> dict:
 
     return {
         "app": settings.APP_NAME,
+        # 版本号与进程启动时刻（2026-12-06）：契约只做加法。APP_VERSION 默认空串 → null，
+        # 页面据此显示"未设置"而不是编一个版本；started_at 是模块级常量，两次请求必然相同。
+        "version": settings.APP_VERSION.strip() or None,
+        "started_at": PROCESS_STARTED_AT.isoformat(),
         "database": database,
         "embedding": embedding,
         "rerank": rerank,

@@ -18,9 +18,10 @@ const ENTRY: Record<string, { to: string; label: string }> = {
   model_breaker: { to: '/models', label: '去模型' },
   scheduler: { to: '/schedules', label: '去定时任务' },
   kb_unsearchable: { to: '/knowledge-bases', label: '去知识库' },
-  client_ip: { to: '/system-settings', label: '去系统参数' },
-  login_guard: { to: '/system-settings', label: '去系统参数' },
-  rate_limit: { to: '/system-settings', label: '去系统参数' },
+  // 这三项的详情在系统参数页的"系统状态"页签（docs/15 OP-16），直接落到那个页签
+  client_ip: { to: '/system-settings?tab=status', label: '去系统状态' },
+  login_guard: { to: '/system-settings?tab=status', label: '去系统状态' },
+  rate_limit: { to: '/system-settings?tab=status', label: '去系统状态' },
   // 沙箱降级没有对应页面可去（服务器配置问题），只说明原因、不给入口
 }
 

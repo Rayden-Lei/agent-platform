@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=os.environ.get("ENV_FILE", ".env"), extra="ignore")
 
     APP_NAME: str = "Agent Platform"
+    # 发布版本号（docs/15 OP-16）：部署时设成发布号或 git 短 SHA，状态页显示"当前跑的是哪一版"。
+    # 默认空串，接口返回 null、页面显示"未设置" —— 不猜一个假版本号。
+    APP_VERSION: str = ""
     API_V1_PREFIX: str = "/api/v1"
     # 生产关闭交互式文档（docs/09 第三梯队）。/docs、/redoc、/openapi.json 会把全部路由、请求体结构
     # 与鉴权方式公开出去，对一个可被外部系统调用的中台等于免费给出攻击面清单。

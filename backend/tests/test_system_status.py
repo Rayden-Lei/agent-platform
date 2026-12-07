@@ -1,4 +1,6 @@
 """降级可见：向量后端模式、登录限流状态、切片 meta 里的向量后端快照。"""
+from datetime import datetime, timedelta, timezone
+
 from app.config import settings
 from app.db.models import Document, DocumentChunk
 from app.db.session import SessionLocal
@@ -47,6 +49,76 @@ def test_caller_cannot_read_system_status(client, auth_headers):
         assert r.status_code == 403, r.text
     finally:
         client.delete(f"/api/v1/users/{u.json()['id']}", headers=auth_headers)
+
+
+def test_system_status_version_comes_from_settings(client, auth_headers, monkeypatch):
+    """版本号取自 APP_VERSION；未配置时返回 null（页面显示"未设置"，不编版本号）。"""
+    monkeypatch.setattr(settings, "APP_VERSION", "v9.9.9")
+    body = client.get("/api/v1/system/status", headers=auth_headers).json()
+    assert body["version"] == "v9.9.9"
+
+    monkeypatch.setattr(settings, "APP_VERSION", "")
+    body = client.get("/api/v1/system/status", headers=auth_headers).json()
+    assert body["version"] is None
+
+
+def test_system_status_started_at_is_fixed_aware_time(client, auth_headers):
+    """started_at 是进程启动时刻（不是请求时间）：带时区偏移，且两次请求完全相同。"""
+    first = client.get("/api/v1/system/status", headers=auth_headers).json()["started_at"]
+    second = client.get("/api/v1/system/status", headers=auth_headers).json()["started_at"]
+    assert first == second
+    parsed = datetime.fromisoformat(first)
+    assert parsed.tzinfo is not None
+    assert parsed.utcoffset() is not None
+
+
+class _FakeJob:
+    def __init__(self, job_id: str, next_run_time):
+        self.id = job_id
+        self.next_run_time = next_run_time
+
+
+class _FakeScheduler:
+    """只实现状态接口用到的两个属性：running 与 get_jobs()。"""
+
+    running = True
+
+    def __init__(self, jobs):
+        self._jobs = jobs
+
+    def get_jobs(self):
+        return self._jobs
+
+
+def test_scheduler_new_fields_default_when_not_started(client, auth_headers, monkeypatch):
+    """调度器未启动（peek 返回 None，如 pytest / 从实例）：三个新字段要有明确默认值，不能抛错。"""
+    monkeypatch.setattr("app.core.scheduler.peek_scheduler", lambda: None)
+    body = client.get("/api/v1/system/status", headers=auth_headers).json()
+    sched = body["scheduler"]
+    assert sched["running"] is False
+    assert sched["periodic_jobs"] == 0
+    assert sched["system_jobs"] == []
+    assert sched["manual_jobs"] == 0
+    assert sched["is_leader"] is None
+
+
+def test_scheduler_splits_periodic_system_and_manual_jobs(client, auth_headers, monkeypatch):
+    """按 job id 分成三类：数字串 = 用户定时任务、manual- 前缀 = 立即执行、其余 = 系统周期任务。"""
+    next_run = datetime(2026, 12, 8, 3, 10, tzinfo=timezone(timedelta(hours=8)))
+    jobs = [
+        _FakeJob("12", next_run),
+        _FakeJob("system:data-retention", next_run),
+        _FakeJob("manual-12-1765000000.0", None),
+    ]
+    monkeypatch.setattr("app.core.scheduler.peek_scheduler", lambda: _FakeScheduler(jobs))
+    monkeypatch.setattr("app.core.scheduler.is_leader", lambda: True)
+
+    sched = client.get("/api/v1/system/status", headers=auth_headers).json()["scheduler"]
+    assert sched["registered_jobs"] == 3
+    assert sched["periodic_jobs"] == 1
+    assert sched["manual_jobs"] == 1
+    assert sched["system_jobs"] == [{"id": "system:data-retention", "next_run_at": "2026-12-08T03:10:00+08:00"}]
+    assert sched["is_leader"] is True
 
 
 def test_embedding_failure_degrades_and_is_recorded(monkeypatch):
