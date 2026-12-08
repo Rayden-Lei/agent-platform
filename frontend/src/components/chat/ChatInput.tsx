@@ -28,6 +28,7 @@ const ICON_STOP = (
 
 export default function ChatInput({ disabled, sending, onSend, onStop, compact, placeholder, maxLength, modelName }: Props) {
   const [text, setText] = useState('')
+  const [focused, setFocused] = useState(false)
   const glass = useTheme((s) => s.glass)
 
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -41,80 +42,94 @@ export default function ChatInput({ disabled, sending, onSend, onStop, compact, 
     if (areaRef.current) areaRef.current.style.height = 'auto'
   }
 
-  // 输入条整体收紧：原来 12px 外圈 + 10px 内圈 + 30px 按钮行，在小屏上占了近 1/4 高度
-  const pad = compact ? 6 : 10
+  // 输入条与上方消息阅读列同宽居中（净宽上限 820px），避免宽屏下输入框横跨整屏
+  const padY = compact ? 6 : 10
+  const padX = compact ? 12 : 18
 
   return (
     <div
-      className="shrink-0"
-      style={{ padding: pad, paddingBottom: `calc(${pad}px + env(safe-area-inset-bottom))` }}
+      className="chat-input-bar shrink-0"
+      style={{
+        paddingTop: padY,
+        paddingLeft: padX,
+        paddingRight: padX,
+        paddingBottom: `calc(${padY}px + env(safe-area-inset-bottom))`,
+      }}
     >
       <div
-        className="relative"
-        style={{ borderRadius: 'var(--radius-lg)', background: glass ? 'transparent' : 'var(--bg-elev)', border: '1px solid var(--border-strong)' }}
+        className="relative mx-auto w-full transition-[border-color,box-shadow]"
+        style={{
+          maxWidth: compact ? '100%' : 820,
+          borderRadius: 'var(--radius)',
+          background: glass ? 'color-mix(in srgb, var(--bg-elev) 82%, transparent)' : 'var(--bg-elev)',
+          border: `1px solid ${focused ? 'var(--accent)' : 'var(--border-strong)'}`,
+          boxShadow: focused ? '0 0 0 3px var(--accent-soft)' : 'var(--shadow-card)',
+        }}
       >
         <GlassSurface enabled={glass} cornerRadius={12} />
-        <div className="relative" style={{ padding: '8px 10px' }}>
-        <textarea
-          ref={areaRef}
-          value={text}
-          disabled={disabled}
-          onChange={(e) => {
-            setText(e.target.value)
-            // 自适应高度：1–6 行
-            const el = e.target
-            el.style.height = 'auto'
-            el.style.height = `${Math.min(el.scrollHeight, 6 * 22 + 16)}px`
-          }}
-          onKeyDown={(e) => {
-            // 组合态（输入法选词）不发送：keyCode 229 覆盖不带 isComposing 的浏览器
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              send()
-            }
-          }}
-          placeholder={placeholder ?? (disabled ? '请先选择已发布的智能体' : '输入消息，Enter 发送，Shift+Enter 换行')}
-          maxLength={maxLength}
-          rows={1}
-          className="w-full resize-none bg-transparent outline-none text-[13.5px] leading-[22px]"
-          style={{ color: 'var(--fg)', maxHeight: 6 * 22 + 16, minHeight: 22 }}
-        />
+        <div className="relative" style={{ padding: '8px 12px' }}>
+          <textarea
+            ref={areaRef}
+            value={text}
+            disabled={disabled}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onChange={(e) => {
+              setText(e.target.value)
+              // 自适应高度：1–6 行
+              const el = e.target
+              el.style.height = 'auto'
+              el.style.height = `${Math.min(el.scrollHeight, 6 * 22 + 16)}px`
+            }}
+            onKeyDown={(e) => {
+              // 组合态（输入法选词）不发送：keyCode 229 覆盖不带 isComposing 的浏览器
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                send()
+              }
+            }}
+            placeholder={placeholder ?? (disabled ? '请先选择已发布的智能体' : '输入消息，Enter 发送，Shift+Enter 换行')}
+            maxLength={maxLength}
+            rows={1}
+            className="w-full resize-none bg-transparent outline-none text-[13.5px] leading-[22px]"
+            style={{ color: 'var(--fg)', maxHeight: 6 * 22 + 16, minHeight: 22 }}
+          />
 
-        <div className="flex items-center gap-1.5 mt-1.5">
-          {/* 回形针（附件）已移除：后端没有 /chat/attachments（docs/15 CH-13 未实施），
-              摆一个 disabled 按钮只会让使用者以为点了没反应。等功能做出来再加回来。 */}
-          {modelName && (
-            <span className="text-[12px] px-2 py-1 rounded-lg truncate" style={{ color: 'var(--fg-muted)' }} title={modelName}>
-              {modelName}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 mt-1.5">
+            {/* 回形针（附件）已移除：后端没有 /chat/attachments（docs/15 CH-13 未实施），
+                摆一个 disabled 按钮只会让使用者以为点了没反应。等功能做出来再加回来。 */}
+            {modelName && (
+              <span className="text-[12px] px-2 py-1 rounded-lg truncate" style={{ color: 'var(--fg-muted)' }} title={modelName}>
+                {modelName}
+              </span>
+            )}
 
-          <span className="ml-auto" />
+            <span className="ml-auto" />
 
-          {sending ? (
-            <button
-              type="button"
-              onClick={onStop}
-              aria-label="停止生成"
-              className="w-[30px] h-[30px] rounded-full flex items-center justify-center shrink-0"
-              style={{ background: '#DC2626', color: '#fff' }}
-            >
-              {ICON_STOP}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={send}
-              disabled={!canSend}
-              aria-label="发送"
-              className="w-[30px] h-[30px] rounded-full flex items-center justify-center shrink-0 transition-opacity disabled:opacity-35"
-              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-            >
-              {ICON_SEND}
-            </button>
-          )}
-        </div>
+            {sending ? (
+              <button
+                type="button"
+                onClick={onStop}
+                aria-label="停止生成"
+                className="w-[30px] h-[30px] rounded-full flex items-center justify-center shrink-0"
+                style={{ background: 'var(--danger)', color: 'var(--color-destructive-foreground)' }}
+              >
+                {ICON_STOP}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={send}
+                disabled={!canSend}
+                aria-label="发送"
+                className="w-[30px] h-[30px] rounded-full flex items-center justify-center shrink-0 transition-opacity disabled:opacity-35"
+                style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+              >
+                {ICON_SEND}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

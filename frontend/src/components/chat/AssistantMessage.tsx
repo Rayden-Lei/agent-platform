@@ -11,9 +11,9 @@ import { copyText } from '../../utils/clipboard'
 import { formatCost, formatNumber } from '../../utils/format'
 import { formatDuration, fromNow } from '../../utils/time'
 
-// 助手消息：不再套气泡，直接平铺在页面上（长回答读起来更舒服）。
-// 顺序：头像与名称 → 思考过程（折叠一行）→ 工具调用（细线清单）→ 回答正文 → 引用来源 → 脚注。
-// streaming 为 true 且正文为空时展示"思考中…"占位。能看到哪些过程信息由 capabilities 决定（D-19）。
+// 助手消息：带明确边框与抬升底色的卡片气泡，在浅色 / 深色主题下都与消息区底板形成清晰边界。
+// 顺序：头像与名称 → 回答卡片（思考过程 → 工具调用 → 回答正文 → 引用来源）→ 脚注。
+// streaming 为 true 且正文为空时展示"正在生成回答…"占位。能看到哪些过程信息由 capabilities 决定（D-19）。
 interface Props {
   msg: Msg
   streaming?: boolean
@@ -78,8 +78,10 @@ export default function AssistantMessage({ msg, streaming, capabilities, onShowD
       m.retrieval_ms ? `检索 ${formatDuration(m.retrieval_ms)}` : '', m.cost != null ? `成本 ${formatCost(m.cost)}` : ''].filter(Boolean).join(' · ')
     : ''
 
+  const hasProcessInfo = !!(msg.reasoning || msg.tools?.length || msg.citations?.length || msg.kbUnsearchable?.length)
+
   return (
-    <div className="flex flex-col gap-2 max-w-full">
+    <div className="flex flex-col gap-1.5 max-w-full">
       {/* 头像与名称：头像取智能体名首字，颜色由主题 accent 决定 */}
       <div className="flex items-center gap-2">
         <span
@@ -89,27 +91,36 @@ export default function AssistantMessage({ msg, streaming, capabilities, onShowD
         >
           {agentName.slice(0, 1)}
         </span>
-        <span className="text-[11.5px] tracking-wide" style={{ color: 'var(--fg-subtle)' }}>{agentName}</span>
+        <span className="text-[12px] font-medium tracking-wide" style={{ color: 'var(--fg-muted)' }}>{agentName}</span>
       </div>
 
-      <ThinkingTrace citations={msg.citations} kbUnsearchable={msg.kbUnsearchable} tools={msg.tools} reasoning={msg.reasoning}
-        running={streaming && !hasContent} streaming={streaming} />
-      <ToolList tools={msg.tools} showDetails={capabilities.showToolDetails} />
+      {/* 回答卡片容器：独立底色 + 明确边框 + 轻投影，解决长回答无边界、混入背景的问题 */}
+      <div
+        className="flex min-w-0 flex-col gap-2.5 rounded-xl px-4 py-3"
+        style={{
+          background: 'var(--bg-elev)',
+          border: '1px solid var(--border-strong)',
+          boxShadow: 'var(--shadow-card)',
+        }}
+      >
+        <ThinkingTrace citations={msg.citations} kbUnsearchable={msg.kbUnsearchable} tools={msg.tools} reasoning={msg.reasoning}
+          running={streaming && !hasContent} streaming={streaming} />
+        <ToolList tools={msg.tools} showDetails={capabilities.showToolDetails} />
 
-      {hasContent ? (
-        <AnswerMarkdown content={msg.content} citations={capabilities.showCitations ? msg.citations : undefined} />
-      ) : streaming ? (
-        <div className="text-[13px]" style={{ color: 'var(--fg-subtle)' }}>正在生成回答…</div>
-      ) : null}
+        {hasContent ? (
+          <AnswerMarkdown content={msg.content} citations={capabilities.showCitations ? msg.citations : undefined} />
+        ) : streaming ? (
+          <div className="text-[13px]" style={{ color: 'var(--fg-subtle)' }}>正在生成回答…</div>
+        ) : !hasProcessInfo ? (
+          <div className="text-[13px]" style={{ color: 'var(--fg-subtle)' }}>已停止生成</div>
+        ) : null}
 
-      {capabilities.showCitations && <ContextCards citations={msg.citations} />}
+        {capabilities.showCitations && <ContextCards citations={msg.citations} />}
+      </div>
 
-      {/* 脚注：一行紧凑排列，元信息在前、操作紧跟其后。
-          原来用 justify-between 把操作推到容器最右边（回答宽 88%，按钮离正文很远），
-          现在不留空白，鼠标从正文滑到按钮的距离更短。
-          再往下贴一点（-mt-1.5 抵消外层 gap）：正文与脚注之间只留 2px，不再是 10px 的空白。 */}
+      {/* 脚注：紧贴卡片下方紧凑排列，元信息在前、操作紧跟其后 */}
       {!streaming && (hasContent || msg.usage) && (
-        <div className="-mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-none" style={{ color: 'var(--fg-subtle)' }}>
+        <div className="usage-footer flex flex-wrap items-center gap-x-1.5 gap-y-1 px-0.5 text-[11.5px] leading-none" style={{ color: 'var(--fg-subtle)' }}>
           {debugText && <span className="tabular-nums">{debugText}</span>}
           {debugText && usageText && <Dot />}
           {usageText && <span className="tabular-nums" title={usageTitle}>{usageText}</span>}

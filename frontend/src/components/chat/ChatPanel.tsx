@@ -53,12 +53,21 @@ export default function ChatPanel({
   return (
     <div
       className="flex-1 flex flex-col min-w-0 min-h-0 rounded-xl overflow-hidden"
-      style={{ background: 'var(--bg-elev)', border: '1px solid var(--border)' }}
+      style={{
+        background: 'color-mix(in srgb, var(--bg) 60%, var(--bg-elev))',
+        border: '1px solid var(--border-strong)',
+        boxShadow: 'var(--shadow-card)',
+      }}
     >
       {header && (
         <div
           className="shrink-0 flex items-center gap-2 px-4"
-          style={{ paddingTop: 10, paddingBottom: 10, borderBottom: '1px solid var(--border)' }}
+          style={{
+            paddingTop: 10,
+            paddingBottom: 10,
+            background: 'var(--bg-elev)',
+            borderBottom: '1px solid var(--border)',
+          }}
         >
           {header}
         </div>

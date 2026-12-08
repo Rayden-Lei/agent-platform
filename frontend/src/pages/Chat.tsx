@@ -277,7 +277,10 @@ export default function Chat() {
   const feedback = useMessageFeedback(setMessages, conversationId)
 
   const sidebar = (
-    <div className="h-full min-h-0 shrink-0 rounded-xl border border-border bg-card p-3" style={{ width: isMobile ? '100%' : 240 }}>
+    <div
+      className="h-full min-h-0 shrink-0 rounded-xl border border-border-strong bg-card p-3"
+      style={{ width: isMobile ? '100%' : 240, boxShadow: 'var(--shadow-card)' }}
+    >
       <ConversationList
         conversations={conversations} total={total} currentId={conversationId} q={q} onSearch={setQ}
         error={convError} loading={convLoading} onRetry={() => loadConversations(1)}
