@@ -16,7 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        # 钉住 digest：pgvector/pgvector:pg16 是浮动 tag，2026-12-08 上游更新（484e8380… → e6d8e5e3…）后
+        # HNSW 过滤召回的行为变了，test_hnsw_filtered_recall 的 5 条基线用例（依赖 ef_search=10 复现召回不足）
+        # 稳定失败，与业务代码无关。这里回到上一个全绿的镜像，保证 CI 可复现；测试适配新版后可以解除。
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         env:
           POSTGRES_USER: admin
           POSTGRES_PASSWORD: postgres
