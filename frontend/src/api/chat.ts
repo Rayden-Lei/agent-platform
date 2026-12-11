@@ -12,6 +12,7 @@ export interface ConversationRow {
   target_name: string | null // 归属对象当时的名字；对象删除后仍保留，列表里不至于只剩一个数字
   title: string | null
   summary: string | null // 更早消息的持久化摘要，用于排查模型"记错上下文"
+  last_message_preview?: string | null // 最后一条消息的纯文本预览（列表行展示用，超长已由后端截断）
   // 置顶（列表接口新增，服务端已把置顶排在最前）。可选：分享访客页的会话是访客专用结构，
   // 没有置顶能力，前端据此合成 ConversationRow 时不带这两项。
   pinned?: boolean

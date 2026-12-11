@@ -81,25 +81,25 @@ export default function AssistantMessage({ msg, streaming, capabilities, onShowD
   const hasProcessInfo = !!(msg.reasoning || msg.tools?.length || msg.citations?.length || msg.kbUnsearchable?.length)
 
   return (
-    <div className="flex flex-col gap-1.5 max-w-full">
+    <div className="flex flex-col gap-2 max-w-full">
       {/* 头像与名称：头像取智能体名首字，颜色由主题 accent 决定 */}
       <div className="flex items-center gap-2">
         <span
-          className="w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-semibold shrink-0"
+          className="size-7 rounded-full flex items-center justify-center text-[12px] font-semibold shrink-0"
           style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
           aria-hidden="true"
         >
           {agentName.slice(0, 1)}
         </span>
-        <span className="text-[12px] font-medium tracking-wide" style={{ color: 'var(--fg-muted)' }}>{agentName}</span>
+        <span className="text-[13px] font-medium tracking-wide" style={{ color: 'var(--fg-muted)' }}>{agentName}</span>
       </div>
 
       {/* 回答卡片容器：独立底色 + 明确边框 + 轻投影，解决长回答无边界、混入背景的问题 */}
       <div
-        className="flex min-w-0 flex-col gap-2.5 rounded-xl px-4 py-3"
+        className="flex min-w-0 flex-col gap-3 rounded-2xl px-5 py-4"
         style={{
           background: 'var(--bg-elev)',
-          border: '1px solid var(--border-strong)',
+          border: '1px solid var(--border)',
           boxShadow: 'var(--shadow-card)',
         }}
       >

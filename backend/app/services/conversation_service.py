@@ -143,18 +143,43 @@ def message_counts(db: Session, conversation_ids: list[int]) -> dict:
                         .group_by(Message.conversation_id).all())
 
 
+def last_message_previews(db: Session, conversation_ids: list[int], limit: int = 140) -> dict[int, str]:
+    """一批会话最后一条消息的纯文本预览（列表行用，一次窗口查询，不逐条回查）。
+
+    只用于展示：换行压成空格、超长截断；Markdown 标记不在这里解析，前端按普通文本展示。
+    """
+    if not conversation_ids:
+        return {}
+    ranked = (
+        db.query(
+            Message.conversation_id.label("conversation_id"),
+            Message.content.label("content"),
+            func.row_number().over(partition_by=Message.conversation_id, order_by=Message.id.desc()).label("rn"),
+        )
+        .filter(Message.conversation_id.in_(conversation_ids))
+        .subquery()
+    )
+    rows = db.query(ranked.c.conversation_id, ranked.c.content).filter(ranked.c.rn == 1).all()
+    out: dict[int, str] = {}
+    for conversation_id, content in rows:
+        text = " ".join((content or "").split())
+        out[int(conversation_id)] = text[:limit] + ("…" if len(text) > limit else "")
+    return out
+
+
 def _serialize(db: Session, rows: list[Conversation]) -> list[dict]:
-    """会话行 → 接口结构：消息数用一次分组查询，对象名按类型各一次 IN 查询，不逐行查库。
+    """会话行 → 接口结构：消息数 / 最后一条消息预览用批量查询，对象名按类型各一次 IN 查询，不逐行查库。
 
     kind / target_id / target_name 是三种对话统一的归属口径（docs/17 §3.3）：前端按 kind 切页签、
     按 target_id 选对象，不需要知道哪个类型对应哪一列。原来的 agent_id / agent_name 已随之退休。
     """
     counts = message_counts(db, [c.id for c in rows])
+    previews = last_message_previews(db, [c.id for c in rows])
     names = names_of(db, rows)
     return [{
         "id": c.id, "kind": c.kind, "target_id": getattr(c, TARGET_COLUMN[c.kind], None),
         "target_name": names.get((c.kind, getattr(c, TARGET_COLUMN[c.kind], None))),
-        "title": c.title, "summary": c.summary,
+        "title": c.title, "summary": c.summary, "last_message_preview": previews.get(c.id),
         "pinned": c.pinned_at is not None, "pinned_at": c.pinned_at.isoformat() if c.pinned_at else None,
         "message_count": int(counts.get(c.id, 0)),
         "created_at": c.created_at.isoformat(), "updated_at": c.updated_at.isoformat(),

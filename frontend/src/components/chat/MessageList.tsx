@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown } from 'lucide-react'
 import AssistantMessage from './AssistantMessage'
 import ErrorBoundary from '../common/ErrorBoundary'
@@ -18,7 +18,7 @@ interface Props {
   sending: boolean
   isMobile: boolean
   loading?: boolean
-  emptyHint: string
+  emptyHint: ReactNode
   capabilities: ChatCapabilities
   agentName?: string
   onShowDetails?: (msg: Msg) => void
@@ -107,17 +107,17 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
         className="flex-1 overflow-auto"
         style={{ minHeight: 0 }}
       >
-        {/* 居中定宽阅读列：与底部 ChatInput 对齐（内容净宽上限 820px），避免大屏下单行百字过宽 */}
+        {/* 居中定宽阅读列：与底部 ChatInput 对齐（内容净宽上限 880px），避免大屏下单行百字过宽 */}
         <div
-          className="box-border mx-auto flex min-h-full w-full flex-col gap-4"
+          className="box-border mx-auto flex min-h-full w-full flex-col gap-5"
           style={{
-            maxWidth: isMobile ? '100%' : 856,
-            padding: isMobile ? '12px 12px' : '16px 18px',
+            maxWidth: isMobile ? '100%' : 880,
+            padding: isMobile ? '12px 12px' : '24px 30px 20px',
           }}
         >
           {messages.length === 0 && !loading && (
             <div className="flex-1 flex items-center justify-center">
-              <div className="text-center max-w-sm text-[13px]" style={{ color: 'var(--fg-subtle)' }}>{emptyHint}</div>
+              <div className="text-center" style={{ color: 'var(--fg-subtle)' }}>{emptyHint}</div>
             </div>
           )}
           {loading && messages.length === 0 && (
@@ -127,6 +127,9 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
               ))}
             </div>
           )}
+
+          {/* 短会话时把消息推到底部：一轮对话悬在页面顶部会像文档预览，贴在输入框上方才像聊天 */}
+          {messages.length > 0 && <div className="flex-1" aria-hidden="true" />}
 
           {messages.map((m, i) => {
             // 只有"最后一条且正在发送中的 assistant 消息"才算流式中，驱动脉冲与占位文案
@@ -138,11 +141,11 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
               return (
                 <div key={i} className="flex shrink-0 flex-col items-end gap-1">
                   <div
-                    className="whitespace-pre-wrap text-[13.5px] leading-[1.7]"
+                    className="whitespace-pre-wrap text-[14px] leading-[1.75]"
                     style={{
-                      maxWidth: isMobile ? '90%' : '76%',
-                      padding: '8px 12px',
-                      borderRadius: 'var(--radius)',
+                      maxWidth: isMobile ? '90%' : '72%',
+                      padding: '10px 14px',
+                      borderRadius: '16px 16px 4px 16px',
                       background: 'var(--accent)',
                       color: 'var(--accent-fg)',
                       boxShadow: 'var(--shadow-card)',
@@ -155,7 +158,7 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
               )
             }
             return (
-              <div key={i} className="shrink-0" style={{ maxWidth: isMobile ? '100%' : 760 }}>
+              <div key={i} className="shrink-0" style={{ maxWidth: isMobile ? '100%' : 780 }}>
                 {/* 单条消息兜底：模型产出的结构不可预知（Markdown、公式、引用标记），
                     某一条渲染崩掉时只丢这一条，页面与输入框都还在 */}
                 <ErrorBoundary>

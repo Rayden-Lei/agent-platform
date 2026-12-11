@@ -1,11 +1,25 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { BatchResult, ConversationRow } from '../../api'
 import InlineConfirm from '../ui/InlineConfirm'
 import ConversationItem from './ConversationItem'
 
-// 会话列表：搜索 + 新建 + 按更新时间倒序；当前会话高亮。
+// 会话列表：搜索 + 新建 + 置顶 / 按更新时间分组；当前会话高亮。
 // 会话管理（docs/15 CH-11）是可选能力：对话页传 onRename / onTogglePin / onExport / onBatchDelete，
 // 分享访客页与装配页调试不传，渲染结果与改造前完全一样。
+// 会话按最后活跃日期分组：列表里不再是一整列没有节奏的时间项。
+function dateGroup(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '更早'
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const diff = Math.floor((today - day) / 86_400_000)
+  if (diff <= 0) return '今天'
+  if (diff === 1) return '昨天'
+  if (diff < 7) return '近 7 天'
+  return '更早'
+}
+
 interface Props {
   conversations: ConversationRow[]
   total: number
@@ -39,6 +53,17 @@ export default function ConversationList({
   const selectedIds = conversations.filter((c) => selected.has(c.id)).map((c) => c.id)
   // 全选只覆盖已加载的这几条（见下面的文案）：判断是否已全选也按已加载条数算
   const allSelected = conversations.length > 0 && selectedIds.length >= conversations.length
+  const groupedConversations = useMemo(() => {
+    const pinned = conversations.filter((c) => c.pinned)
+    const groups: { label: string; items: ConversationRow[] }[] = []
+    if (pinned.length > 0) groups.push({ label: '置顶', items: pinned })
+    const rest = conversations.filter((c) => !c.pinned)
+    for (const label of ['今天', '昨天', '近 7 天', '更早']) {
+      const items = rest.filter((c) => dateGroup(c.updated_at) === label)
+      if (items.length > 0) groups.push({ label, items })
+    }
+    return groups
+  }, [conversations])
 
   const toggleSelect = (id: number) => setSelected((prev) => {
     const next = new Set(prev)
@@ -131,20 +156,25 @@ export default function ConversationList({
         ) : conversations.length === 0 ? (
           <div className="text-[12.5px] py-6 text-center" style={{ color: 'var(--fg-subtle)' }}>还没有会话</div>
         ) : null}
-        {conversations.map((c) => (
-          <ConversationItem
-            key={c.id}
-            conversation={c}
-            active={c.id === currentId}
-            selected={selected.has(c.id)}
-            batchMode={batchMode}
-            onSelect={onSelect}
-            onToggleSelect={toggleSelect}
-            onDelete={onDelete}
-            onRename={onRename}
-            onTogglePin={onTogglePin}
-            onExport={onExport}
-          />
+        {groupedConversations.map((group) => (
+          <div key={group.label} className="flex flex-col gap-0.5">
+            <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium" style={{ color: 'var(--fg-subtle)' }}>{group.label}</div>
+            {group.items.map((c) => (
+              <ConversationItem
+                key={c.id}
+                conversation={c}
+                active={c.id === currentId}
+                selected={selected.has(c.id)}
+                batchMode={batchMode}
+                onSelect={onSelect}
+                onToggleSelect={toggleSelect}
+                onDelete={onDelete}
+                onRename={onRename}
+                onTogglePin={onTogglePin}
+                onExport={onExport}
+              />
+            ))}
+          </div>
         ))}
         {conversations.length < total && (
           <button type="button" onClick={onLoadMore} className="text-[12px] py-2 rounded-lg" style={{ color: 'var(--accent)' }}>

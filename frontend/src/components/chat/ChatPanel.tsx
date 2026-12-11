@@ -11,8 +11,10 @@ interface Props {
   messages: Msg[]
   sending: boolean
   loading?: boolean
-  emptyHint: string
+  emptyHint: ReactNode
   isMobile: boolean
+  /** 登录对话页使用工作台版阅读面；调试面板与分享页保持原有紧凑外观 */
+  surface?: 'default' | 'workspace'
   inputDisabled?: boolean
   inputPlaceholder?: string
   maxLength?: number
@@ -30,7 +32,7 @@ interface Props {
 }
 
 export default function ChatPanel({
-  header, messages, sending, loading, emptyHint, isMobile, inputDisabled, inputPlaceholder,
+  header, messages, sending, loading, emptyHint, isMobile, surface = 'default', inputDisabled, inputPlaceholder,
   maxLength, capabilities, agentName, modelName, onSend, onStop, onRegenerate, onShowDetails,
   onFeedback, onClearFeedback, feedbackPendingIds,
 }: Props) {
@@ -52,19 +54,19 @@ export default function ChatPanel({
   }, [stopSpeaking])
   return (
     <div
-      className="flex-1 flex flex-col min-w-0 min-h-0 rounded-xl overflow-hidden"
+      className={`flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ${surface === 'workspace' ? 'chat-workspace-panel rounded-2xl' : 'rounded-xl'}`}
       style={{
-        background: 'color-mix(in srgb, var(--bg) 60%, var(--bg-elev))',
+        background: surface === 'workspace' ? 'var(--bg-soft-2)' : 'color-mix(in srgb, var(--bg) 60%, var(--bg-elev))',
         border: '1px solid var(--border-strong)',
-        boxShadow: 'var(--shadow-card)',
+        boxShadow: surface === 'workspace' ? 'var(--shadow)' : 'var(--shadow-card)',
       }}
     >
       {header && (
         <div
           className="shrink-0 flex items-center gap-2 px-4"
           style={{
-            paddingTop: 10,
-            paddingBottom: 10,
+            paddingTop: surface === 'workspace' ? 14 : 10,
+            paddingBottom: surface === 'workspace' ? 14 : 10,
             background: 'var(--bg-elev)',
             borderBottom: '1px solid var(--border)',
           }}

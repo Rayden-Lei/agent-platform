@@ -118,6 +118,10 @@ html, body, #root {
    整块回答看着又大又散（2026-11-05 使用者反馈"AI 回复字体太大"）。
    正文 13.5px / 行高 1.65 与用户消息一致；标题按 1.5 / 1.25 / 1.1 倍递减，不跳回 20px。 */
 .markdown-body { font-size: 13.5px; line-height: 1.65; word-break: break-word; }
+/* 登录对话页的阅读面：与列表、输入条同一套 860px 阅读列，正文比旧版大一号 */
+.chat-workspace-panel .markdown-body { font-size: 14.5px; line-height: 1.8; }
+.chat-workspace-panel .markdown-body p { margin-bottom: 9px; }
+.chat-workspace-panel .markdown-body li + li { margin-top: 4px; }
 .markdown-body p { margin: 0 0 7px; }
 .markdown-body p:last-child { margin-bottom: 0; }
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 { margin: 11px 0 6px; font-weight: 600; line-height: 1.4; }

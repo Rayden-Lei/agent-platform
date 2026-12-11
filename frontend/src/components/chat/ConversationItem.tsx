@@ -77,7 +77,7 @@ export default function ConversationItem({
       tabIndex={0}
       onClick={click}
       onKeyDown={(e) => { if (e.key === 'Enter') click() }}
-      className="group relative flex shrink-0 items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer text-[12.5px]"
+      className="group relative flex shrink-0 items-center gap-2.5 px-3 py-2.5 rounded-xl cursor-pointer text-[13px]"
       style={{
         background: active && !batchMode ? 'var(--accent-soft)' : 'transparent',
         color: active && !batchMode ? 'var(--fg)' : 'var(--fg-muted)',
@@ -107,12 +107,18 @@ export default function ConversationItem({
             style={{ background: 'var(--bg-soft-2)', border: '1px solid var(--accent)', color: 'var(--fg)' }}
           />
         ) : (
-          <div className="flex items-center gap-1 truncate" style={{ fontWeight: active ? 550 : 400 }}>
+          <div className="flex items-center gap-1 truncate" style={{ fontWeight: active ? 600 : 450 }}>
             {c.pinned && <span title="已置顶" style={{ color: 'var(--accent)' }} className="shrink-0">{PIN_ICON}</span>}
             <span className="truncate">{c.title || '未命名会话'}</span>
           </div>
         )}
-        <div className="text-[11px]" style={{ color: 'var(--fg-subtle)' }}>{fromNow(c.updated_at)}</div>
+        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]" style={{ color: 'var(--fg-subtle)' }}>
+          <span className="truncate">
+            {c.last_message_preview?.trim() || (c.message_count > 0 ? `${c.message_count} 条消息` : '新会话')}
+          </span>
+          <span className="shrink-0" aria-hidden="true" style={{ opacity: 0.55 }}>·</span>
+          <span className="shrink-0">{fromNow(c.updated_at)}</span>
+        </div>
       </div>
 
       {!batchMode && !editing && !managed && (

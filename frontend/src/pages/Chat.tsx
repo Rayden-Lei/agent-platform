@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { MessageSquare, Plus } from 'lucide-react'
+import { Bot, MessageSquare, Plus } from 'lucide-react'
 import Button from '../components/ui/Button'
 import {
   chatAgentStream, chatModelStream, chatWorkflowStream, getConversation,
@@ -232,6 +232,29 @@ export default function Chat() {
     : kind === 'workflow' ? '还没有已发布的工作流；工作流要先发布才能作为对话目标'
       : canManageAgents ? '没有已发布的智能体，先去智能体页发布一个' : '还没有可用的智能体，请联系管理员发布'
   const emptyChatText = currentName ? `向「${currentName}」发送第一条消息开始对话` : `先在左侧选择一个${kindLabel}`
+  const welcome = currentName ? (
+    <div className="flex flex-col items-center gap-3.5 px-4 py-8">
+      <span
+        className="flex size-14 items-center justify-center rounded-[18px]"
+        style={{ background: 'var(--accent)', color: 'var(--accent-fg)', boxShadow: 'var(--shadow)' }}
+        aria-hidden="true"
+      >
+        <Bot className="size-6" />
+      </span>
+      <div className="flex flex-col items-center gap-1.5 text-center">
+        <div className="text-[18px] font-semibold" style={{ color: 'var(--fg)' }}>开始和「{currentName}」对话</div>
+        <p className="m-0 max-w-[360px] text-[13px] leading-6" style={{ color: 'var(--fg-muted)' }}>
+          {currentDescription || '直接输入问题，回答会显示在这里。'}
+        </p>
+      </div>
+      <div
+        className="rounded-full px-3 py-1 text-[11.5px]"
+        style={{ background: 'var(--bg-soft-2)', color: 'var(--fg-subtle)', border: '1px solid var(--border)' }}
+      >
+        支持 Markdown、引用来源与工具调用
+      </div>
+    </div>
+  ) : emptyChatText
 
   const pickerPlaceholder = kind === 'model' ? '选择模型' : kind === 'workflow' ? '选择工作流' : '选择已发布的智能体'
 
@@ -278,8 +301,8 @@ export default function Chat() {
 
   const sidebar = (
     <div
-      className="h-full min-h-0 shrink-0 rounded-xl border border-border-strong bg-card p-3"
-      style={{ width: isMobile ? '100%' : 240, boxShadow: 'var(--shadow-card)' }}
+      className="h-full min-h-0 shrink-0 rounded-2xl border border-border bg-card p-3.5"
+      style={{ width: isMobile ? '100%' : 276, boxShadow: 'var(--shadow)' }}
     >
       <ConversationList
         conversations={conversations} total={total} currentId={conversationId} q={q} onSearch={setQ}
@@ -296,20 +319,34 @@ export default function Chat() {
   )
 
   const header = (
-    <>
-      {isMobile && (
-        <Button size="sm" variant="secondary" icon={<MessageSquare />} onClick={() => setShowList(true)}>会话</Button>
-      )}
+    <div className="flex w-full items-center gap-3">
+      <span
+        className="flex size-9 shrink-0 items-center justify-center rounded-[11px] text-[14px] font-semibold"
+        style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+        aria-hidden="true"
+      >
+        {(currentName ?? kindLabel).slice(0, 1)}
+      </span>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[14px] font-semibold text-foreground">{currentName ?? `未选择${kindLabel}`}</div>
-        {currentDescription && (
-          <div className="truncate text-[12px] text-muted-foreground">{currentDescription}</div>
-        )}
+        <div className="flex items-center gap-2">
+          <span className="truncate text-[16px] font-semibold" style={{ color: 'var(--fg)' }}>{currentName ?? `未选择${kindLabel}`}</span>
+          <span
+            className="shrink-0 rounded-full px-2 py-0.5 text-[11px]"
+            style={{ background: 'var(--bg-soft-2)', color: 'var(--fg-muted)', border: '1px solid var(--border)' }}
+          >
+            {kindLabel}
+          </span>
+        </div>
+        <div className="mt-0.5 truncate text-[12.5px]" style={{ color: 'var(--fg-muted)' }}>
+          {currentDescription || `和${kindLabel}开始一段新对话`}
+        </div>
       </div>
-      {isMobile && (
-        <Button size="sm" variant="secondary" icon={<Plus />} onClick={newConversation} aria-label="新建会话" />
+      {isMobile ? (
+        <Button size="sm" variant="secondary" icon={<MessageSquare />} onClick={() => setShowList(true)}>会话</Button>
+      ) : (
+        <Button size="sm" variant="secondary" icon={<Plus />} onClick={newConversation}>新对话</Button>
       )}
-    </>
+    </div>
   )
   // 说明行放在面板外侧的顶部：ChatPanel 的 props 形状三处共用，不为一个提示去改它的接口
   const hintLine = workflowHint && (
@@ -327,11 +364,12 @@ export default function Chat() {
       : kind === 'workflow' && workflowChoice?.messageVar ? `输入消息，将填入变量 ${workflowChoice.messageVar}，Enter 发送`
         : undefined
   const chatArea = (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
       {hintLine}
       <ChatPanel
+        surface="workspace"
         header={header} messages={messages} sending={stream.sending} loading={loadingMessages} isMobile={isMobile}
-        emptyHint={emptyChatText}
+        emptyHint={welcome}
         inputDisabled={!targetId || workflowBlocked} maxLength={CHAT_MESSAGE_MAX_CHARS} capabilities={capabilities}
         agentName={currentName}
         inputPlaceholder={inputPlaceholder}
