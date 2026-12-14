@@ -21,6 +21,26 @@ KINDS = (KIND_MODEL, KIND_AGENT, KIND_WORKFLOW)
 # 类型 → 会话上记录归属的列名。互斥由 DB 约束兜底（models.Conversation 的 ck_conversations_kind）
 TARGET_COLUMN = {KIND_MODEL: "model_id", KIND_AGENT: "agent_id", KIND_WORKFLOW: "workflow_id"}
 
+# 有效消息（docs/15 CH-06、D-23）：被"重新生成"替换掉的回答打了失效时间，行保留但不再算会话内容。
+# 上下文装配、GET messages、导出、消息数、最后一条预览、摘要折叠全部只看有效消息，口径只在这一处定义。
+MESSAGE_IS_LIVE = Message.superseded_at.is_(None)
+
+
+def live_messages(db: Session, conversation_id: int):
+    """一个会话的有效消息查询（未排序，调用方按需 order_by / limit）。"""
+    return db.query(Message).filter(Message.conversation_id == conversation_id, MESSAGE_IS_LIVE)
+
+
+def context_messages(db: Session, conversation_id: int):
+    """进模型上下文与摘要折叠的消息（未排序）：有效消息里再去掉 failed 的回答与空正文的回答（docs/15 CH-06）。
+
+    failed 的正文是出错前的半截，喂给模型等于让它接着一段残缺的"自己的回答"往下说；空正文（停止时一个字都没生成）
+    对模型没有意义，部分厂商还会拒收空的 assistant 消息。被停止但已有正文的回答照常进上下文：使用者已经看到了它。
+    三种对话的上下文装配（chat_service、model_chat）与摘要折叠都走这里，口径只有这一处。
+    """
+    return live_messages(db, conversation_id).filter(Message.status != "failed", Message.content != "")
+
+
 CHANNEL_UI = "ui"
 CHANNEL_API = "api"
 CHANNEL_SHARE = "share"
@@ -139,7 +159,7 @@ def message_counts(db: Session, conversation_ids: list[int]) -> dict:
     if not conversation_ids:
         return {}
     return rows_to_dict(db.query(Message.conversation_id, func.count(Message.id))
-                        .filter(Message.conversation_id.in_(conversation_ids))
+                        .filter(Message.conversation_id.in_(conversation_ids), MESSAGE_IS_LIVE)
                         .group_by(Message.conversation_id).all())
 
 
@@ -156,7 +176,8 @@ def last_message_previews(db: Session, conversation_ids: list[int], limit: int =
             Message.content.label("content"),
             func.row_number().over(partition_by=Message.conversation_id, order_by=Message.id.desc()).label("rn"),
         )
-        .filter(Message.conversation_id.in_(conversation_ids))
+        # 空正文的回答（停止时一个字都没生成、出错前没生成任何内容）不当预览：列表上显示一行空白不如显示上一句
+        .filter(Message.conversation_id.in_(conversation_ids), MESSAGE_IS_LIVE, Message.content != "")
         .subquery()
     )
     rows = db.query(ranked.c.conversation_id, ranked.c.content).filter(ranked.c.rn == 1).all()
@@ -231,18 +252,20 @@ def list_messages(db: Session, conversation_id: int, caller: Caller, full_tool_r
     return serialize_messages(db, conversation_id, full_tool_results, limit)
 
 
-def serialize_messages(db: Session, conversation_id: int, full_tool_results: bool = False, limit: int = MESSAGES_MAX) -> list[dict]:
+def serialize_messages(db: Session, conversation_id: int, full_tool_results: bool = False, limit: int = MESSAGES_MAX,
+                       include_superseded: bool = False) -> list[dict]:
     """会话消息 → 接口结构（**不做归属与权限判定**，由调用方先做完）。
 
     对话页（list_messages）与管理面的对话日志（conversation_log_service）共用这一份：
     同一条消息在两处的字段与截断口径必须一致，各写一份必然漂移。
     调用方负责：先确认有权看这个会话（归属 404 或角色 403），再决定 full_tool_results 是否放行。
+    include_superseded：连被重新生成 / 编辑替换掉的消息一起返回（superseded_at 非空），只给管理面审阅用 ——
+    审阅要能看到"使用者否定过哪个回答、改过哪句问题"；对话页只要有效消息。
+    status / error：回答的结束状态与给使用者看的错误文案（docs/15 CH-06），failed 的回答也返回，界面显示"生成失败 + 重试"。
     """
     cap = max(1, min(limit, MESSAGES_MAX))
-    rows = list(reversed(
-        db.query(Message).filter(Message.conversation_id == conversation_id)
-        .order_by(Message.id.desc()).limit(cap).all()
-    ))
+    query = db.query(Message).filter(Message.conversation_id == conversation_id) if include_superseded else live_messages(db, conversation_id)
+    rows = list(reversed(query.order_by(Message.id.desc()).limit(cap).all()))
     feedbacks = feedback_map(db, [m.id for m in rows])
     return [
         {
@@ -256,6 +279,9 @@ def serialize_messages(db: Session, conversation_id: int, full_tool_results: boo
             "reasoning": m.reasoning or None,
             # 助手回答的赞 / 踩（docs/15 CH-09）：一次 IN 查出整页，不在循环里逐条查库；user 消息恒为 None
             "feedback": feedbacks.get(m.id),
+            "status": m.status,
+            "error": m.error,
+            "superseded_at": m.superseded_at.isoformat() if m.superseded_at else None,
             "created_at": m.created_at.isoformat(),
         }
         for m in rows
@@ -319,17 +345,17 @@ def export_conversation(db: Session, conversation_id: int, caller: Caller, fmt: 
     返回 {content, media_type, filename, title}，Content-Disposition 由路由拼（中文名走 RFC 5987）。
     """
     conv = get_owned_conversation(db, conversation_id, caller)
-    total = db.query(func.count(Message.id)).filter(Message.conversation_id == conv.id).scalar() or 0
+    total = db.query(func.count(Message.id)).filter(Message.conversation_id == conv.id, MESSAGE_IS_LIVE).scalar() or 0
     if total > EXPORT_MAX_MESSAGES:
         raise BizError(400, f"会话消息超过 {EXPORT_MAX_MESSAGES} 条，无法导出")
-    messages = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.asc()).all()
+    messages = live_messages(db, conv.id).order_by(Message.id.asc()).all()
     title = conv.title or "未命名会话"
     conversation = _serialize(db, [conv])[0]
     if fmt == "json":
         payload = {
             "conversation": conversation,
-            "messages": [{"role": m.role, "content": m.content, "created_at": m.created_at.isoformat(),
-                          "citations": m.citations or []} for m in messages],
+            "messages": [{"role": m.role, "content": m.content, "status": m.status, "error": m.error,
+                          "created_at": m.created_at.isoformat(), "citations": m.citations or []} for m in messages],
         }
         return {"content": json.dumps(payload, ensure_ascii=False, indent=2), "media_type": "application/json; charset=utf-8",
                 "filename": f"{title}.json", "title": title}
@@ -337,7 +363,14 @@ def export_conversation(db: Session, conversation_id: int, caller: Caller, fmt: 
     lines = [f"# {title}", "", f"对话对象：{target} · 创建时间：{conv.created_at.isoformat()}", ""]
     for m in messages:
         role = "用户" if m.role == "user" else "助手"
-        lines += [f"### {role} · {m.created_at.isoformat()}", "", m.content or "", ""]
+        lines += [f"### {role} · {m.created_at.isoformat()}", ""]
+        if m.content:
+            lines += [m.content, ""]
+        # 结束状态（docs/15 CH-06）写成引用行：导出的人能看出这段回答是半截的，而不是把半截当完整答案
+        if m.status == "failed":
+            lines += [f"> 生成失败：{m.error or '未知原因'}", ""]
+        elif m.status == "cancelled":
+            lines += ["> 已停止生成", ""]
         docs = _doc_names(m.citations)
         if m.role == "assistant" and docs:
             lines += ["引用文档：" + "、".join(docs), ""]

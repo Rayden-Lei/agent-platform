@@ -29,16 +29,43 @@ from app.services import workflow_chat as workflow_chat_service
 router = APIRouter(tags=["chat"])
 
 
-class ChatIn(BaseModel):
-    """对话请求体：message 为用户消息（1～CHAT_MESSAGE_MAX_CHARS 字符，全是空白由服务层返回 400）；conversation_id 为空表示开启新对话。
-    end_user：API Key 背后的终端用户（只对 Key 生效，登录请求带了 400），同一个 Key 下不同终端用户的会话互不可见；
-    client_message_id：幂等键，续聊时重复提交同一个不会重复落消息、重复调模型，而是回放首次的结果（docs/15 3.7.1）。
-    两者 1～64 字、只能是字母数字与 ._:@-（422）。"""
+class TurnIn(BaseModel):
+    """一轮对话的公共请求体（登录对话 ChatIn 与分享访客 GuestChatIn 共用，校验口径只有这一处）。
+
+    message 为用户消息（1～CHAT_MESSAGE_MAX_CHARS 字符，全是空白由服务层返回 400）；conversation_id 为空表示开启新对话。
+    client_message_id：幂等键，续聊时重复提交同一个不会重复落消息、重复调模型，而是回放首次的结果（docs/15 3.7.1），
+    1～64 字、只能是字母数字与 ._:@-（422）。
+    regenerate / edit_message_id（docs/15 CH-06，2026-12-14 起，只对智能体对话与模型对话生效）：
+    - regenerate=true：重新生成最后一轮，不新增用户消息，最后一条用户消息之后的回答打失效标记后重答；
+      message 须与会话里最后一条有效用户消息一致（不一致 409，说明前端不是最新状态）。
+    - edit_message_id：编辑这条用户消息后重答，它和之后的消息打失效标记，message 是编辑后的新问题。
+    两者互斥、都必须带 conversation_id、都不能带 client_message_id（幂等键约束的是"新落的用户消息"，与这两种操作语义不清），违者 422。
+    """
 
     message: str = Field(min_length=1, max_length=settings.CHAT_MESSAGE_MAX_CHARS)
     conversation_id: int | None = None
-    end_user: str | None = Field(None, pattern=CALLER_ID_PATTERN)
     client_message_id: str | None = Field(None, pattern=CALLER_ID_PATTERN)
+    regenerate: bool = False
+    edit_message_id: int | None = Field(None, ge=1)
+
+    @model_validator(mode="after")
+    def _check_turn_control(self):
+        if self.regenerate and self.edit_message_id is not None:
+            raise ValueError("regenerate 与 edit_message_id 不能同时使用")
+        action = "重新生成" if self.regenerate else ("编辑重答" if self.edit_message_id is not None else None)
+        if action and self.conversation_id is None:
+            raise ValueError(f"{action}必须带 conversation_id")
+        if action and self.client_message_id is not None:
+            raise ValueError(f"{action}不能同时带 client_message_id")
+        return self
+
+
+class ChatIn(TurnIn):
+    """登录 / API Key 对话请求体：在 TurnIn 之上多 end_user 与 response_mode。
+    end_user：API Key 背后的终端用户（只对 Key 生效，登录请求带了 400），同一个 Key 下不同终端用户的会话互不可见；
+    1～64 字、只能是字母数字与 ._:@-（422）。"""
+
+    end_user: str | None = Field(None, pattern=CALLER_ID_PATTERN)
     # 响应模式（docs/15 PB-10，与工作流对外接口 WF-05 同一个词）：
     # streaming = 现在的 SSE 事件流（默认，所有既有调用方不受影响）；
     # blocking  = 服务端跑完一整轮后返回一个 JSON，字段与流式 done 事件对齐，对接方不必解析 SSE。
@@ -131,6 +158,26 @@ async def sse_stream(events):
                 pending.cancel()
 
 
+# 一轮对话的定位信息放进响应头（docs/15 CH-06，2026-12-14 起）：建流时就已确定，客户端在第一个事件之前就能拿到。
+# 只放在 done / error 里不够——使用者中途点"停止"时客户端主动断开，收不到这两个事件，首轮新建的会话 id 与
+# 这一轮问题的 id 都会丢，"停止后重新生成 / 编辑这句"就无从下手。
+CONVERSATION_ID_HEADER = "X-Conversation-Id"
+USER_MESSAGE_ID_HEADER = "X-User-Message-Id"
+
+
+def turn_headers(conversation_id: int, user_message_id: int | None) -> dict[str, str]:
+    headers = {CONVERSATION_ID_HEADER: str(conversation_id)}
+    if user_message_id is not None:
+        headers[USER_MESSAGE_ID_HEADER] = str(user_message_id)
+    return headers
+
+
+def _sse_response(events, conversation_id: int, user_message_id: int | None) -> StreamingResponse:
+    """对话的 SSE 响应：事件流 + 一轮的定位响应头（turn_headers）。"""
+    return StreamingResponse(sse_stream(events), media_type="text/event-stream",
+                             headers=turn_headers(conversation_id, user_message_id))
+
+
 class _BlockingFailed(Exception):
     """内部信号：执行器已经发过 error 事件（并完成收尾），把事件里的状态码与文案带回路由层。
 
@@ -182,6 +229,7 @@ async def blocking_response(events, *, timeout: float) -> dict:
     return {
         "conversation_id": done.get("conversation_id") if done else None,
         "message_id": done.get("message_id") if done else None,
+        "user_message_id": done.get("user_message_id") if done else None,
         "run_id": done.get("run_id") if done else None,
         "content": reduced["content"],
         "citations": reduced["citations"],
@@ -204,21 +252,23 @@ async def chat(agent_id: int, data: ChatIn, request: Request, db: Session = Depe
     caller = conversation_service.caller_for(user, api_key, data.end_user)  # 登录请求带 end_user 在这里 400
     # 同步的库操作放线程池，不阻塞事件循环
     prepared = await run_in_threadpool(chat_service.prepare_chat, db, caller, agent_id, data.message, data.conversation_id,
-                                       data.client_message_id, api_key)
+                                       data.client_message_id, api_key, data.regenerate, data.edit_message_id)
     if isinstance(prepared, chat_service.ReplayChat):  # 重复的 client_message_id：回放首次的结果
         if data.response_mode == "blocking":
             return await _blocking(chat_runner.replay_chat(prepared))
-        return StreamingResponse(sse_stream(chat_runner.replay_chat(prepared)), media_type="text/event-stream")
+        return _sse_response(chat_runner.replay_chat(prepared), prepared.conversation_id, prepared.user_message_id)
     # 智能体对话跑的必定是某个发布版本（prepare_chat 已断言过一次），这里再断言是把"非 None"带给检查器；
     # 属性访问的收窄在不同检查器下不稳定，先取成局部变量。
     agent_version = prepared.agent_version
     assert agent_version is not None
-    turn = chat_runner.ChatTurn(agent_id=agent_id, user_id=user.id, role=user.role, message=data.message,
+    # message 取 prepared 的：重新生成时它是会话里的原问题（以库为准），正常一轮就是请求里的消息
+    turn = chat_runner.ChatTurn(agent_id=agent_id, user_id=user.id, role=user.role, message=prepared.message,
                                 conversation_id=prepared.conversation_id, run_id=prepared.run_id, agent_version=agent_version,
-                                kb_scope=kb_scope, source=conversation_service.RUN_SOURCE_OF[caller.channel])
+                                kb_scope=kb_scope, source=conversation_service.RUN_SOURCE_OF[caller.channel],
+                                user_message_id=prepared.user_message_id)
     if data.response_mode == "blocking":
         return await _blocking(chat_runner.stream_chat(turn))
-    return StreamingResponse(sse_stream(chat_runner.stream_chat(turn)), media_type="text/event-stream")
+    return _sse_response(chat_runner.stream_chat(turn), prepared.conversation_id, prepared.user_message_id)
 
 
 @router.post("/models/{model_id}/chat")
@@ -232,20 +282,21 @@ async def model_chat(model_id: int, data: ChatIn, request: Request, db: Session 
     """
     caller = conversation_service.caller_for(user, None, data.end_user)
     prepared, replay = await run_in_threadpool(model_chat_service.prepare_model_chat, db, caller, model_id, data.message,
-                                               data.conversation_id, data.client_message_id)
+                                               data.conversation_id, data.client_message_id, data.regenerate, data.edit_message_id)
     if replay is not None:  # 重复的 client_message_id：回放首次的结果
         if data.response_mode == "blocking":
             return await _blocking(chat_runner.replay_chat(replay))
-        return StreamingResponse(sse_stream(chat_runner.replay_chat(replay)), media_type="text/event-stream")
+        return _sse_response(chat_runner.replay_chat(replay), replay.conversation_id, replay.user_message_id)
     # open_turn 的返回是"二选一"：(PreparedTurn, None) 或 (None, ReplayChat)，回放已经在上一条分支返回，
     # 这条分支里 prepared 必定有值；检查器推不出这个关系，断言一次。
     assert prepared is not None
-    turn = chat_runner.ModelTurn(model_id=model_id, user_id=user.id, message=data.message,
+    # message 取 prepared 的：重新生成时它是会话里的原问题（以库为准）
+    turn = chat_runner.ModelTurn(model_id=model_id, user_id=user.id, message=prepared.message,
                                  conversation_id=prepared.conversation_id, run_id=prepared.run_id,
-                                 source=conversation_service.RUN_SOURCE_OF[caller.channel])
+                                 source=conversation_service.RUN_SOURCE_OF[caller.channel], user_message_id=prepared.user_message_id)
     if data.response_mode == "blocking":
         return await _blocking(chat_runner.stream_model(turn))
-    return StreamingResponse(sse_stream(chat_runner.stream_model(turn)), media_type="text/event-stream")
+    return _sse_response(chat_runner.stream_model(turn), prepared.conversation_id, prepared.user_message_id)
 
 
 @router.post("/workflows/{workflow_id}/chat")
@@ -256,14 +307,17 @@ async def workflow_chat(workflow_id: int, data: ChatIn, request: Request, db: Se
     只对 admin / developer 开放、只认 JWT（工作流的增删改查本来就只给这两个角色）。
     事件形状与智能体对话完全一致：节点进度走 tool_call / tool_result，最终输出走 delta。
     工作流没有可用作文本输入的变量、或还有必填变量没默认值时 400，且不建会话与运行记录。
+    不支持重新生成与编辑重答（regenerate=true 或带 edit_message_id 时 400）：每一轮都是一次独立的工作流运行，重跑就是再发一次。
     """
+    if data.regenerate or data.edit_message_id is not None:
+        raise BizError(400, "工作流对话不支持重新生成与编辑，请直接再发一次")
     caller = conversation_service.caller_for(user, None, data.end_user)
     prepared, replay = await run_in_threadpool(workflow_chat_service.prepare_workflow_chat, db, caller, workflow_id,
                                                data.message, data.conversation_id, data.client_message_id)
     if replay is not None:
         if data.response_mode == "blocking":
             return await _blocking(chat_runner.replay_chat(replay))
-        return StreamingResponse(sse_stream(chat_runner.replay_chat(replay)), media_type="text/event-stream")
+        return _sse_response(chat_runner.replay_chat(replay), replay.conversation_id, replay.user_message_id)
     # 同上：回放这条分支已经返回，走到这里的 prepared 必定有值。
     assert prepared is not None
     # 执行参数由 prepare_workflow_chat 一次算好放在 extra 里（run 记录的 input_data 也是同一份 inputs），
@@ -273,10 +327,10 @@ async def workflow_chat(workflow_id: int, data: ChatIn, request: Request, db: Se
     assert extra is not None
     turn = chat_runner.WorkflowTurn(workflow_id=workflow_id, user_id=user.id, role=user.role, message=data.message,
                                     conversation_id=prepared.conversation_id, run_id=prepared.run_id,
-                                    inputs=extra["inputs"], version=extra["version"])
+                                    inputs=extra["inputs"], version=extra["version"], user_message_id=prepared.user_message_id)
     if data.response_mode == "blocking":
         return await _blocking(chat_runner.stream_workflow(turn))
-    return StreamingResponse(sse_stream(chat_runner.stream_workflow(turn)), media_type="text/event-stream")
+    return _sse_response(chat_runner.stream_workflow(turn), prepared.conversation_id, prepared.user_message_id)
 
 
 @router.post("/agents/{agent_id}/debug-chat")

@@ -135,6 +135,9 @@ def test_sending_message_bumps_conversation_updated_at(client, auth_headers, emb
             )
             assert turn is not None and replay is None
             conv_id = turn.conversation_id
+            # 上一轮答完才能接着发（docs/15 CH-06：同一会话同时只允许一个生成），这里直接把首轮运行收尾成 success
+            from app.services import run_service
+            run_service.finalize_run(db, db.get(Run, turn.run_id), "success")
             db.expire_all()
             first = db.get(Conversation, conv_id).updated_at
         finally:

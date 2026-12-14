@@ -18,7 +18,7 @@ from app.model_gateway.gateway import build_llm
 from app.runtime.agent_config import usable_model
 from app.services import chat_turn
 from app.services.chat_service import ChatContext
-from app.services.conversation_service import KIND_MODEL, Caller
+from app.services.conversation_service import KIND_MODEL, Caller, context_messages
 
 # 模型对话的系统提示：不设人设（那是智能体的事），只说清楚"你是一个通用助手"
 # 留空会让部分厂商的接口行为差异较大（有的把空 system 当缺失、有的当空串），给一句中性提示更稳
@@ -26,9 +26,9 @@ DEFAULT_SYSTEM_PROMPT = "你是一个乐于助人的助手，用简洁准确的�
 
 
 def _history(db: Session, conversation_id: int, message_text: str) -> list:
-    """会话历史 → langchain 消息（最近 N 条，不压缩）。本轮用户消息已落库，最后一条与它相同要去掉，
-    否则模型会收到两条一样的用户消息。"""
-    rows = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id).all()
+    """会话历史 → langchain 消息（最近 N 条，不压缩；被替换掉的、失败的、空正文的回答不进上下文，见 context_messages）。
+    本轮用户消息已落库（重新生成时是原问题），最后一条与它相同要去掉，否则模型会收到两条一样的用户消息。"""
+    rows = context_messages(db, conversation_id).order_by(Message.id).all()
     if rows and rows[-1].role == "user" and rows[-1].content == message_text:
         rows = rows[:-1]
     messages = []
@@ -42,14 +42,23 @@ def _history(db: Session, conversation_id: int, message_text: str) -> list:
 
 
 def prepare_model_chat(db: Session, caller: Caller, model_id: int, message: str, conversation_id: int | None = None,
-                       client_message_id: str | None = None):
+                       client_message_id: str | None = None, regenerate: bool = False, edit_message_id: int | None = None):
     """校验模型并建会话与运行记录。返回 (PreparedTurn, None) 或 (None, ReplayChat)。
 
     所有拒绝都在写库之前：消息全空白 400、模型不存在或已停用 400「模型不可用」（与智能体对话同一文案）。
     运行记录 run_type=chat、带 model_id、agent_id 为空——运营统计按 model_id 归集消耗，与智能体对话一致。
+    regenerate=True：重新生成最后一轮，不新增用户消息（规则与拒绝口径见 chat_turn.open_regenerate_turn）；
+    edit_message_id：编辑这条问题后重答（见 chat_turn.open_edit_turn）。conversation_id 必须有值，由路由的 ChatIn 校验（422）。
     """
     chat_turn.validate_message(message)
     model = usable_model(db, model_id)
+    if regenerate or edit_message_id is not None:
+        assert conversation_id is not None  # ChatIn 已校验；这里把"非 None"带给检查器
+        if edit_message_id is not None:
+            return chat_turn.open_edit_turn(db, caller, KIND_MODEL, model_id, conversation_id, edit_message_id, message,
+                                            missing_detail="会话不存在或不属于该模型", run_type="chat", model_id=model.id), None
+        return chat_turn.open_regenerate_turn(db, caller, KIND_MODEL, model_id, conversation_id, message,
+                                              missing_detail="会话不存在或不属于该模型", run_type="chat", model_id=model.id), None
     return chat_turn.open_turn(
         db, caller, KIND_MODEL, model_id, message, conversation_id, client_message_id,
         missing_detail="会话不存在或不属于该模型", run_type="chat",

@@ -190,7 +190,12 @@ def test_prepare_creates_conversation_and_run(db, caller, model):
 
 
 def test_prepare_continues_the_same_conversation(db, caller, model):
+    from app.db.models import Run
+    from app.services import run_service
+
     first, _ = model_chat.prepare_model_chat(db, caller, model.id, "第一句")
+    # 上一轮答完才能接着发（docs/15 CH-06：同一会话同时只允许一个生成），这里直接把首轮运行收尾成 success
+    run_service.finalize_run(db, db.get(Run, first.run_id), "success")
     second, _ = model_chat.prepare_model_chat(db, caller, model.id, "第二句", first.conversation_id)
     assert second.conversation_id == first.conversation_id
 

@@ -395,6 +395,7 @@ class Message(Base):
     __table_args__ = (
         Index("uq_messages_conversation_client_message", "conversation_id", "client_message_id", unique=True,
               postgresql_where=text("client_message_id IS NOT NULL")),
+        CheckConstraint("status IN ('complete', 'cancelled', 'failed')", name="ck_messages_status"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     conversation_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -408,6 +409,14 @@ class Message(Base):
     token_usage: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     # 模型思维链（reasoning_content 全文，可空）：回答下方的"思考过程"折叠行，刷新后要能回看
     reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 失效时间（docs/15 CH-06、D-23 线性失效标记）：被"重新生成"替换掉的回答在这里记下时间，行本身保留。
+    # 非空的消息不进模型上下文、不进 GET messages、不计消息数与预览；为空即有效（存量消息全部为空）
+    superseded_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    # 回答的结束状态（docs/15 CH-06）：complete 正常答完 / cancelled 被停止（正文是已生成的部分）/ failed 出错（正文是已生成的部分，
+    # 可能为空）。用户消息恒为 complete。存量消息全是 complete（历史上被停止的回答分不出来）
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="complete", server_default="complete")
+    # failed 时给使用者看的错误文案（chat_runner.public_error 脱敏后的，不含堆栈与内部地址）；内部原因只在 runs.error
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False, index=True)
 
 

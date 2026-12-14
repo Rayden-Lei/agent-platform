@@ -283,7 +283,7 @@ def test_guest_events_keep_only_names_and_map_unsafe_errors():
     out = asyncio.run(collect(raw))
     assert out[:4] == [{"type": "citations", "citations": [{"doc_name": "a.txt", "content": "片段"}]},
                        {"type": "tool_call", "id": "c1", "name": "查天气"}, {"type": "tool_result", "tool_call_id": "c1"},
-                       {"type": "done", "message_id": 5, "conversation_id": 3}]
+                       {"type": "done", "message_id": 5, "conversation_id": 3, "user_message_id": None}]
     assert out[4]["message"].startswith("服务暂时不可用，请稍后重试（trace:") and "GPT" not in out[4]["message"]
     assert out[5]["message"] == "今日额度已用完，请明天再试"
     assert asyncio.run(collect(raw[:1], show_citations=False)) == [{"type": "citations", "citations": []}]
@@ -509,13 +509,54 @@ def test_same_client_message_id_replays_without_new_messages(client, public_shar
     finally:
         db.close()
     again = _done(client, code, guest, "第二问", conversation_id=cid, client_message_id="m-1")
-    assert again == {"type": "done", "message_id": first["message_id"], "conversation_id": cid}
+    # 回放带回首次落的那条用户消息 id（docs/15 CH-06），与首次的 done 一致
+    assert again == {"type": "done", "message_id": first["message_id"], "conversation_id": cid,
+                     "user_message_id": first["user_message_id"]}
+    assert isinstance(first["user_message_id"], int)
     db = SessionLocal()
     try:
         after = (db.query(Message).filter(Message.conversation_id == cid).count(), db.query(Run).filter(Run.conversation_id == cid).count())
     finally:
         db.close()
     assert after == before == (4, 2)
+
+
+def test_guest_regenerate_and_edit_replace_messages_instead_of_appending(client, public_share):
+    """访客页的"重新生成"与"编辑"走同一套服务端语义（docs/15 CH-06）：问题不重复存，访客历史与会话列表只算有效消息。"""
+    code = public_share["code"]
+    guest = _guest(client, code)
+    first = _done(client, code, guest, "第一问")
+    cid = first["conversation_id"]
+    again = _done(client, code, guest, "第一问", conversation_id=cid, regenerate=True)
+    assert again["user_message_id"] == first["user_message_id"]  # 重新生成不落新问题
+    headers = _gchat(client, code, guest, "第一问", conversation_id=cid, regenerate=True).headers
+    assert (headers["X-Conversation-Id"], headers["X-User-Message-Id"]) == (str(cid), str(first["user_message_id"]))
+    edited = _done(client, code, guest, "改过的第一问", conversation_id=cid, edit_message_id=first["user_message_id"])
+    assert edited["user_message_id"] != first["user_message_id"]
+
+    history = client.get(_pub(code, f"/conversations/{cid}/messages"), headers=guest).json()
+    assert [(m["role"], m["content"], m["status"]) for m in history] == [
+        ("user", "改过的第一问", "complete"), ("assistant", "访客你好", "complete")]
+    listed = client.get(_pub(code, "/conversations"), headers=guest).json()["items"]
+    assert next(c for c in listed if c["id"] == cid)["message_count"] == 2
+
+
+def test_guest_failed_answer_is_kept_with_a_guest_safe_error(client, public_share, monkeypatch):
+    """失败的回答落库后访客历史里能看到"生成失败"，错误文案按访客白名单过滤（内部文案带模型名，换成通用文案）。"""
+    code = public_share["code"]
+    guest = _guest(client, code)
+    cid = _done(client, code, guest, "第一问")["conversation_id"]
+
+    def _boom(*args, **kwargs):
+        from app.core.exceptions import BizError
+        raise BizError(503, f"模型「{FAKE_MODEL.name}」暂时不可用，请稍后重试")
+
+    monkeypatch.setattr(chat_service, "build_chat_context", _boom)
+    error = _events(_gchat(client, code, guest, "第二问", conversation_id=cid))[-1]
+    assert error["type"] == "error" and isinstance(error["message_id"], int) and isinstance(error["user_message_id"], int)
+    history = client.get(_pub(code, f"/conversations/{cid}/messages"), headers=guest).json()
+    assert (history[-1]["status"], history[-1]["error"]) == ("failed", "生成失败，请稍后重试")
+    assert FAKE_MODEL.name not in json.dumps(history, ensure_ascii=False)
 
 
 def test_fake_model_name_never_reaches_guest(client, public_share, monkeypatch):

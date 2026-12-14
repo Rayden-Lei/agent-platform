@@ -54,6 +54,7 @@ class ChatTurn:
     kb_scope: list | None = None  # API Key 对话时为 Key 的 kb_ids，检索按 Key 的范围放行（docs/15 3.7.1）；登录对话为 None
     allow_http_tools: bool = True  # 分享访客按分享配置（默认不装配 HTTP 工具，docs/15 3.6）
     source: str = "chat"  # 工具闸门与留痕用的来源：chat / api_key / share（docs/16 P3a）
+    user_message_id: int | None = None  # 这一轮问题的用户消息 id，随 done / error 下发（PreparedTurn 的同名字段）
 
 
 def _audit_retrieval(db, turn, ctx: chat_service.ChatContext, ip: str | None, source: str | None = None) -> None:
@@ -103,6 +104,24 @@ def _finished_reason(e: Exception) -> str:
     """事件层的结束原因（docs/16 P0）：工具轮数超限单独一个值，其余业务与内部异常都是 error。
     用户主动停止不发事件（客户端已断连），由前端本地收尾为 interrupted。"""
     return "exceed_max_iters" if isinstance(e, ToolRoundsExceeded) else "error"
+
+
+def _fail_turn(db, run_id: int, conversation_id: int, state: StreamState, e: Exception, *,
+               citations: list, tool_calls: list) -> int | None:
+    """一轮对话出错时的收尾（docs/15 CH-06）：落一条 failed 回答（正文是已生成的部分，error 是脱敏文案）、运行记录置 failed，
+    返回这条回答的 id。三种对话共用。
+
+    收尾本身出错时只记日志、返回 None，由调用方照常下发 error 事件 —— 不能让"收尾失败"吞掉"这一轮失败了"；
+    调用方据 None 保持 finished=False，finally 里按中断再收一次尾，运行记录不会一直停在 running（那会让会话 409 一小时）。
+    """
+    try:
+        msg = chat_service.finalize_failed_chat(db, run_id, conversation_id, state.content, citations, tool_calls,
+                                                error=e.detail if isinstance(e, BizError) else str(e),
+                                                public_error=public_error(e), reasoning=state.reasoning)
+    except Exception:
+        logger.exception("对话失败收尾出错 run_id=%s", run_id)
+        return None
+    return msg.id if msg else None
 
 
 def _tool_result_state(result: str, langchain_status: str) -> str:
@@ -269,9 +288,10 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
         except Exception as e:
             if not isinstance(e, BizError):
                 logger.exception("对话上下文构建失败 run_id=%s agent_id=%s", turn.run_id, turn.agent_id)
-            chat_service.finalize_run(db, turn.run_id, "failed", error=e.detail if isinstance(e, BizError) else str(e))
-            finished = True
-            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e))
+            failed_id = _fail_turn(db, turn.run_id, turn.conversation_id, state, e, citations=[], tool_calls=[])
+            finished = failed_id is not None
+            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e),
+                                message_id=failed_id, user_message_id=turn.user_message_id)
             apply_event(state, error)
             yield error
             return
@@ -302,7 +322,7 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
             finished = True
             logger.info("对话完成 run_id=%s 首字节 %sms 总 %dms", turn.run_id, state.first_token_ms if state.first_token_ms is not None else "-", int((time.perf_counter() - started) * 1000))
             done = events.emit("done", message_id=assistant_msg.id, run_id=turn.run_id, conversation_id=turn.conversation_id,
-                               usage=usage, finished_reason="completed")
+                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id)
             apply_event(state, done)
             yield done
             if ctx.summary_pending:
@@ -310,15 +330,17 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
                 chat_service.schedule_summary_refresh(ctx.model.id, turn.conversation_id)
         except Exception as e:
             _log_failure(e, turn.run_id, f"agent={turn.agent_id}")
-            chat_service.finalize_run(db, turn.run_id, "failed", error=e.detail if isinstance(e, BizError) else str(e))
-            finished = True
-            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e))
+            failed_id = _fail_turn(db, turn.run_id, turn.conversation_id, state, e, citations=state.citations, tool_calls=state.tool_calls)
+            finished = failed_id is not None
+            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e),
+                                message_id=failed_id, user_message_id=turn.user_message_id)
             apply_event(state, error)
             yield error
     finally:
         if not finished:
             try:
-                chat_service.finalize_cancelled_chat(db, turn.run_id, turn.conversation_id, state.content, state.citations, state.usage(), state.tool_calls)
+                chat_service.finalize_cancelled_chat(db, turn.run_id, turn.conversation_id, state.content, state.citations, state.usage(),
+                                                     state.tool_calls, reasoning=state.reasoning)
             except Exception:
                 logger.exception("对话中断收尾失败 run_id=%s", turn.run_id)
         db.close()
@@ -334,6 +356,7 @@ class ModelTurn:
     conversation_id: int
     run_id: int
     source: str = "chat"
+    user_message_id: int | None = None
 
 
 async def stream_model(turn: ModelTurn) -> AsyncGenerator[dict, None]:
@@ -355,9 +378,10 @@ async def stream_model(turn: ModelTurn) -> AsyncGenerator[dict, None]:
         except Exception as e:
             if not isinstance(e, BizError):
                 logger.exception("模型对话上下文构建失败 run_id=%s model_id=%s", turn.run_id, turn.model_id)
-            chat_service.finalize_run(db, turn.run_id, "failed", error=e.detail if isinstance(e, BizError) else str(e))
-            finished = True
-            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e))
+            failed_id = _fail_turn(db, turn.run_id, turn.conversation_id, state, e, citations=[], tool_calls=[])
+            finished = failed_id is not None
+            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e),
+                                message_id=failed_id, user_message_id=turn.user_message_id)
             apply_event(state, error)
             yield error
             return
@@ -371,25 +395,28 @@ async def stream_model(turn: ModelTurn) -> AsyncGenerator[dict, None]:
                                              tool_result_chars=settings.CHAT_TOOL_RESULT_MAX_CHARS, trace=False, source="model"):
                 yield event
             usage = state.usage()
+            # 思维链同智能体对话一起落库（2026-12-14 前模型对话没存，刷新后"思考过程"就没了；失败 / 停止两条收尾路径也存）
             assistant_msg = await run_in_threadpool(chat_service.save_assistant_message, db, turn.conversation_id, state.content, [],
-                                                    usage, [], turn.run_id)
+                                                    usage, [], turn.run_id, reasoning=state.reasoning)
             await run_in_threadpool(chat_service.finalize_run, db, turn.run_id, "success", content=state.content, usage=usage)
             finished = True
             done = events.emit("done", message_id=assistant_msg.id, run_id=turn.run_id, conversation_id=turn.conversation_id,
-                               usage=usage, finished_reason="completed")
+                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id)
             apply_event(state, done)
             yield done
         except Exception as e:
             _log_failure(e, turn.run_id, f"model={turn.model_id}")
-            chat_service.finalize_run(db, turn.run_id, "failed", error=e.detail if isinstance(e, BizError) else str(e))
-            finished = True
-            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e))
+            failed_id = _fail_turn(db, turn.run_id, turn.conversation_id, state, e, citations=[], tool_calls=[])
+            finished = failed_id is not None
+            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e),
+                                message_id=failed_id, user_message_id=turn.user_message_id)
             apply_event(state, error)
             yield error
     finally:
         if not finished:
             try:
-                chat_service.finalize_cancelled_chat(db, turn.run_id, turn.conversation_id, state.content, [], state.usage(), [])
+                chat_service.finalize_cancelled_chat(db, turn.run_id, turn.conversation_id, state.content, [], state.usage(), [],
+                                                     reasoning=state.reasoning)
             except Exception:
                 logger.exception("模型对话中断收尾失败 run_id=%s", turn.run_id)
         db.close()
@@ -409,6 +436,7 @@ class WorkflowTurn:
     # 这一轮要执行的线上版本号（FR-075）：准备阶段就定好并写进 runs.workflow_version，
     # 按它取快照执行 —— 与运行记录上的版本号必须是同一个，中途发布不会让两者对不上
     version: int
+    user_message_id: int | None = None
 
 
 async def stream_workflow(turn: WorkflowTurn) -> AsyncGenerator[dict, None]:
@@ -484,7 +512,7 @@ async def stream_workflow(turn: WorkflowTurn) -> AsyncGenerator[dict, None]:
                 await run_in_threadpool(workflow_chat.mark_awaiting_review, db, turn.run_id, state.content, outputs)
                 finished = True
                 done = events.emit("done", message_id=assistant_msg.id, run_id=turn.run_id, conversation_id=turn.conversation_id,
-                                   usage=usage, finished_reason="interrupted")
+                                   usage=usage, finished_reason="interrupted", user_message_id=turn.user_message_id)
                 apply_event(state, done)
                 yield done
                 return
@@ -492,21 +520,24 @@ async def stream_workflow(turn: WorkflowTurn) -> AsyncGenerator[dict, None]:
             delete_thread_safely(str(turn.run_id))
             finished = True
             done = events.emit("done", message_id=assistant_msg.id, run_id=turn.run_id, conversation_id=turn.conversation_id,
-                               usage=usage, finished_reason="completed")
+                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id)
             apply_event(state, done)
             yield done
         except Exception as e:
             _log_failure(e, turn.run_id, f"workflow={turn.workflow_id}")
-            chat_service.finalize_run(db, turn.run_id, "failed", error=e.detail if isinstance(e, BizError) else str(e))
-            delete_thread_safely(str(turn.run_id))
-            finished = True
-            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e))
+            failed_id = _fail_turn(db, turn.run_id, turn.conversation_id, state, e, citations=[], tool_calls=state.tool_calls)
+            finished = failed_id is not None
+            if finished:
+                delete_thread_safely(str(turn.run_id))  # 没收成尾时由 finally 按中断收尾，并在那里清检查点
+            error = events.emit("error", message=public_error(e), finished_reason=_finished_reason(e),
+                                message_id=failed_id, user_message_id=turn.user_message_id)
             apply_event(state, error)
             yield error
     finally:
         if not finished:
             try:
-                chat_service.finalize_cancelled_chat(db, turn.run_id, turn.conversation_id, state.content, [], state.usage(), state.tool_calls)
+                chat_service.finalize_cancelled_chat(db, turn.run_id, turn.conversation_id, state.content, [], state.usage(), state.tool_calls,
+                                                     reasoning=state.reasoning)
             except Exception:
                 logger.exception("工作流对话中断收尾失败 run_id=%s", turn.run_id)
             # 客户端断开 / 生成器被关闭：这一轮同样是终态（cancelled），检查点要清。
@@ -520,14 +551,14 @@ async def replay_chat(replay: chat_service.ReplayChat) -> AsyncGenerator[dict, N
     首次完成：citations（有的话）+ 一条 delta 带回答全文 + done（首次的 message_id / run_id，replayed=true）；
     首次失败或中断：一条 error 带首次的错误文案。首次仍在生成的在 prepare_chat 就 409 了，到不了这里。"""
     if replay.status != "success":
-        yield {"type": "error", "message": replay.error,
+        yield {"type": "error", "message": replay.error, "user_message_id": replay.user_message_id,
                "finished_reason": "interrupted" if replay.status == "cancelled" else "error"}
         return
     if replay.citations:
         yield {"type": "citations", "citations": replay.citations}
     yield {"type": "delta", "content": replay.content}
     yield {"type": "done", "message_id": replay.message_id, "run_id": replay.run_id, "conversation_id": replay.conversation_id,
-           "usage": replay.usage, "replayed": True, "finished_reason": "completed"}
+           "usage": replay.usage, "replayed": True, "finished_reason": "completed", "user_message_id": replay.user_message_id}
 
 
 def _log_failure(e: Exception, run_id: int, owner: str) -> None:

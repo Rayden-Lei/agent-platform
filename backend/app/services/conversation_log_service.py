@@ -103,7 +103,8 @@ def list_conversation_messages(db: Session, conversation_id: int, user: User, fu
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise BizError(404, "会话不存在")
-    rows = conversation_service.serialize_messages(db, conversation_id, full_tool_results)
+    # 审阅要看全貌：被重新生成 / 编辑替换掉的消息一起返回（superseded_at 非空），对话页那边只给有效消息（docs/15 CH-06）
+    rows = conversation_service.serialize_messages(db, conversation_id, full_tool_results, include_superseded=True)
     if conv.user_id != user.id:
         owner = db.get(User, conv.user_id)
         record_audit(db, user, "view", "conversation", conv.id, detail={

@@ -127,7 +127,8 @@ def refresh_conversation_summary(db: Session, model: ModelConfig, llm: Any, conv
     失败时旧摘要与边界不动（下一轮再试），截断文本不当摘要落库。既可由对话路由在响应后异步调用，也可直接调用（测试）。
     """
     max_messages = max_messages or settings.CHAT_HISTORY_MAX_MESSAGES
-    rows = db.query(Message).filter(Message.conversation_id == conversation.id).order_by(Message.id).all()
+    # 只折叠进上下文的消息：被替换掉的、失败的、空正文的回答不进摘要（docs/15 CH-06），与上下文装配同一口径
+    rows = conversation_service.context_messages(db, conversation.id).order_by(Message.id).all()
     pending_rows, _, summary = _split_history(conversation, rows, max_messages)
     if len(pending_rows) < settings.CHAT_SUMMARY_BATCH_MESSAGES:
         return False
@@ -241,7 +242,8 @@ PreparedChat = chat_turn.PreparedTurn
 
 
 def prepare_chat(db: Session, caller: conversation_service.Caller, agent_id: int, message: str, conversation_id: int | None = None,
-                 client_message_id: str | None = None, api_key: ApiKey | None = None) -> PreparedChat | ReplayChat:
+                 client_message_id: str | None = None, api_key: ApiKey | None = None, regenerate: bool = False,
+                 edit_message_id: int | None = None) -> PreparedChat | ReplayChat:
     """校验消息、智能体与会话，获取/新建会话，落用户消息与运行记录。
 
     所有拒绝都发生在写库之前：消息全是空白 400、API Key 的作用域里没有该智能体 403、
@@ -253,6 +255,9 @@ def prepare_chat(db: Session, caller: conversation_service.Caller, agent_id: int
     幂等：续聊时带了会话里已出现过的 client_message_id，返回 ReplayChat（不落消息、不调模型）；
     首轮（不带 conversation_id）不在幂等范围内。并发的同一条撞上部分唯一索引时按"首次仍在生成"409。
     配置读线上版本（草稿与线上分离，FR-039）：运行记录的 model_id 与 agent_version 都取线上快照，不取草稿行。
+    regenerate=True：重新生成最后一轮，不新增用户消息、旧回答打失效标记（docs/15 CH-06，规则见 chat_turn.open_regenerate_turn）；
+    edit_message_id：编辑这条问题后重答，它和之后的消息打失效标记（规则见 chat_turn.open_edit_turn）。
+    两者都用当前线上版本（与续聊一致）；conversation_id 必须有值、两者互斥、不能带 client_message_id，由路由的请求体校验（422）。
     """
     chat_turn.validate_message(message)
     api_key_service.check_agent_scope(api_key, agent_id)
@@ -260,6 +265,17 @@ def prepare_chat(db: Session, caller: conversation_service.Caller, agent_id: int
     # 线上对话用的必定是某个发布版本（resolve_live_config 带版本号），为 None 只出现在装配页调试，那条路不走本函数
     agent_version = live.version
     assert agent_version is not None
+    if regenerate or edit_message_id is not None:
+        assert conversation_id is not None  # 请求体已校验；这里把"非 None"带给检查器
+        if edit_message_id is not None:
+            return chat_turn.open_edit_turn(
+                db, caller, conversation_service.KIND_AGENT, agent_id, conversation_id, edit_message_id, message,
+                missing_detail="会话不存在或不属于该智能体", run_type="chat", model_id=live.model_id, agent_version=agent_version,
+            )
+        return chat_turn.open_regenerate_turn(
+            db, caller, conversation_service.KIND_AGENT, agent_id, conversation_id, message,
+            missing_detail="会话不存在或不属于该智能体", run_type="chat", model_id=live.model_id, agent_version=agent_version,
+        )
     # 会话与运行记录的开立三种对话完全一样（归属五项、幂等回放、用户消息与运行记录同一次提交），
     # 已经下沉到 chat_turn.open_turn；这里只负责智能体特有的校验与"记哪个版本、哪个模型"
     prepared, replay = chat_turn.open_turn(
@@ -336,8 +352,9 @@ def build_chat_context(db: Session, agent_id: int, message_text: str, conversati
         # 会话必须存在（历史摘要挂在它上面）；不存在说明传入的 id 有问题，按 404 处理，
         # 与 prepare_chat 里"会话不存在或不属于该智能体"的口径一致。
         raise BizError(404, "会话不存在")
-    history = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id).all()
-    # prepare_chat 已把本轮用户消息落库，历史里的最后一行就是它；不剔除会让模型收到两条相同的用户消息
+    # 被替换掉的、失败的、空正文的回答不喂给模型（docs/15 CH-06，口径见 conversation_service.context_messages）
+    history = conversation_service.context_messages(db, conversation_id).order_by(Message.id).all()
+    # prepare_chat 已把本轮用户消息落库（重新生成时是原问题），历史里的最后一行就是它；不剔除会让模型收到两条相同的用户消息
     if history and history[-1].role == "user" and history[-1].content == message_text:
         history = history[:-1]
     lc_messages, summary_pending = _build_history_messages(conversation, history, settings.CHAT_HISTORY_MAX_MESSAGES)
@@ -399,10 +416,12 @@ def build_debug_context(db: Session, turn: DebugTurn) -> ChatContext:
 
 
 def save_assistant_message(db: Session, conversation_id: int, content: str, citations: list, usage: dict, tool_calls: list | None = None,
-                           run_id: int | None = None, reasoning: str | None = None) -> Message:
-    """落一条 assistant 消息（含引用、token 用量、工具调用记录与思维链）并返回。run_id 是这一轮的运行记录，幂等回放据此找回首次的回答。"""
+                           run_id: int | None = None, reasoning: str | None = None, status: str = "complete",
+                           error: str | None = None) -> Message:
+    """落一条 assistant 消息（含引用、token 用量、工具调用记录与思维链）并返回。run_id 是这一轮的运行记录，幂等回放据此找回首次的回答。
+    status / error 是回答的结束状态（docs/15 CH-06）：complete 正常答完；cancelled、failed 由下面两个收尾函数写。"""
     msg = Message(conversation_id=conversation_id, role="assistant", content=content, citations=citations, token_usage=usage,
-                  tool_calls=tool_calls or [], run_id=run_id, reasoning=(reasoning or None))
+                  tool_calls=tool_calls or [], run_id=run_id, reasoning=(reasoning or None), status=status, error=error)
     db.add(msg)
     db.commit()
     db.refresh(msg)
@@ -418,16 +437,36 @@ def finalize_run(db: Session, run_id: int, status: str, content: str | None = No
 
 
 def finalize_cancelled_chat(db: Session, run_id: int, conversation_id: int, partial_content: str,
-                            citations: list, usage: dict, tool_calls: list) -> bool:
-    """客户端中断（停止按钮/断网）时的收尾：已生成的部分回答落库，运行记录置为 cancelled。
+                            citations: list, usage: dict, tool_calls: list, reasoning: str | None = None) -> bool:
+    """客户端中断（停止按钮/断网）时的收尾：落一条 status=cancelled 的回答（正文是已生成的部分），运行记录置为 cancelled。
 
-    部分回答也要落库：界面上用户已经看到了这段内容，不存的话刷新后会只剩一条孤零零的用户消息。
+    一个字都没生成也落（正文为空，docs/15 CH-06）：刷新后界面上仍是"一问 + 已停止"，能就地重新生成，
+    而不是只剩一条孤零零的用户消息。空正文的回答不进模型上下文（conversation_service.context_messages）。
     幂等：运行已是终态（正常 done 或 failed）则什么都不做，不会重复写消息。返回是否实际收尾。
     """
     run = db.get(Run, run_id)
     if run is None or run.status in run_service.FINAL_STATUSES:
         return False
-    if partial_content:
-        save_assistant_message(db, conversation_id, partial_content, citations, usage or {}, tool_calls, run_id=run_id)
+    save_assistant_message(db, conversation_id, partial_content, citations, usage or {}, tool_calls, run_id=run_id,
+                           reasoning=reasoning, status="cancelled")
     run_service.finalize_run(db, run, "cancelled", output={"content": partial_content}, usage=usage or None)
     return True
+
+
+def finalize_failed_chat(db: Session, run_id: int, conversation_id: int, partial_content: str, citations: list,
+                         tool_calls: list, *, error: str, public_error: str, reasoning: str | None = None) -> Message | None:
+    """一轮对话出错时的收尾（docs/15 CH-06）：落一条 status=failed 的回答，运行记录置为 failed。返回这条回答；运行已是终态返回 None。
+
+    error 是内部原因（只进 runs.error 供排查），public_error 是已脱敏、给使用者看的文案（进 messages.error，
+    随历史返回、刷新后仍能看到"生成失败 + 原因"）。正文是失败前已生成的部分（可能为空），failed 的回答不进模型上下文。
+    用量不记（与改造前失败轮次的口径一致：流式用量多在最后一块才给，失败时拿到的往往不完整）。
+    先 rollback：失败可能来自上一步写库（会话处于失败状态），而这一轮之前写的东西都已各自提交，回滚只丢掉那半截写入。
+    """
+    db.rollback()
+    run = db.get(Run, run_id)
+    if run is None or run.status in run_service.FINAL_STATUSES:
+        return None
+    msg = save_assistant_message(db, conversation_id, partial_content, citations, {}, tool_calls, run_id=run_id,
+                                 reasoning=reasoning, status="failed", error=public_error)
+    run_service.finalize_run(db, run, "failed", output={"content": partial_content} if partial_content else None, error=error)
+    return msg

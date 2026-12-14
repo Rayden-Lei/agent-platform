@@ -36,18 +36,25 @@ class ReplayChat(NamedTuple):
     citations: list | None = None
     usage: dict | None = None
     error: str | None = None
+    user_message_id: int | None = None  # 首次落的那条用户消息（done 的 user_message_id 与正常一轮同口径）
 
 
 @dataclass(frozen=True)
 class PreparedTurn:
     """一轮对话写库的结果：会话、运行记录、这轮回答/执行要用的配置版本号（智能体与工作流对话各一个），
     以及各类型自己的执行参数（extra：工作流对话放已经算好的 inputs，执行时不再重算，
-    避免"准备阶段算出的入参"和"实际传下去的入参"在两次计算之间产生分歧）。"""
+    避免"准备阶段算出的入参"和"实际传下去的入参"在两次计算之间产生分歧）。
+    message 是这一轮实际要回答的问题：正常一轮就是请求里的消息；重新生成时是会话里那条原问题（以库为准）。
+    执行器一律用它，不再用请求体里的 message。
+    user_message_id 是这一轮问题那条用户消息的 id（正常一轮、编辑重答是新落的那条，重新生成是原问题），
+    随 done / error 事件下发（docs/15 CH-06）：前端刚发出的问题据此拿到 id，才能就地编辑。"""
 
     conversation_id: int
     run_id: int
     agent_version: int | None = None
     extra: dict | None = None
+    message: str = ""
+    user_message_id: int | None = None
 
 
 def target_of(conv: Conversation) -> int | None:
@@ -86,7 +93,8 @@ def _replay_of(db: Session, conversation_id: int, client_message_id: str):
         return None
     run = db.get(Run, first.run_id) if first.run_id else None
     if run is None:
-        return ReplayChat(conversation_id, None, "failed", error="上次请求的运行记录已不存在，请换一个 client_message_id 重试")
+        return ReplayChat(conversation_id, None, "failed", error="上次请求的运行记录已不存在，请换一个 client_message_id 重试",
+                          user_message_id=first.id)
     if run.status not in run_service.FINAL_STATUSES:
         raise BizError(409, "该消息正在处理，请稍后用同一个 client_message_id 重试")
     # awaiting_review 也算"这轮已经答完"：工作流停在人工审核节点时运行记录不是终态（审批后还会继续），
@@ -94,9 +102,45 @@ def _replay_of(db: Session, conversation_id: int, client_message_id: str):
     if run.status in ("success", "awaiting_review"):
         answer = db.query(Message).filter(Message.run_id == run.id, Message.role == "assistant").first()
         return ReplayChat(conversation_id, run.id, "success", message_id=answer.id if answer else None,
-                          content=answer.content if answer else "", citations=(answer.citations or []) if answer else [], usage=run.token_usage)
+                          content=answer.content if answer else "", citations=(answer.citations or []) if answer else [], usage=run.token_usage,
+                          user_message_id=first.id)
     error = run.error or ("上次请求已中断（已生成的部分见会话消息）" if run.status == "cancelled" else "上次请求失败")
-    return ReplayChat(conversation_id, run.id, run.status, error=f"{error}；如需重新生成请换一个 client_message_id")
+    return ReplayChat(conversation_id, run.id, run.status, error=f"{error}；如需重新生成请换一个 client_message_id",
+                      user_message_id=first.id)
+
+
+def _lock_conversation(db: Session, conversation: Conversation) -> None:
+    """会话行加 FOR UPDATE，持有到调用方这次提交：同一会话的并发请求（连点、两个标签页、外部重试）在这里串行，
+    后一个能看到前一个落下的用户消息与 running 运行（docs/15 CH-06"同一会话同时只允许一个生成"）。"""
+    db.query(Conversation).filter(Conversation.id == conversation.id).with_for_update().one()
+
+
+def _reject_if_generating(db: Session, conversation: Conversation, action: str) -> None:
+    """会话里还有正在生成的运行 → 409。须在 _lock_conversation 之后调用，否则两个并发请求都会判成"空闲"。
+
+    只看判定线之后开始的 running：更早的是进程被杀后没收尾的幽灵记录（docs/15 OP-10 的"卡住运行"），算进来会让这个会话
+    永远发不出消息；判定线与工作台、卡住处置共用 run_service.stuck_cutoff。
+    awaiting_review 的工作流运行不算"正在生成"：对话这一轮已经结束，审批在运行记录页完成。
+    action 是拒绝文案里的动作（发送 / 重新生成 / 编辑）。
+    """
+    generating = db.query(Run.id).filter(Run.conversation_id == conversation.id, Run.status == "running",
+                                         Run.started_at >= run_service.stuck_cutoff()).first()
+    if generating is not None:
+        raise BizError(409, f"该会话正在生成回复，请等它结束后再{action}")
+
+
+def _supersede_from(db: Session, conversation: Conversation, first_id: int, now: datetime) -> None:
+    """把会话里 id ≥ first_id 的有效消息打上失效时间（D-23 线性失效标记，行保留）。
+
+    摘要边界（docs/06 第 4 节）：摘要覆盖到了被失效的消息（边界 ≥ first_id），就会引用已作废的内容，
+    三列一起清掉，下一轮按需重新折叠。
+    """
+    db.query(Message).filter(Message.conversation_id == conversation.id, Message.id >= first_id,
+                             Message.superseded_at.is_(None)).update({Message.superseded_at: now}, synchronize_session=False)
+    if conversation.summary_upto_message_id is not None and conversation.summary_upto_message_id >= first_id:
+        conversation.summary = None
+        conversation.summary_upto_message_id = None
+        conversation.summary_updated_at = None
 
 
 def open_turn(db: Session, caller: Caller, kind: str, target_id: int, message: str,
@@ -108,15 +152,20 @@ def open_turn(db: Session, caller: Caller, kind: str, target_id: int, message: s
     调用前各类型已经做完自己的校验（智能体的发布状态、模型是否可用、工作流的图与入参），
     所以这里只处理"会话与运行记录"这部分，不重复判定业务可用性。
     所有拒绝都发生在写库之前；用户消息与运行记录同一次提交，幂等回放才能靠这条关联找回首次结果。
+    续聊时同一会话同时只允许一个生成（docs/15 CH-06，2026-12-14 起）：上一轮还在生成时 409。
+    顺序是"加锁 → 幂等回放 → 判忙"：重试同一个 client_message_id 时给更具体的"该消息正在处理"，而不是笼统的"会话正忙"。
     """
     validate_message(message)
     conversation = None
     if conversation_id:
         conversation = resume_conversation(db, caller, conversation_id, kind, target_id, missing_detail)
+        _lock_conversation(db, conversation)
         if client_message_id:
             replay = _replay_of(db, conversation.id, client_message_id)
             if replay is not None:
+                db.rollback()  # 回放不写库，放掉会话行锁
                 return None, replay
+        _reject_if_generating(db, conversation, "发送")
     if conversation is None:
         title = message.strip()[:settings.CHAT_TITLE_MAX_LEN] or "新对话"  # 标题取首条消息开头
         conversation = Conversation(kind=kind, user_id=caller.user_id, title=title, channel=caller.channel,
@@ -151,4 +200,83 @@ def open_turn(db: Session, caller: Caller, kind: str, target_id: int, message: s
     )
     user_message.run_id = run.id
     db.commit()
-    return PreparedTurn(conversation.id, run.id, agent_version, extra), None
+    return PreparedTurn(conversation.id, run.id, agent_version, extra, message, user_message.id), None
+
+
+def open_regenerate_turn(db: Session, caller: Caller, kind: str, target_id: int, conversation_id: int, message: str, *,
+                         missing_detail: str, run_type: str, model_id: int | None = None,
+                         agent_version: int | None = None) -> PreparedTurn:
+    """重新生成最后一轮（docs/15 CH-06，D-23 线性失效标记）：不新增用户消息，
+    把"最后一条有效用户消息"之后的有效回答打上失效时间，再基于这条原问题重答。返回 PreparedTurn（message 为原问题）。
+
+    以"最后一条用户消息"为锚而不是以某条回答的 id 为锚：上一轮失败或被停止时同样能重答，且都不会再存一遍问题。
+
+    拒绝都在写库之前：
+    - 会话不属于调用方 / 类型或对象不一致 → 404（与续聊同一口径）；
+    - 会话里还有 running 的运行（另一个标签页正在生成、或连点了两次）→ 409；
+    - 会话里没有用户消息 → 400；
+    - 请求里的 message 与最后一条有效用户消息不一致 → 409：说明前端看到的不是最新状态（别处已经接着聊了），
+      按它重答会重答错那一轮，让使用者刷新后再试。
+    """
+    conversation = resume_conversation(db, caller, conversation_id, kind, target_id, missing_detail)
+    _lock_conversation(db, conversation)
+    _reject_if_generating(db, conversation, "重新生成")
+    question = (db.query(Message)
+                .filter(Message.conversation_id == conversation.id, Message.role == "user", Message.superseded_at.is_(None))
+                .order_by(Message.id.desc()).first())
+    if question is None:
+        raise BizError(400, "会话里没有可以重新回答的问题")
+    if question.content != message:
+        raise BizError(409, "会话已有更新的消息，请刷新后再重新生成")
+
+    now = datetime.now(timezone.utc)
+    _supersede_from(db, conversation, question.id + 1, now)  # 只失效这条问题之后的消息，问题本身保留
+    conversation.updated_at = now  # 与 open_turn 同口径：重答也算会话有新动静，列表上浮
+    run = run_service.create_run(
+        db, run_type, caller.user_id, agent_id=target_id if kind == KIND_AGENT else None, model_id=model_id,
+        conversation_id=conversation.id, input_data={"message": question.content, "regenerate": True},
+        source=RUN_SOURCE_OF[caller.channel], api_key_id=caller.api_key_id, share_id=caller.share_id,
+        agent_version=agent_version, commit=False,
+    )
+    db.commit()
+    return PreparedTurn(conversation.id, run.id, agent_version, None, question.content, question.id)
+
+
+def open_edit_turn(db: Session, caller: Caller, kind: str, target_id: int, conversation_id: int, edit_message_id: int,
+                   message: str, *, missing_detail: str, run_type: str, model_id: int | None = None,
+                   agent_version: int | None = None) -> PreparedTurn:
+    """编辑某个问题后重答（docs/15 CH-06，D-23 线性失效标记）：被编辑的那条用户消息和它之后的有效消息全部打失效标记，
+    再落一条新的用户消息（内容为编辑后的 message）并重答。返回 PreparedTurn（message、user_message_id 都是新问题的）。
+
+    可以编辑任意一条有效的用户消息，不限最后一条：之后的对话是基于旧问题展开的，一并失效（不做分支树）。
+    会话标题不跟着改：标题取的是首条消息开头，使用者改过名的更不能动。
+
+    拒绝都在写库之前：消息全空白 400；会话归属 / 类型 / 对象不一致 404；会话正在生成 409；
+    edit_message_id 不是本会话的用户消息 404（不区分"不存在"与"不是用户消息"，避免拿 id 探测别的会话）；
+    那条消息已被替换（别处已经编辑过或重新生成过它之前的轮次）409，让使用者刷新后再改。
+    """
+    validate_message(message)
+    conversation = resume_conversation(db, caller, conversation_id, kind, target_id, missing_detail)
+    _lock_conversation(db, conversation)
+    _reject_if_generating(db, conversation, "编辑")
+    original = db.get(Message, edit_message_id)
+    if original is None or original.conversation_id != conversation.id or original.role != "user":
+        raise BizError(404, "要编辑的消息不存在")
+    if original.superseded_at is not None:
+        raise BizError(409, "这条消息已被替换，请刷新后再编辑")
+
+    now = datetime.now(timezone.utc)
+    _supersede_from(db, conversation, original.id, now)
+    conversation.updated_at = now
+    user_message = Message(conversation_id=conversation.id, role="user", content=message)
+    db.add(user_message)
+    db.flush()
+    run = run_service.create_run(
+        db, run_type, caller.user_id, agent_id=target_id if kind == KIND_AGENT else None, model_id=model_id,
+        conversation_id=conversation.id, input_data={"message": message, "edit_message_id": original.id},
+        source=RUN_SOURCE_OF[caller.channel], api_key_id=caller.api_key_id, share_id=caller.share_id,
+        agent_version=agent_version, commit=False,
+    )
+    user_message.run_id = run.id
+    db.commit()
+    return PreparedTurn(conversation.id, run.id, agent_version, None, message, user_message.id)

@@ -25,7 +25,6 @@ from app.core.exceptions import BizError
 from app.core.pagination import PageParams, paginate
 from app.core.request_context import get_client_ip, get_request_id
 from app.core.security import GUEST_TOKEN_TYPE, create_guest_token, decode_token, hash_password, verify_password
-from app.db.session import rows_to_dict
 from app.db.models import Agent, AgentShare, KnowledgeBase, Message, ModelConfig, ShareQuotaUsage, Tool, User
 from app.rag.retriever import kb_allows
 from app.runtime.agent_config import load_version_config
@@ -373,30 +372,48 @@ async def guest_events(events: AsyncGenerator[dict, None], show_citations: bool)
             elif kind == "tool_result":
                 yield {"type": kind, "tool_call_id": e.get("tool_call_id")}
             elif kind == "done":
-                yield {"type": kind, "message_id": e.get("message_id"), "conversation_id": e.get("conversation_id")}
+                # user_message_id：访客页刚发出的问题据此拿到 id，才能就地编辑（docs/15 CH-06）
+                yield {"type": kind, "message_id": e.get("message_id"), "conversation_id": e.get("conversation_id"),
+                       "user_message_id": e.get("user_message_id")}
             elif kind == "error":
-                yield {"type": kind, "message": guest_error_text(e.get("message") or "")}
+                # message_id 是落库的那条 failed 回答（docs/15 CH-06）；消息 id 只是访客自己会话里的定位，不泄露别的信息
+                yield {"type": kind, "message": guest_error_text(e.get("message") or ""),
+                       "message_id": e.get("message_id"), "user_message_id": e.get("user_message_id")}
 
 
 def list_guest_conversations(db: Session, guest: Guest, params: PageParams, q: str | None = None) -> dict:
     """本访客自己的会话，可按标题模糊搜索（访客专用结构：{id, title, message_count, created_at, updated_at}，不含 summary 等）。"""
     page = paginate(conversation_service.owned_conversations(db, guest.caller(), kind=chat_turn.KIND_AGENT, q=q), params)
-    ids = [c.id for c in page["items"]]
-    counts = rows_to_dict(db.query(Message.conversation_id, func.count(Message.id)).filter(Message.conversation_id.in_(ids)).group_by(Message.conversation_id).all()) if ids else {}
+    # 消息数与登录对话页同一个算法（只计有效消息，被重新生成 / 编辑替换掉的不算，docs/15 CH-06）
+    counts = conversation_service.message_counts(db, [c.id for c in page["items"]])
     page["items"] = [{"id": c.id, "title": c.title, "message_count": int(counts.get(c.id, 0)),
                       "created_at": c.created_at.isoformat(), "updated_at": c.updated_at.isoformat()} for c in page["items"]]
     return page
 
 
 def list_guest_messages(db: Session, guest: Guest, conversation_id: int) -> list[dict]:
-    """本访客会话里的消息（访客专用结构）：{id, role, content, created_at, citations, tool_names}——引用只有文档名与内容
-    （show_citations 关闭时为空数组），工具只有名称；不含 token_usage、run_id、工具入参与结果。"""
+    """本访客会话里的消息（访客专用结构）：{id, role, content, status, error, created_at, citations, tool_names}——引用只有文档名与内容
+    （show_citations 关闭时为空数组），工具只有名称；不含 token_usage、run_id、工具入参与结果。
+    只给有效消息（被重新生成 / 编辑替换掉的不给，与登录对话页同口径）；最多最近 MESSAGES_MAX 条，与登录对话页同一上限。
+    status / error 是回答的结束状态（docs/15 CH-06）：error 按访客白名单过滤，白名单外的一律换成通用文案。"""
     conversation_service.get_owned_conversation(db, conversation_id, guest.caller())
-    rows = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id).all()
+    rows = list(reversed(conversation_service.live_messages(db, conversation_id).order_by(Message.id.desc())
+                         .limit(conversation_service.MESSAGES_MAX).all()))
     show = guest.share.show_citations
-    return [{"id": m.id, "role": m.role, "content": m.content, "created_at": m.created_at.isoformat(),
+    return [{"id": m.id, "role": m.role, "content": m.content, "status": m.status, "error": _guest_stored_error(m.error),
+             "created_at": m.created_at.isoformat(),
              "citations": [{"doc_name": c.get("doc_name"), "content": c.get("content")} for c in (m.citations or [])] if show else [],
              "tool_names": [t.get("name") for t in (m.tool_calls or []) if t.get("name")]} for m in rows]
+
+
+def _guest_stored_error(message: str | None) -> str | None:
+    """历史里 failed 回答的错误文案给访客看的版本：白名单内原样，其余换成不带 trace 的通用文案
+    （guest_error_text 会拼上"当前这次请求"的 trace，对一条历史消息来说是错的）。"""
+    if not message:
+        return None
+    if any(message.startswith(p) for p in GUEST_SAFE_ERRORS):
+        return message
+    return "生成失败，请稍后重试"
 
 
 def delete_guest_conversation(db: Session, guest: Guest, conversation_id: int) -> None:
