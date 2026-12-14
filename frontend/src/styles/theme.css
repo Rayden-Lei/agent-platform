@@ -222,6 +222,20 @@
   --radius-sm: calc(var(--radius) - 4px);
 }
 
+/* Tailwind v4 的 border 默认色是 currentColor（v3 是 gray-200）：shadcn 的 dialog / select /
+   popover / dropdown / alert-dialog 等组件只写 `border` 不写颜色，升级到 v4 后边框就用文字色，
+   所有弹窗、下拉都带一圈黑框。这里统一回设计 token 的浅色边线；
+   组件上显式的 border-border-strong / border-input 等类优先级更高，不受影响。 */
+@layer base {
+  *,
+  ::before,
+  ::after,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--border);
+  }
+}
+
 /* 危险色（删除、停用这类破坏性操作）：浅色用深红，深色提亮保证对比度。
    单独放在这里而不是塞进 8 个主题块，是因为它跟配色方案无关、全站固定语义。 */
 :root {
