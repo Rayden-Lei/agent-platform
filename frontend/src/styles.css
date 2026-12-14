@@ -335,10 +335,16 @@ html, body, #root {
 .filter-bar-toggle { display: none; }
 @media (max-width: 767px) {
   /* 窄屏：第一行是「筛选 N ▾」+ 右侧操作，筛选项在第二行按需展开。
-     收起时用 display:none 而不是高度动画 —— 收起状态不该占位，也不该有不可见但可聚焦的控件 */
-  .filter-bar { gap: 8px; align-items: center; flex-wrap: nowrap; justify-content: space-between; }
+     收起时用 display:none 而不是高度动画 —— 收起状态不该占位，也不该有不可见但可聚焦的控件。
+     必须允许换行（2026-12-14 修）：原来写的 nowrap 在收起时看不出问题，一展开，占满整行的筛选项
+     挤不到第二行，只能和开关、重置、刷新挤在同一行 ——「筛选」两个字被压成竖排，17 个列表页都是这样。
+     右侧操作组用 flex-basis 0 吃掉第一行剩余宽度、在组内换行，不会被挤到开关下面单独占一行。 */
+  .filter-bar { gap: 8px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+  .filter-bar-actions { flex: 1 1 0; min-width: 0; }
   .filter-bar-toggle {
     display: inline-flex;
+    flex-shrink: 0;
+    white-space: nowrap;
     align-items: center;
     gap: 6px;
     height: 32px;
@@ -351,10 +357,15 @@ html, body, #root {
   }
   .filter-bar-fields { order: 3; width: 100%; gap: 8px; }
   .filter-bar-fields-collapsed { display: none; }
-  /* 窄屏筛选项按两列铺开，比一行一个控件省一半高度；搜索框独占一行 */
-  .filter-bar-fields > * { flex: 1 1 calc(50% - 4px); min-width: 0; }
-  .filter-bar-fields > *:first-child { flex-basis: 100%; }
+  /* 窄屏筛选项：下拉框、日期等保持各自宽度顺排换行，搜索框吃掉所在行的剩余宽度（2026-12-14 改）。
+     原来是"搜索框独占一行 + 其余两列平分"：搜索框被自己的 220px 上限卡住撑不满一行，
+     落单的下拉框反而被拉满整行（MCP 连接器页的"全部状态"拉到近 400px），两样都不对。
+     搜索框自身是行内 flex: 1 1 auto（SearchInput），这里只需放开它的宽度上限 */
+  .filter-bar-fields > * { flex: 0 1 auto; min-width: 0; }
+  .filter-bar-fields .search-input { max-width: none; }
 }
+/* 搜索框宽度上限：由 SearchInput 通过 --search-input-max 传入（默认 220px），手机筛选条里在上面放开 */
+.search-input { max-width: var(--search-input-max); }
 .batch-bar { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; font-size: 13px; }
 .stat-card { padding: 14px 16px; }
 .stat-card-clickable { cursor: pointer; }

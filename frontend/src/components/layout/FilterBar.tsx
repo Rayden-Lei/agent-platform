@@ -48,7 +48,7 @@ export default function FilterBar({ children, onReset, onRefresh, onExport, load
       </div>
       {/* 右侧操作组：窄屏上不能是 nowrap —— 里面除按钮还可能有页面塞进来的标签（定时任务页的
           「每 N 秒刷新」角标），一条不换行就会把整行顶出屏幕（320px 屏实测 385px） */}
-      <div className="flex flex-wrap items-center justify-end gap-1">
+      <div className="filter-bar-actions flex flex-wrap items-center justify-end gap-1">
         {extra}
         {onReset && <Button variant="ghost" size="md" onClick={onReset}>重置</Button>}
         {onRefresh && (
