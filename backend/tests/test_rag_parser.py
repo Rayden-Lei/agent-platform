@@ -66,37 +66,23 @@ def test_parse_markdown_single_chunk(tmp_path):
 
 # --------------------------------------------------------------------------- PDF
 
-def test_parse_pdf_records_page_numbers(tmp_path):
-    """PDF 按页返回，page 从 1 起 —— 引用出处要能定位到页。"""
-    pypdf = pytest.importorskip("pypdf")
-    from pypdf import PdfWriter
+def test_parse_pdf_delegates_to_mineru(tmp_path, monkeypatch):
+    """PDF 解析交给 MinerU 在线 API：按页片段（page 从 1 起）原样透传。
 
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    writer.add_blank_page(width=200, height=200)
+    真实的上传/轮询/下载在 tests/test_mineru_client.py 里按纯逻辑测；
+    这里只验证 parser 不再读文本层（pypdf 已移除），确实走 MinerU。
+    """
+    from app.rag import mineru_client
+
     path = tmp_path / "a.pdf"
-    with open(path, "wb") as fh:
-        writer.write(fh)
+    path.write_bytes(b"%PDF-1.4")
+    expected = [
+        {"content": "第一页正文", "meta": {"type": "pdf", "page": 1}},
+        {"content": "第二页正文", "meta": {"type": "pdf", "page": 2}},
+    ]
+    monkeypatch.setattr(mineru_client, "parse_pdf_via_mineru", lambda file_path: expected)
 
-    chunks = parser.parse_pdf(str(path))
-    # 空白页没有文本 → 全部跳过，返回一个占位片段（避免"0 片段"被当成解析失败）
-    assert len(chunks) == 1
-    assert chunks[0]["content"] == ""
-    assert chunks[0]["meta"]["type"] == "pdf"
-
-
-def test_parse_pdf_never_returns_empty_list(tmp_path):
-    """即使一页文本都提不出来也要返回占位片段：空列表会让上层把文档标成"解析失败"，
-    而实际是"解析成功但没内容"，两者含义不同。"""
-    pytest.importorskip("pypdf")
-    from pypdf import PdfWriter
-
-    writer = PdfWriter()
-    writer.add_blank_page(width=100, height=100)
-    path = tmp_path / "blank.pdf"
-    with open(path, "wb") as fh:
-        writer.write(fh)
-    assert parser.parse_pdf(str(path)) != []
+    assert parser.parse_pdf(str(path)) == expected
 
 
 # --------------------------------------------------------------------------- Word

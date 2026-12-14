@@ -57,16 +57,15 @@ def parse_markdown(file_path: str) -> list:
 
 
 def parse_pdf(file_path: str) -> list:
-    """PDF：按页提取文本，每页一个片段并记录 page（1 起）；空白页跳过。"""
-    from pypdf import PdfReader
+    """PDF：调用 MinerU 在线解析，按页返回文本片段并记录 page（1 起）；空白页跳过。
 
-    reader = PdfReader(file_path)
-    result = []
-    for i, page in enumerate(reader.pages):
-        text = page.extract_text() or ""
-        if text.strip():
-            result.append({"content": text, "meta": {"type": "pdf", "page": i + 1}})
-    return result or [{"content": "", "meta": {"type": "pdf"}}]
+    MinerU 走版面分析 + OCR：扫描件、复杂表格、双栏排版都能识别，不依赖 PDF 文本层
+    （pypdf 在字体 ToUnicode 缺失时会提取出康熙部首字符，检索不到正文）。
+    实现与配置见 app/rag/mineru_client.py；MINERU_API_KEY 为空时解析直接失败。
+    """
+    from app.rag.mineru_client import parse_pdf_via_mineru
+
+    return parse_pdf_via_mineru(file_path)
 
 
 def parse_docx(file_path: str) -> list:

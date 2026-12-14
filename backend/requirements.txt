@@ -33,7 +33,6 @@ psycopg[binary]==3.3.9
 # 2.x 的传输入口改名为 streamable_http_client，client.py 按 2.x 的接口写。
 mcp==2.3.0
 
-# RAG 文档解析（按文件类型分片）
-pypdf==6.16.2
+# RAG 文档解析（按文件类型分片）：PDF 走 MinerU 在线 API（app/rag/mineru_client.py）
 python-docx==1.2.0
 openpyxl==3.1.5

@@ -10,6 +10,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
@@ -267,6 +268,27 @@ def _touch_heartbeat(doc_id: int) -> None:
         db.close()
 
 
+@contextmanager
+def _heartbeat_during(doc_id: int):
+    """解析期间定期刷心跳：MinerU 解析一份长文档可能几分钟，不刷会被前端当成"中断"。
+
+    与排队等待同一口径（间隔取 INGEST_STALL_SECONDS/3），解析结束后停止。
+    """
+    interval = min(QUEUE_HEARTBEAT_SECONDS, max(1, settings.INGEST_STALL_SECONDS / 3))
+    stop = threading.Event()
+
+    def _loop() -> None:
+        while not stop.wait(interval):
+            _touch_heartbeat(doc_id)
+
+    thread = threading.Thread(target=_loop, name=f"heartbeat-{doc_id}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
 def resume_stalled_documents(schedule) -> list:
     """后端启动时找出**确实已经中断**的文档，逐篇交给 schedule 续处理。返回被续处理的文档 id 列表。
 
@@ -499,8 +521,10 @@ def _process_document(doc_id: int, resume: bool = False) -> None:
                 doc.status = "chunking"
                 db.commit()
 
-            # 解析 + 清洗 + 分段只有一个入口（chunk_rules.build_chunks），预览走的也是它
-            chunks = build_chunks(local_path, doc.file_type, rules, on_parsed=_mark_chunking)
+            # 解析 + 清洗 + 分段只有一个入口（chunk_rules.build_chunks），预览走的也是它；
+            # 解析期间刷心跳：MinerU 处理长文档要几分钟，不刷会被判成"中断"，用户点"继续处理"会重复排队
+            with _heartbeat_during(doc_id):
+                chunks = build_chunks(local_path, doc.file_type, rules, on_parsed=_mark_chunking)
             start_at = _resume_start(db, doc, chunks, resume)
             # 计划总数、起点与开始时间先落库：前端据此显示百分比、速度（按本次新增的片算）与预计剩余
             doc.chunk_total = len(chunks)

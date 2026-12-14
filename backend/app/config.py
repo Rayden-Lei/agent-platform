@@ -84,6 +84,28 @@ class Settings(BaseSettings):
     # 单个上传文件的大小上限（MB），超出 413。使用者真实导入过 40MB 级的 xlsx，留足余量；
     # 前面有 nginx 时 client_max_body_size 要设成同值（nginx 默认 1MB）
     KB_UPLOAD_MAX_MB: int = 200
+    # PDF 解析走 MinerU 在线 API（app/rag/mineru_client.py）：pypdf 只读文本层，扫描件提取不到文字、
+    # 字体 ToUnicode 缺失时中文会提取成康熙部首（"门诊"搜不到）。KEY 为空时 PDF 解析直接失败，
+    # 按 2026-12-14 需求不做本地兜底；超时按整份文档解析时间算，长文档（≤200 页）留足。
+    MINERU_API_KEY: str = ""
+    MINERU_BASE_URL: str = "https://mineru.net"
+    MINERU_MODEL_VERSION: str = "vlm"  # v4 接口可选 vlm（推荐）/ pipeline / MinerU-HTML
+    MINERU_LANGUAGE: str = "ch"
+    MINERU_TIMEOUT_SECONDS: int = 900
+    MINERU_POLL_INTERVAL_SECONDS: int = 5
+    # 默认直连：开发机的系统代理（Clash 等）对 cdn-mineru.openxlab.org.cn 的 TLS 会断流
+    # （实测 SSL UNEXPECTED_EOF），而 MinerU 公网可达；必须经代理出网的部署再打开。
+    MINERU_TRUST_ENV: bool = False
+    # 缓存：按 PDF 内容 sha256 + 解析参数落盘，预览/重新解析命中时不再消耗 MinerU 额度。
+    # 目录为空用系统临时目录（容器部署建议挂持久卷）；天/条数为 0 表示不按该维度清理。
+    MINERU_CACHE_ENABLED: bool = True
+    MINERU_CACHE_DIR: str = ""
+    MINERU_CACHE_MAX_AGE_DAYS: int = 30
+    MINERU_CACHE_MAX_ENTRIES: int = 1000
+    # 重试：网络抖动 / HTTP 429 / 5xx 自动重试，指数退避（1x、2x、4x…）；0 表示不重试。
+    # 配置错误、4xx 业务错误、MinerU 任务 failed 不重试，避免重复消耗额度。
+    MINERU_MAX_RETRIES: int = 2
+    MINERU_RETRY_BACKOFF_SECONDS: float = 2.0
     # 同时处理的文档数：向量模型与库都是共享资源，并发只会让每篇都变慢、进度与预计时间失真；排队的文档保持 uploading
     INGEST_CONCURRENCY: int = 1
     # 处理中的文档多久没有心跳视为中断：可以在页面"继续处理"；后端启动时自动续本机未完成的文档
