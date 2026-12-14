@@ -75,8 +75,9 @@ export default function SharePage() {
             header={<ShareHeader name={info.agent_name} description={info.description} onOpenList={() => setListOpen(true)} onNew={newConversation} />}
             messages={chat.messages} sending={chat.stream.sending} loading={chat.loadingMessages} isMobile={isMobile}
             emptyHint={`向「${info.agent_name}」提问，开始对话`} maxLength={CHAT_MESSAGE_MAX_CHARS}
-            capabilities={{ showCitations: info.show_citations }}
-            onSend={chat.stream.send} onStop={chat.stream.stop} onRegenerate={chat.stream.regenerate}
+            // 重新生成与编辑重答走服务端语义（docs/15 CH-06）：访客改问题、点重答都不会在会话里留下重复的问答
+            capabilities={{ showCitations: info.show_citations, allowRegenerate: true, allowEdit: true }}
+            onSend={chat.stream.send} onStop={chat.stream.stop} onRegenerate={chat.stream.regenerate} onEdit={chat.stream.edit}
           />
         </ErrorBoundary>
       </div>

@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 // 会话列表的一行（docs/15 CH-11）：不传 onRename / onTogglePin / onExport 时与改造前完全一样
 // （悬停出现删除按钮）；对话页传入后多一个"更多"菜单（重命名 / 置顶 / 导出 / 删除）。
 // 批量管理模式下显示勾选框，点击整行切换勾选，不再直接打开会话。
+// 当前项用白底 + 极轻投影 + 左侧 2px 主色竖条，在浅底侧栏上拉出层次（深色主题同样成立）。
 interface Props {
   conversation: ConversationRow
   active: boolean
@@ -77,12 +78,13 @@ export default function ConversationItem({
       tabIndex={0}
       onClick={click}
       onKeyDown={(e) => { if (e.key === 'Enter') click() }}
-      className="group relative flex shrink-0 items-center gap-2.5 px-3 py-2.5 rounded-xl cursor-pointer text-[13px]"
-      style={{
-        background: active && !batchMode ? 'var(--accent-soft)' : 'transparent',
-        color: active && !batchMode ? 'var(--fg)' : 'var(--fg-muted)',
-      }}
+      data-active={active && !batchMode ? 'true' : 'false'}
+      className="conv-item group relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-[13px]"
+      style={{ color: active && !batchMode ? 'var(--fg)' : 'var(--fg-muted)' }}
     >
+      {active && !batchMode && (
+        <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full" style={{ background: 'var(--accent)' }} aria-hidden="true" />
+      )}
       {batchMode && (
         <input
           type="checkbox" checked={!!selected} readOnly tabIndex={-1} aria-label={`选择会话「${c.title || '未命名会话'}」`}
@@ -132,7 +134,7 @@ export default function ConversationItem({
             type="button"
             title="删除会话"
             aria-label="删除会话"
-            className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded shrink-0 relative after:absolute after:-inset-2 after:content-['']"
+            className="relative shrink-0 rounded p-1 opacity-0 transition-opacity after:absolute after:-inset-2 after:content-[''] group-hover:opacity-100"
             style={{ color: 'var(--danger, #DC2626)' }}
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" /></svg>

@@ -1,4 +1,4 @@
-import { RequestError, responseErrorText, streamSse, type ChatPayload, type ChatStreamHandlers } from './chat'
+import { RequestError, responseErrorText, streamSse, type ChatPayload, type ChatStreamHandlers, type MessageStatus } from './chat'
 import { get, post, put, type OkResponse, type Page } from './core'
 
 // ===== 分享体验链接：管理侧（docs/04 4.x「分享链接」，admin / developer；走 axios 实例）=====
@@ -47,6 +47,9 @@ export interface GuestMessage {
   id: number
   role: 'user' | 'assistant' | string
   content: string
+  // 回答的结束状态与错误文案（docs/15 CH-06）：error 已按访客白名单过滤
+  status: MessageStatus
+  error: string | null
   created_at: string
   citations: { doc_name?: string; content?: string }[]
   tool_names: string[]

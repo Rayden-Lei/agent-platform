@@ -14,6 +14,8 @@ const AgentDetail = lazy(() => import('./pages/AgentDetail'))
 const AgentCreate = lazy(() => import('./pages/AgentCreate'))
 const AgentEditor = lazy(() => import('./pages/AgentEditor'))
 const Chat = lazy(() => import('./pages/Chat'))
+const AgentChatPage = lazy(() => import('./pages/chat/AgentChatPage'))
+const WorkflowRunPage = lazy(() => import('./pages/chat/WorkflowRunPage'))
 const KnowledgeBases = lazy(() => import('./pages/KnowledgeBases'))
 const KbDetail = lazy(() => import('./pages/KbDetail'))
 const KbDocumentDetail = lazy(() => import('./pages/KbDocumentDetail'))
@@ -34,6 +36,7 @@ const PromptTemplates = lazy(() => import('./pages/PromptTemplates'))
 const SystemSettings = lazy(() => import('./pages/SystemSettings'))
 const SharePage = lazy(() => import('./pages/SharePage'))
 const Profile = lazy(() => import('./pages/Profile'))
+const Manage = lazy(() => import('./pages/Manage'))
 
 // 路由守卫：未登录（无 token）时重定向到 /login 并带上当前页（登录后回来，docs/15 OP-02），已登录则渲染受保护的子路由
 function RequireAuth({ children }: { children: ReactNode }) {
@@ -54,6 +57,8 @@ export default function App() {
         <Route index element={<Dashboard />} />
         <Route path="agents" element={<Agents />} />
         <Route path="agents/:id" element={<AgentDetail />} />
+        {/* 智能体对话页：对象在进入时确定，所有能使用该智能体的角色都可访问（服务端按发布状态校验） */}
+        <Route path="agents/:id/chat" element={<AgentChatPage />} />
         {/* 智能体装配是二级页（docs/15 3.3）：先建后编，/agents/new 只建草稿，配置与调试在 /agents/:id/edit */}
         <Route path="agents/new" element={<AgentCreate />} />
         <Route path="agents/:id/edit" element={<AgentEditor />} />
@@ -71,6 +76,8 @@ export default function App() {
         <Route path="knowledge-bases/:id/documents/:docId" element={<KbDocumentDetail />} />
         <Route path="workflows" element={<Workflows />} />
         <Route path="workflows/:id" element={<WorkflowDetail />} />
+        {/* 工作流运行页：参数表单 + 运行结果 + 左侧运行历史（替代原来的"运行"弹窗与工作流对话） */}
+        <Route path="workflows/:id/run" element={<WorkflowRunPage />} />
         {/* 新建与编辑共用同一个工作流编辑器页面，通过是否有 :id 区分 */}
         <Route path="workflows/new" element={<WorkflowEditor />} />
         <Route path="workflows/:id/edit" element={<WorkflowEditor />} />
@@ -83,6 +90,8 @@ export default function App() {
         <Route path="system-settings" element={<SystemSettings />} />
         {/* 个人中心不在侧栏菜单里，从顶栏头像进入；所有角色可见（docs/15 OP-03） */}
         <Route path="profile" element={<Profile />} />
+        {/* 管理页：手机导航抽屉底栏的「管理」进入，列出构建 / 能力 / 运营 / 系统四组后台入口；所有角色可进（无权限时显示空态） */}
+        <Route path="manage" element={<Manage />} />
       </Route>
       {/* 兜底：未匹配的路径统一回到首页 */}
       <Route path="*" element={<Navigate to="/" replace />} />

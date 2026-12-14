@@ -1,4 +1,4 @@
-import type { DebugMetrics, KbUnsearchable, MessageFeedback, PromptInfo, TraceStep } from '../../api'
+import type { DebugMetrics, KbUnsearchable, MessageFeedback, MessageStatus, PromptInfo, TraceStep } from '../../api'
 
 // 转出给同目录组件用（ThinkingTrace 直接从这里取类型，与 Citation / ToolStep 同一入口）
 export type { KbUnsearchable }
@@ -44,11 +44,13 @@ export interface ChatCapabilities {
   showCitations: boolean // 引用来源卡片与正文里的 [n] 悬浮出处
   showUsage: boolean // Token 用量
   allowRegenerate: boolean
+  // 编辑已发出的问题后重答（docs/15 CH-06）：需要消息已落库（有 id），调试面板的历史只在内存里，不开
+  allowEdit: boolean
   showDebugMeta: boolean // 调试专有：脚注的首字 / 总耗时 / 成本与"详情"（调用链、实际提示词）
 }
-export const MINIMAL_CAPABILITIES: ChatCapabilities = { showRunLink: false, showToolDetails: false, showCitations: false, showUsage: false, allowRegenerate: false, showDebugMeta: false }
-export const FULL_CAPABILITIES: ChatCapabilities = { showRunLink: true, showToolDetails: true, showCitations: true, showUsage: true, allowRegenerate: true, showDebugMeta: false }
-export const DEBUG_CAPABILITIES: ChatCapabilities = { ...FULL_CAPABILITIES, showDebugMeta: true }
+export const MINIMAL_CAPABILITIES: ChatCapabilities = { showRunLink: false, showToolDetails: false, showCitations: false, showUsage: false, allowRegenerate: false, allowEdit: false, showDebugMeta: false }
+export const FULL_CAPABILITIES: ChatCapabilities = { showRunLink: true, showToolDetails: true, showCitations: true, showUsage: true, allowRegenerate: true, allowEdit: true, showDebugMeta: false }
+export const DEBUG_CAPABILITIES: ChatCapabilities = { ...FULL_CAPABILITIES, allowEdit: false, showDebugMeta: true }
 
 // 聊天消息统一结构：user 消息通常只有 content，assistant 消息可携带 citations / tools / usage / runId（本轮运行记录，可跳详情）
 export interface Msg {
@@ -64,7 +66,10 @@ export interface Msg {
   usage?: ChatUsage
   runId?: number
   createdAt?: string
-  failed?: boolean // 以错误结束：调试把历史带给下一轮时跳过这一问一答
+  // 回答的结束状态（docs/15 CH-06）：缺省按 complete。failed 时 error 是给使用者看的原因（服务端落库的那句，
+  // 或建流前就被拒的 HTTP 错误文案）；调试把历史带给下一轮时跳过 failed 的一问一答
+  status?: MessageStatus
+  error?: string
   // 仅调试：实际系统提示词、调用链步骤、耗时与成本
   prompt?: PromptInfo
   trace?: TraceStep[]

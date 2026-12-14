@@ -13,7 +13,7 @@ interface Props {
   loading?: boolean
   emptyHint: ReactNode
   isMobile: boolean
-  /** 登录对话页使用工作台版阅读面；调试面板与分享页保持原有紧凑外观 */
+  /** 登录对话页使用工作台版阅读面（无外框，容器由 ChatWorkspace 提供）；调试面板与分享页保持原有紧凑外观 */
   surface?: 'default' | 'workspace'
   inputDisabled?: boolean
   inputPlaceholder?: string
@@ -21,9 +21,13 @@ interface Props {
   capabilities?: Partial<ChatCapabilities>
   agentName?: string
   modelName?: string
+  /** 输入坞工具行左侧的自定义控件（模型 / 思考强度），仅工作台版使用 */
+  tools?: ReactNode
   onSend: (text: string) => void
   onStop: () => void
   onRegenerate: () => void
+  /** 编辑已落库的问题后重答（docs/15 CH-06）；capabilities.allowEdit 为假时不生效 */
+  onEdit?: (messageId: number, text: string) => void
   onShowDetails?: (msg: Msg) => void
   // 回答反馈（仅登录对话页传；分享页与调试面板不传，行为和现在完全一样）
   onFeedback?: (msg: Msg, payload: FeedbackPayload) => void
@@ -33,10 +37,11 @@ interface Props {
 
 export default function ChatPanel({
   header, messages, sending, loading, emptyHint, isMobile, surface = 'default', inputDisabled, inputPlaceholder,
-  maxLength, capabilities, agentName, modelName, onSend, onStop, onRegenerate, onShowDetails,
+  maxLength, capabilities, agentName, modelName, tools, onSend, onStop, onRegenerate, onEdit, onShowDetails,
   onFeedback, onClearFeedback, feedbackPendingIds,
 }: Props) {
   const caps = { ...MINIMAL_CAPABILITIES, ...capabilities }
+  const workspace = surface === 'workspace'
   const { stop: stopSpeaking } = useSpeech()
   // 切换会话（消息整批换掉）时停掉朗读：切到另一个会话还念着上一段的回答会让人以为读错了内容
   const speechHead = messages[0] ? `${messages[0].id ?? ''}:${messages[0].content.slice(0, 20)}` : ''
@@ -54,21 +59,24 @@ export default function ChatPanel({
   }, [stopSpeaking])
   return (
     <div
-      className={`flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ${surface === 'workspace' ? 'chat-workspace-panel rounded-2xl' : 'rounded-xl'}`}
-      style={{
-        background: surface === 'workspace' ? 'var(--bg-soft-2)' : 'color-mix(in srgb, var(--bg) 60%, var(--bg-elev))',
+      className={`flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ${workspace ? 'chat-workspace-panel' : 'rounded-xl'}`}
+      style={workspace ? undefined : {
+        background: 'color-mix(in srgb, var(--bg) 60%, var(--bg-elev))',
         border: '1px solid var(--border-strong)',
-        boxShadow: surface === 'workspace' ? 'var(--shadow)' : 'var(--shadow-card)',
+        boxShadow: 'var(--shadow-card)',
       }}
     >
       {header && (
         <div
-          className="shrink-0 flex items-center gap-2 px-4"
+          className="shrink-0 flex items-center gap-2 px-4 sm:px-5"
           style={{
-            paddingTop: surface === 'workspace' ? 14 : 10,
-            paddingBottom: surface === 'workspace' ? 14 : 10,
+            height: workspace ? (isMobile ? 52 : 56) : undefined,
+            paddingTop: workspace ? undefined : 10,
+            paddingBottom: workspace ? undefined : 10,
             background: 'var(--bg-elev)',
-            borderBottom: '1px solid var(--border)',
+            // 手机工作台不画分隔线：上面紧挨着全局顶栏的那一条，两条线相隔 50px 会把屏幕切成三段；
+            // 消息区顶部有渐隐（styles.css 的 .chat-scroll-area），内容滚进头部时自然淡出
+            borderBottom: workspace && isMobile ? 'none' : '1px solid var(--border)',
           }}
         >
           {header}
@@ -82,8 +90,11 @@ export default function ChatPanel({
         emptyHint={emptyHint}
         capabilities={caps}
         agentName={agentName}
+        plain={workspace}
         onShowDetails={onShowDetails}
         onRegenerate={caps.allowRegenerate ? onRegenerate : undefined}
+        onEdit={caps.allowEdit ? onEdit : undefined}
+        maxLength={maxLength}
         onFeedback={onFeedback}
         onClearFeedback={onClearFeedback}
         feedbackPendingIds={feedbackPendingIds}
@@ -95,6 +106,7 @@ export default function ChatPanel({
         maxLength={maxLength}
         compact={isMobile}
         modelName={modelName}
+        tools={tools}
         onSend={onSend}
         onStop={onStop}
       />

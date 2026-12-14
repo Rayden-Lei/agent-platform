@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from "sonner"
 import { RequestError, chatShareStream, deleteShareConversation, listShareConversations, listShareMessages, type ChatTransport, type ConversationRow } from '../api'
 import { useChatStream } from '../components/chat/useChatStream'
@@ -37,8 +37,15 @@ export function useShareChat(code: string, ready: boolean, onUnauthorized: (deta
   // 重新进入后可能是另一个访客身份（改了密码、重置了链接）：旧会话不一定还属于自己，清掉
   useEffect(() => { if (!ready) { setConversationId(null); setConversations([]); setTotal(0) } }, [ready])
 
+  // 本页刚发出第一条消息、服务端新建了会话：消息已经完整在内存里，会话 id 落下来时不要"清空 + 重拉"，
+  // 否则回答一结束整列消息先消失再出现，像整页重新加载（与登录对话页 useConversationMessages.adopt 同一个问题，2026-12-14）
+  const adoptedRef = useRef<number | null>(null)
+
   // 切换会话：先清空再取历史，切走时丢弃过期的响应
   useEffect(() => {
+    const adopted = adoptedRef.current
+    adoptedRef.current = null // 只跳过刚接手的那个 id 一次，之后切走再切回来照常拉
+    if (ready && conversationId && conversationId === adopted) return
     if (!ready || !conversationId) { setMessages([]); return }
     let cancelled = false
     setMessages([])
@@ -56,7 +63,7 @@ export function useShareChat(code: string, ready: boolean, onUnauthorized: (deta
   )
   const stream = useChatStream(messages, setMessages, {
     transport, conversationId,
-    onConversationCreated: (id) => { setConversationId(id); loadConversations(1) },
+    onConversationCreated: (id) => { adoptedRef.current = id; setConversationId(id); loadConversations(1) },
   })
 
   const newConversation = () => { setConversationId(null); setMessages([]) }

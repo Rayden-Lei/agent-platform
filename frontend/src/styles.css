@@ -122,6 +122,12 @@ html, body, #root {
 .chat-workspace-panel .markdown-body { font-size: 14.5px; line-height: 1.8; }
 .chat-workspace-panel .markdown-body p { margin-bottom: 9px; }
 .chat-workspace-panel .markdown-body li + li { margin-top: 4px; }
+/* 工作台正文比旧版气泡大一号，标题要跟着拉开：h2 只比正文大 0.5px 时整段回答没有结构 */
+.chat-workspace-panel .markdown-body h1 { font-size: 20px; }
+.chat-workspace-panel .markdown-body h2 { font-size: 17px; }
+.chat-workspace-panel .markdown-body h3 { font-size: 15.5px; }
+.chat-workspace-panel .markdown-body h1,
+.chat-workspace-panel .markdown-body h2 { margin-top: 16px; margin-bottom: 8px; }
 .markdown-body p { margin: 0 0 7px; }
 .markdown-body p:last-child { margin-bottom: 0; }
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 { margin: 11px 0 6px; font-weight: 600; line-height: 1.4; }
@@ -306,13 +312,41 @@ html, body, #root {
 
 /* 触屏（手指点按）：消息上的操作与引用角标的可点区域放大到 44×44 左右（docs/07 第 11 节；鼠标设备不变） */
 @media (pointer: coarse) {
-  /* 按钮的可点区域：shadcn Button 用 min-h/min-w 撑开，不再依赖 antd 的 .ant-btn */
-  .usage-footer button { min-width: 44px; min-height: 44px; }
+  /* 消息脚注、输入坞的按钮：本体只放大到 36（图标同步放大到 16），点按热区用伪元素外扩到至少 44×44。
+     以前直接把按钮本体撑到 44：13px 的图标飘在 44px 的方块里、一排按钮稀稀拉拉，输入坞胶囊也被撑成
+     "大框小字"（2026-12-14 使用者反馈移动端难看的主因之一）。伪元素不改布局，只扩大可点范围。 */
+  .usage-footer button,
+  .user-message-actions button { min-width: 36px; min-height: 36px; }
+  .usage-footer button svg,
+  .user-message-actions button svg { width: 16px; height: 16px; }
+  .usage-footer button,
+  .user-message-actions button,
+  .status-notice-action,
+  .chat-input-bar button { position: relative; }
+  .usage-footer button::after,
+  .user-message-actions button::after,
+  .status-notice-action::after,
+  .chat-input-bar button::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
   .usage-footer a { display: inline-flex; align-items: center; min-height: 44px; }
   .citation-mark { display: inline-block; padding: 6px 6px; margin: -6px -2px; }
-  .chat-input-bar button { min-width: 44px; min-height: 44px; }
   /* 代码块的"复制"：桌面上是一行小字，触屏下撑到 44×44（docs/07 第 11 节、CH-14），顶栏随之变高 */
   .markdown-body .code-block-copy { min-width: 44px; min-height: 44px; padding: 0 10px; }
+}
+
+/* 用户消息的"复制 / 编辑"（docs/15 CH-06）：能悬停的设备上悬停这条消息或键盘聚焦到按钮时才出现，
+   不然每一句提问下面都挂两个图标，长会话里很吵；触屏没有悬停，常显（上面 pointer: coarse 一节放大热区） */
+@media (hover: hover) {
+  .user-message .user-message-actions { opacity: 0; transition: opacity 0.15s; }
+  .user-message:hover .user-message-actions,
+  .user-message:focus-within .user-message-actions { opacity: 1; }
 }
 
 /* ===== 页面深度优化：列表页 / 详情页骨架 ===== */
@@ -397,3 +431,142 @@ html, body, #root {
 .diff-remove { background: #fef2f2; }
 .search-stats { margin-bottom: 8px; }
 .search-result-card { margin-bottom: 8px; }
+
+/* ============================================================
+   对话工作台（拆分后的三个对话页共用）
+   版式参考 Codex：一张大卡片内分栏，左栏浅底、右栏纯白，弱边框、弱投影，
+   视觉重心交给输入坞与消息本身，而不是层层叠叠的卡片。
+   ============================================================ */
+
+/* 会话行 / 运行历史行：悬停浅底，当前项白底 + 轻投影（由组件里的 data-active 控制） */
+.conv-item { transition: background-color .15s ease; }
+.conv-item:hover { background: color-mix(in srgb, var(--fg) 4.5%, transparent); }
+.conv-item[data-active="true"] { background: var(--bg-elev); box-shadow: var(--shadow-card); }
+.conv-item[data-active="true"]:hover { background: var(--bg-elev); }
+
+/* 新建会话：一行轻按钮，悬停才出底色 */
+.conv-new:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); color: var(--fg); }
+
+/* 工作台里的消息阅读列：Markdown 字号沿用 .chat-workspace-panel 的 14.5 / 1.8，
+   但去掉旧版白卡气泡后需要一点上下呼吸，避免长回答贴住输入坞 */
+.chat-workspace-panel .usage-footer { padding-top: 4px; }
+.chat-workspace-panel .assistant-msg { gap: 8px; }
+
+/* ============================================================
+   思考强度：深度档的流光
+   外圈一条 accent 色低透明度扫光 + 柔和光晕，2.6 秒一轮，停下来也不刺眼。
+   全部用 color-mix 从主题色推导，8 套配色与深浅主题自动成立。
+   ============================================================ */
+/* 输入坞里的两枚胶囊（模型选择 / 思考强度）的底色、边框、文字色都在这里，不写行内样式：
+   移动端要整体换成实底胶囊（见文件末尾移动端一节），行内样式压不住 */
+.picker-inline,
+.effort-pill {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+}
+/* 不用 overflow:hidden 裁扫光：它会连触屏外扩的点按热区（::after）一起裁掉，改由扫光层自己继承圆角 */
+.effort-pill { position: relative; isolation: isolate; }
+.effort-pill--deep::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: linear-gradient(100deg, transparent 16%, color-mix(in srgb, var(--accent) 28%, transparent) 46%, transparent 76%);
+  background-size: 220% 100%;
+  animation: effort-shimmer 2.6s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes effort-shimmer {
+  0% { background-position: 170% 0; }
+  100% { background-position: -70% 0; }
+}
+.effort-pill--deep {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
+    0 0 14px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* 系统开了"减少动态效果"：不再扫光，只保留静态的强调色边框与光晕 */
+@media (prefers-reduced-motion: reduce) {
+  .effort-pill--deep::before { animation: none; opacity: .5; }
+}
+
+/* ============================================================
+   移动端对话工作台（≤767px，与 useIsMobile 的 768 断点一致）
+   2026-12-14 重做，思路是"一张白纸 + 一个输入坞"：
+   - 助手回答直接排版、不套框：白底上再套一层浅灰描边卡片显脏，还白白吃掉两侧近 30px 行宽；
+     两方的区分交给用户气泡的主题色浅底（MessageList），不靠层层边框。
+   - 对话头不画分隔线（ChatPanel），消息区上下各一道渐隐，内容滚到边缘时淡出而不是被硬切。
+   - 模型 / 思考胶囊收进输入坞底行（ChatInput），改成实底胶囊，与发送按钮成一组。
+   - 触屏热区靠伪元素外扩（见上面 pointer: coarse 一节），按钮本体保持视觉尺寸。
+   ============================================================ */
+@media (max-width: 767px) {
+  /* 对话页满屏：直接把 AppLayout 内容区的内边距清零。
+     不能用负 margin 抵消（之前的写法）：内容区里还有一层 overflow:hidden 的包裹，负 margin 伸出去的 12px 被它裁掉，
+     结果对话区四周露出一圈页面底色、像一块缩进去的白板，正文离白板左缘只剩 4px，底部安全区也被裁（2026-12-14） */
+  .app-main:has(.chat-mobile-shell) { padding: 0; }
+
+  /* 阅读面：15px / 1.75，在 390～440 宽的屏上一行约 24 个汉字；标题按正文拉开层级 */
+  .chat-workspace-panel .markdown-body { font-size: 15px; line-height: 1.75; }
+  .chat-workspace-panel .markdown-body p { margin-bottom: 10px; }
+  .chat-workspace-panel .markdown-body h1 { font-size: 19px; }
+  .chat-workspace-panel .markdown-body h2 { font-size: 17px; }
+  .chat-workspace-panel .markdown-body h3 { font-size: 15.5px; }
+
+  /* 消息区上下渐隐：高度与消息列的上下内边距（MessageList 16 / 20）匹配，滚到顶 / 底时不会盖住内容 */
+  .chat-workspace-panel .chat-scroll-area::before,
+  .chat-workspace-panel .chat-scroll-area::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 1;
+    pointer-events: none;
+  }
+  .chat-workspace-panel .chat-scroll-area::before { top: 0; height: 16px; background: linear-gradient(to bottom, var(--bg-elev), transparent); }
+  .chat-workspace-panel .chat-scroll-area::after { bottom: 0; height: 14px; background: linear-gradient(to top, var(--bg-elev), transparent); }
+
+  /* 回答脚注：操作排在最前（拇指先够到）、用量与时间推到行尾；桌面上分隔两组的竖线不要了。
+     操作组左移让第一个图标与正文左缘对齐（按钮有内边距，图标本身是缩进去的） */
+  .chat-workspace-panel .usage-footer { column-gap: 0; padding-top: 2px; }
+  .chat-workspace-panel .usage-divider { display: none; }
+  .chat-workspace-panel .usage-actions { order: 1; column-gap: 2px; margin-left: -5px; }
+  .chat-workspace-panel .usage-meta { order: 2; margin-left: auto; padding-left: 8px; }
+
+  /* 输入坞里的胶囊：实底、32px 高、13px 字，与 36px 的发送按钮成一组，而不是细线描边的小标签 */
+  .chat-input-bar .picker-inline,
+  .chat-input-bar .effort-pill {
+    height: 32px;
+    padding-left: 12px;
+    padding-right: 10px;
+    gap: 5px;
+    font-size: 13px;
+    border-color: transparent;
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
+  }
+  .chat-input-bar .picker-inline { max-width: 160px; }
+  .chat-input-bar .picker-inline:active,
+  .chat-input-bar .effort-pill:active { background: color-mix(in srgb, var(--fg) 9%, transparent); }
+  .chat-input-bar .effort-pill--deep {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  .chat-input-bar .picker-inline svg,
+  .chat-input-bar .effort-pill svg { width: 13px; height: 13px; }
+
+  /* 发送按钮禁用态：主题色降到 30% 透明在白底上是一团发灰的淡色，换成中性浅灰底 + 灰箭头，"还不能发"一眼可读 */
+  .chat-workspace-panel .send-btn:disabled {
+    opacity: 1;
+    background: color-mix(in srgb, var(--fg) 8%, transparent);
+    color: var(--fg-subtle);
+  }
+}
+/* 触屏手机：脚注按钮本体是 36px、图标居中，操作组再多左移一点，第一个图标才与正文左缘对齐 */
+@media (max-width: 767px) and (pointer: coarse) {
+  .chat-workspace-panel .usage-actions { margin-left: -11px; }
+}

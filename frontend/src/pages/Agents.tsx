@@ -63,7 +63,7 @@ export default function Agents() {
   }
   const columns = useMemo(() => buildAgentColumns({
     sort: list.sort,
-    onChat: (a) => navigate(`/chat?target=${a.id}`),
+    onChat: (a) => navigate(`/agents/${a.id}/chat`),
     onPublish: openPublish,
     onEdit: (a) => navigate(`/agents/${a.id}/edit`),
     onDuplicate: duplicate,

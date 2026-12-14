@@ -25,6 +25,9 @@ export interface ChatTokenUsage { prompt_tokens?: number; completion_tokens?: nu
 export type FeedbackRating = 'like' | 'dislike'
 // 助手回答的赞 / 踩（docs/15 CH-09）：reasons 是原因代码（见 constants/feedback.ts），comment 是补充说明
 export interface MessageFeedback { rating: FeedbackRating; reasons: string[]; comment: string | null }
+// 回答的结束状态（docs/15 CH-06）：complete 正常答完 / cancelled 被停止（正文是已生成的部分，可能为空）/
+// failed 出错（正文是出错前已生成的部分，可能为空，error 是给使用者看的原因）。用户消息恒为 complete
+export type MessageStatus = 'complete' | 'cancelled' | 'failed'
 export interface MessageRow {
   id: number
   role: 'user' | 'assistant' | string
@@ -34,6 +37,10 @@ export interface MessageRow {
   token_usage: ChatTokenUsage | null
   reasoning: string | null
   feedback?: MessageFeedback | null
+  status: MessageStatus
+  error: string | null
+  // 被重新生成 / 编辑替换掉的时间。对话页只拿到有效消息（恒为 null），管理面对话日志才会有非空的
+  superseded_at: string | null
   created_at: string
 }
 
@@ -101,21 +108,29 @@ export interface DebugMetrics {
 // 没有它，用户看到"回答里没引用"分不清是库里确实没内容还是库坏了。
 export interface KbUnsearchable { kb_id: number; kb_name: string; reason: string }
 
+// 一轮对话的定位（docs/15 CH-06）：建流时从响应头 X-Conversation-Id / X-User-Message-Id 读出，早于任何事件。
+// 使用者中途点"停止"时收不到 done，靠它才知道首轮新建的会话 id 与这一轮问题的 id（之后才能重新生成 / 编辑这句）
+export interface TurnStart { conversation_id: number | null; user_message_id: number | null }
 export interface ChatStreamHandlers {
+  onStart?: (evt: TurnStart) => void
   onCitations?: (citations: any[], kbUnsearchable: KbUnsearchable[]) => void
   onDelta?: (content: string) => void
   // 推理内容（思维链）增量。DeepSeek 系模型会给，其他模型可能完全没有，没有时不会回调
   onReasoning?: (content: string) => void
   onToolCall?: (tc: { id?: string; name?: string; arguments?: any }) => void
   onToolResult?: (tr: { tool_call_id?: string; content?: string }) => void
-  onError?: (message: string) => void
+  // 以错误结束：message_id 是落库的那条 failed 回答、user_message_id 是这一轮的问题（docs/15 CH-06；调试不落库，两者都没有）
+  onError?: (message: string, evt: { message_id?: number; user_message_id?: number }) => void
   onPrompt?: (prompt: PromptInfo) => void // 仅调试
   onTrace?: (step: TraceStep) => void // 仅调试
-  // 流结束：回传会话 id、本轮运行记录 id（可跳到运行详情）、消息 id 与用量；调试不带会话与消息 id，多带 metrics
-  onDone?: (evt: { conversation_id?: number; run_id?: number; message_id?: number; usage?: ChatTokenUsage; metrics?: DebugMetrics }) => void
+  // 流结束：回传会话 id、本轮运行记录 id（可跳到运行详情）、回答与问题的消息 id 与用量；调试不带会话与消息 id，多带 metrics
+  onDone?: (evt: { conversation_id?: number; run_id?: number; message_id?: number; user_message_id?: number; usage?: ChatTokenUsage; metrics?: DebugMetrics }) => void
 }
 
-export interface ChatPayload { message: string; conversation_id: number | null }
+// 只对智能体对话、模型对话与分享访客生效（docs/15 CH-06，2026-12-14 起），两者互斥、都必须带 conversation_id、不能与 client_message_id 同用：
+// regenerate：重新生成最后一轮——后端不新增用户消息，把最后一个问题之后的回答打失效标记再重答；message 须等于会话里最后一个问题。
+// edit_message_id：编辑这条问题后重答——它和之后的消息打失效标记，message 是编辑后的新问题
+export interface ChatPayload { message: string; conversation_id: number | null; regenerate?: boolean; edit_message_id?: number }
 // 发送函数：对话组件与 useChatStream 不绑定具体接口，由页面注入（登录对话、装配页调试、分享访客各一个）
 export type ChatTransport = (payload: ChatPayload, handlers: ChatStreamHandlers, signal: AbortSignal) => Promise<number | null>
 
@@ -205,6 +220,13 @@ export async function streamSse(url: string, body: ChatPayload | DebugChatPayloa
   const decoder = new TextDecoder()
   let buffer = ''
   let newCid: number | null = 'conversation_id' in body ? body.conversation_id : null
+  // 一轮的定位头（调试不建会话，没有这两个头）：先于任何事件交给调用方，中途停止也不丢
+  const headerId = (name: string) => { const v = Number(res.headers.get(name)); return Number.isInteger(v) && v > 0 ? v : null }
+  const start: TurnStart = { conversation_id: headerId('x-conversation-id'), user_message_id: headerId('x-user-message-id') }
+  if (start.conversation_id) {
+    newCid = start.conversation_id
+    handlers.onStart?.(start)
+  }
 
   while (true) {
     // 读超时：后端每 SSE_IDLE_TIMEOUT 秒发一次心跳注释帧，所以这么久还没有任何字节，
@@ -238,7 +260,7 @@ export async function streamSse(url: string, body: ChatPayload | DebugChatPayloa
           handlers.onToolResult?.({ tool_call_id: evt.tool_call_id, content: evt.content })
           break
         case 'error':
-          handlers.onError?.(evt.message || '')
+          handlers.onError?.(evt.message || '', { message_id: evt.message_id ?? undefined, user_message_id: evt.user_message_id ?? undefined })
           break
         case 'prompt':
           handlers.onPrompt?.({ system_prompt: evt.system_prompt || '', history_count: evt.history_count ?? 0 })
@@ -248,7 +270,8 @@ export async function streamSse(url: string, body: ChatPayload | DebugChatPayloa
           break
         case 'done':
           // 流结束：回传会话 id、运行 id 与 usage，新会话的 id 在此首次出现
-          handlers.onDone?.({ conversation_id: evt.conversation_id, run_id: evt.run_id, message_id: evt.message_id, usage: evt.usage, metrics: evt.metrics })
+          handlers.onDone?.({ conversation_id: evt.conversation_id, run_id: evt.run_id, message_id: evt.message_id,
+            user_message_id: evt.user_message_id ?? undefined, usage: evt.usage, metrics: evt.metrics })
           if (evt.conversation_id) newCid = evt.conversation_id
           break
       }

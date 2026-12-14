@@ -55,8 +55,22 @@ export function visibleNavGroups(role?: string | null): { key: NavGroup; label: 
   return NAV_GROUPS.map((g) => ({ ...g, items: visible.filter((item) => item.group === g.key) })).filter((g) => g.items.length > 0)
 }
 
-// 不在菜单里的页面（从顶栏进入）单独给标题，侧栏也不高亮任何一项——否则会落到"工作台"
-const EXTRA_TITLES: Record<string, string> = { '/profile': '个人中心' }
+// 手机导航（2026-12-14 起）：抽屉首屏只承担这两组 —— 概览（工作台）放抽屉底栏，对话由"新对话 + 最近对话"承担；
+// 其余组（构建 / 能力 / 运营 / 系统）收进 /manage 管理页。抽屉与管理页都从这里取，口径只有一处
+export const MOBILE_HOME_GROUPS: NavGroup[] = ['overview', 'chat']
+export const manageNavGroups = (role?: string | null) => visibleNavGroups(role).filter((g) => !MOBILE_HOME_GROUPS.includes(g.key))
+
+// 手机顶栏左侧的返回：/manage 和它下面的后台列表页（/models、/tools…）显示「‹」代替「☰」，
+// 返回值是"没有站内历史可退"（直接打开链接）时的落点；其余页面返回 null，仍显示「☰」。
+// 详情页与编辑器自带页内「返回」按钮（DetailPage / EditorHeader），这里不重复给。
+export function mobileBackFallback(pathname: string): string | null {
+  if (pathname === '/manage') return '/'
+  const item = NAV_ITEMS.find((i) => i.key === pathname)
+  return item && !MOBILE_HOME_GROUPS.includes(item.group) ? '/manage' : null
+}
+
+// 不在菜单里的页面（从顶栏 / 手机抽屉进入）单独给标题，侧栏也不高亮任何一项——否则会落到"工作台"
+const EXTRA_TITLES: Record<string, string> = { '/profile': '个人中心', '/manage': '管理' }
 
 // 路径第一段对应的菜单项（/agents/3/edit → /agents 项）；不在菜单里返回 undefined
 export function navItemFor(pathname: string): NavItem | undefined {
@@ -68,6 +82,9 @@ export function navItemFor(pathname: string): NavItem | undefined {
 // 路由级角色要求：唯一来源是 NAV_ITEMS，路由守卫与侧栏菜单同源，不再在 App.tsx 手写一份"哪个路由给谁"。
 // 返回 null 表示所有登录角色可进：菜单项没写 roles（/、/chat），或路径不在菜单里（/profile、未知路径）。
 export function requiredRoles(pathname: string): string[] | null {
+  // 智能体对话页是使用入口而不是管理页：caller 也能和已发布的智能体对话（是否可用由服务端校验），
+  // 不能沿用 /agents 管理页的 admin / developer 限制，否则拆分后调用者失去了唯一的对话能力
+  if (/^\/agents\/\d+\/chat\/?$/.test(pathname)) return null
   return navItemFor(pathname)?.roles ?? null
 }
 

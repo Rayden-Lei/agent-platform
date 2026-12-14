@@ -17,7 +17,6 @@ import WorkflowOverview from '../components/workflows/WorkflowOverview'
 import WorkflowVersionsTab from '../components/workflows/WorkflowVersionsTab'
 import WorkflowPublishModal from '../components/workflows/WorkflowPublishModal'
 import WorkflowApiAccessPanel from '../components/workflows/WorkflowApiAccessPanel'
-import RunWorkflowModal from '../components/workflows/RunWorkflowModal'
 import { errorText } from '../utils/errors'
 
 // 工作流详情页：概览（流程图 / 定时任务 / 引用）、版本历史、运行统计、运行记录、API 访问；
@@ -34,7 +33,6 @@ export default function WorkflowDetail() {
   const { data: parameters, error: parametersError, reload: reloadParameters } = useAsyncData(
     () => getWorkflowParameters(wfId), [wfId, published], { errorText: '加载入参声明失败', auto: published },
   )
-  const [running, setRunning] = useState(false)
   const [showPublish, setShowPublish] = useState(false)
 
   const remove = async () => {
@@ -86,7 +84,7 @@ export default function WorkflowDetail() {
           <>
             {/* 未发布时"运行"无从跑起（后端 403），按钮禁用并说明原因；发布后才能运行 */}
             <Button variant="primary" size="md" icon={<Play />} disabled={!wf.node_count || !wf.published_version}
-              title={wf.published_version ? undefined : '工作流还没发布，不能运行'} onClick={() => setRunning(true)}>运行</Button>
+              title={wf.published_version ? undefined : '工作流还没发布，不能运行'} onClick={() => navigate(`/workflows/${wf.id}/run`)}>运行</Button>
             {(wf.published_version === null || wf.has_unpublished_changes) && (
               <Button variant="secondary" size="md" icon={<Rocket />} onClick={() => setShowPublish(true)}>发布</Button>
             )}
@@ -120,7 +118,6 @@ export default function WorkflowDetail() {
           },
         ] : []}
       />
-      {wf && <RunWorkflowModal workflow={running ? wf : null} onClose={() => setRunning(false)} onDone={() => reload(true)} />}
       <WorkflowPublishModal
         target={showPublish && wf ? {
           name: wf.name, draftVersion: wf.version, publishedVersion: wf.published_version, nodeCount: wf.node_count,

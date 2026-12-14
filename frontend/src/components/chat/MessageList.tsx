@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown } from 'lucide-react'
 import AssistantMessage from './AssistantMessage'
+import UserMessage from './UserMessage'
 import ErrorBoundary from '../common/ErrorBoundary'
 import type { ChatCapabilities, FeedbackPayload, Msg } from './types'
-import { fromNow } from '../../utils/time'
 
-// 消息流：居中定宽阅读列（宽屏不撑满整屏），用户消息右对齐实色块，助手消息左对齐卡片气泡；新消息到达自动滚到底。
+// 消息流：居中定宽阅读列（宽屏不撑满整屏），用户消息右对齐（UserMessage，带复制 / 编辑），助手消息左对齐卡片气泡；新消息到达自动滚到底。
 //
 // 滚动策略（2026-11-05 修）：
 // ① 用 layout effect 直接改 scrollTop，不用 scrollIntoView —— 后者带 behavior:'smooth' 时，
@@ -23,16 +23,22 @@ interface Props {
   agentName?: string
   onShowDetails?: (msg: Msg) => void
   onRegenerate?: () => void
+  /** 编辑某个已落库的问题后重答（docs/15 CH-06）；不传则用户消息上没有"编辑" */
+  onEdit?: (messageId: number, text: string) => void
+  /** 编辑框的字数上限，与输入坞一致 */
+  maxLength?: number
   onFeedback?: (msg: Msg, payload: FeedbackPayload) => void
   onClearFeedback?: (msg: Msg) => void
   /** 正在提交反馈的消息 id：只禁用这几条的赞 / 踩，别的回答不受影响 */
   feedbackPendingIds?: ReadonlySet<number>
+  /** 工作台版：助手回答直接排版（不套气泡卡片）、用户消息改用浅底气泡、阅读列收窄到 760px */
+  plain?: boolean
 }
 
 // 距底部多少像素内算"还贴着底"：留一点余量，不然滚轮一格就掉出吸附
 const STICK_THRESHOLD = 48
 
-export default function MessageList({ messages, sending, isMobile, loading, emptyHint, capabilities, agentName, onShowDetails, onRegenerate, onFeedback, onClearFeedback, feedbackPendingIds }: Props) {
+export default function MessageList({ messages, sending, isMobile, loading, emptyHint, capabilities, agentName, plain, onShowDetails, onRegenerate, onEdit, maxLength, onFeedback, onClearFeedback, feedbackPendingIds }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   // 是否跟随底部；用户手动上滚后置 false，回到底部附近恢复
   const stickRef = useRef(true)
@@ -100,7 +106,8 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
 
   return (
     // 按钮放在滚动容器之外的相对定位包裹层里：放进滚动内容会算进 scrollHeight，"离底距离"判定会跟着抖
-    <div className="relative flex-1 flex flex-col" style={{ minHeight: 0 }}>
+    // chat-scroll-area：移动端工作台在 styles.css 里给它加上下两道渐隐，消息滚到对话头 / 输入坞边缘时淡出而不是被硬切
+    <div className="chat-scroll-area relative flex-1 flex flex-col" style={{ minHeight: 0 }}>
       <div
         ref={scrollRef}
         onScroll={onScroll}
@@ -109,15 +116,17 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
       >
         {/* 居中定宽阅读列：与底部 ChatInput 对齐（内容净宽上限 880px），避免大屏下单行百字过宽 */}
         <div
-          className="box-border mx-auto flex min-h-full w-full flex-col gap-5"
+          className="box-border mx-auto flex min-h-full w-full flex-col gap-5 sm:gap-6"
           style={{
-            maxWidth: isMobile ? '100%' : 880,
-            padding: isMobile ? '12px 12px' : '24px 30px 20px',
+            maxWidth: isMobile ? '100%' : (plain ? 760 : 880),
+            // 手机工作台上下内边距与 styles.css 里 .chat-scroll-area 的上下渐隐高度配套，改一边要同步另一边
+            padding: isMobile ? (plain ? '16px 16px 20px' : '16px 16px') : (plain ? '20px 24px 16px' : '24px 30px 20px'),
           }}
         >
           {messages.length === 0 && !loading && (
-            <div className="flex-1 flex items-center justify-center">
-              <div className="text-center" style={{ color: 'var(--fg-subtle)' }}>{emptyHint}</div>
+            // 工作台空态：桌面贴顶（右侧阅读列很高，居中会离输入坞太远）；手机上垂直居中，首屏不会上半截挤着、下半截空着
+            <div className={`flex-1 flex ${plain && !isMobile ? 'items-start justify-start' : 'items-center justify-center'}`}>
+              <div className={plain ? 'w-full' : 'text-center'} style={{ color: 'var(--fg-subtle)' }}>{emptyHint}</div>
             </div>
           )}
           {loading && messages.length === 0 && (
@@ -138,23 +147,17 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
             // React 会把整棵子树当成新组件重挂 —— Markdown 重新解析重排，肉眼就是"回答完闪一下"。
             // 消息只会在尾部追加 / 替换最后一条 / 整体清空重载，索引始终稳定。
             if (m.role === 'user') {
+              // 编辑要有服务端 id（刚发出、还没拿到 id 的问题不能编辑），生成过程中一律不给编辑
+              const messageId = m.id
               return (
-                <div key={i} className="flex shrink-0 flex-col items-end gap-1">
-                  <div
-                    className="whitespace-pre-wrap text-[14px] leading-[1.75]"
-                    style={{
-                      maxWidth: isMobile ? '90%' : '72%',
-                      padding: '10px 14px',
-                      borderRadius: '16px 16px 4px 16px',
-                      background: 'var(--accent)',
-                      color: 'var(--accent-fg)',
-                      boxShadow: 'var(--shadow-card)',
-                    }}
-                  >
-                    {m.content}
-                  </div>
-                  {m.createdAt && <span className="text-[11px]" style={{ color: 'var(--fg-subtle)' }}>{fromNow(m.createdAt)}</span>}
-                </div>
+                <UserMessage
+                  key={i}
+                  msg={m}
+                  isMobile={isMobile}
+                  plain={plain}
+                  maxLength={maxLength}
+                  onEdit={onEdit && messageId != null && !sending ? (text) => onEdit(messageId, text) : undefined}
+                />
               )
             }
             return (
@@ -164,11 +167,14 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
                 <ErrorBoundary>
                   <AssistantMessage
                     msg={m}
+                    plain={plain}
                     streaming={isStreaming}
                     capabilities={capabilities}
                     onShowDetails={onShowDetails}
                     agentName={agentName}
-                    onRegenerate={isStreaming ? undefined : onRegenerate}
+                    // 只有最后一条回答能重新生成：重新生成永远作用于"最后一个问题"，挂在更早的回答上点了却重答最新一轮，
+                    // 使用者会以为那条旧回答被换掉了（2026-12-14 反馈）
+                    onRegenerate={isStreaming || i !== messages.length - 1 ? undefined : onRegenerate}
                     onFeedback={isStreaming || !onFeedback ? undefined : (payload) => onFeedback(m, payload)}
                     onClearFeedback={isStreaming || !onClearFeedback ? undefined : () => onClearFeedback(m)}
                     feedbackDisabled={!!m.id && !!feedbackPendingIds?.has(m.id)}
@@ -187,7 +193,7 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
           type="button"
           onClick={jumpToBottom}
           aria-label="回到底部"
-          className="absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:justify-center"
+          className="absolute bottom-3 left-1/2 z-[2] inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:justify-center"
           style={{ background: 'var(--bg-elev)', color: 'var(--fg-muted)', border: '1px solid var(--border-strong)', boxShadow: 'var(--shadow)' }}
         >
           <ArrowDown className="size-3.5" aria-hidden="true" />

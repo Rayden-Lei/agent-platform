@@ -8,7 +8,8 @@ import type { Msg } from '../components/chat/types'
 const DEBUG_HISTORY_MAX_ITEMS = 40 // 与后端 debug-chat 的上限一致（条数、总字数），超出从最早的一问一答开始丢
 const DEBUG_HISTORY_MAX_CHARS = 64000
 
-// 只带完整的一问一答：以错误结束或没有回答的那一轮不带给下一轮，否则模型会看到一句"[错误] …"当成自己的回答
+// 只带完整的一问一答：以错误结束或没有回答的那一轮不带给下一轮——失败回答的正文是出错前的半截，
+// 带过去等于让模型接着一段残缺的"自己的回答"往下说（与服务端 conversation_service.context_messages 同一口径）
 function toHistory(messages: Msg[]): DebugHistoryItem[] {
   const out: DebugHistoryItem[] = []
   let i = 0
@@ -16,7 +17,7 @@ function toHistory(messages: Msg[]): DebugHistoryItem[] {
     const question = messages[i]
     const answer = messages[i + 1]
     if (question.role !== 'user' || answer.role !== 'assistant') { i += 1; continue }
-    if (!answer.failed && answer.content) out.push({ role: 'user', content: question.content }, { role: 'assistant', content: answer.content })
+    if (answer.status !== 'failed' && answer.content) out.push({ role: 'user', content: question.content }, { role: 'assistant', content: answer.content })
     i += 2
   }
   const chars = () => out.reduce((sum, h) => sum + h.content.length, 0)

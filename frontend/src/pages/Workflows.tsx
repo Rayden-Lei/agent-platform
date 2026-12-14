@@ -14,7 +14,6 @@ import SearchInput from '../components/common/SearchInput'
 import EmptyState from '../components/common/EmptyState'
 import BatchActionBar from '../components/common/BatchActionBar'
 import BatchResultModal from '../components/common/BatchResultModal'
-import RunWorkflowModal from '../components/workflows/RunWorkflowModal'
 import WorkflowPublishModal from '../components/workflows/WorkflowPublishModal'
 import { buildWorkflowColumns } from '../components/workflows/workflowColumns'
 import DataTable from '../components/table/DataTable'
@@ -29,7 +28,6 @@ const DEFAULTS: Filters = { q: undefined, status: undefined }
 export default function Workflows() {
   const navigate = useNavigate()
   const [filters, setFilters, resetFilters] = useQueryState(DEFAULTS)
-  const [running, setRunning] = useState<WorkflowRow | null>(null)
   const [publishing, setPublishing] = useState<WorkflowRow | null>(null)
   const list = usePagedList<WorkflowRow>(listWorkflows, { filters, selectable: true, syncUrl: true })
   const batch = useBatchAction(() => { list.clearSelection(); list.reload() })
@@ -54,7 +52,7 @@ export default function Workflows() {
     } catch (e) { toast.error(errorText(e, '发布失败')); throw e }
   }
   const columns = useMemo(
-    () => buildWorkflowColumns({ onRun: setRunning, onPublish: setPublishing, onDuplicate: duplicate, onDelete: remove }),
+    () => buildWorkflowColumns({ onRun: (wf) => navigate(`/workflows/${wf.id}/run`), onPublish: setPublishing, onDuplicate: duplicate, onDelete: remove }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
@@ -121,7 +119,6 @@ export default function Workflows() {
         selectedKeys={list.selectedKeys}
         onSelectionChange={list.setSelectedKeys}
       />
-      <RunWorkflowModal workflow={running} onClose={() => setRunning(null)} onDone={list.reload} />
       <WorkflowPublishModal
         target={publishing ? {
           name: publishing.name, draftVersion: publishing.version,

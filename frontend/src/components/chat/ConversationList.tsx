@@ -1,9 +1,10 @@
 import { useMemo, useState, type ReactNode } from 'react'
+import { ListChecks, Plus, Search } from 'lucide-react'
 import type { BatchResult, ConversationRow } from '../../api'
 import InlineConfirm from '../ui/InlineConfirm'
 import ConversationItem from './ConversationItem'
 
-// 会话列表：搜索 + 新建 + 置顶 / 按更新时间分组；当前会话高亮。
+// 会话列表：新建 + 搜索 + 置顶 / 按更新时间分组；当前会话高亮。
 // 会话管理（docs/15 CH-11）是可选能力：对话页传 onRename / onTogglePin / onExport / onBatchDelete，
 // 分享访客页与装配页调试不传，渲染结果与改造前完全一样。
 // 会话按最后活跃日期分组：列表里不再是一整列没有节奏的时间项。
@@ -40,11 +41,13 @@ interface Props {
   error?: string | null
   loading?: boolean
   onRetry?: () => void
+  /** 没有会话时的文案（工作流运行页与对话页不同） */
+  emptyText?: string
 }
 
 export default function ConversationList({
   conversations, total, currentId, q, onSearch, onSelect, onNew, onLoadMore, onDelete,
-  onRename, onTogglePin, onExport, onBatchDelete, agentSelector, error, loading, onRetry,
+  onRename, onTogglePin, onExport, onBatchDelete, agentSelector, error, loading, onRetry, emptyText = '还没有会话',
 }: Props) {
   const [keyword, setKeyword] = useState(q ?? '')
   const [batchMode, setBatchMode] = useState(false)
@@ -86,38 +89,49 @@ export default function ConversationList({
   }
 
   return (
-    <div className="flex flex-col h-full min-h-0 gap-2.5">
+    <div className="flex h-full min-h-0 flex-col gap-2">
       {agentSelector}
 
-      <div className="flex items-center gap-1.5">
-        <input
-          value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') onSearch(keyword || undefined) }}
-          placeholder="搜索会话…"
-          className="flex-1 min-w-0 h-8 px-2.5 rounded-lg text-[12.5px] outline-none"
-          style={{ background: 'var(--bg-soft-2)', border: '1px solid var(--border)', color: 'var(--fg)' }}
-        />
+      {/* 新建会话：Codex 式的一行轻按钮，不用实色大色块抢走注意力 */}
+      <button
+        type="button"
+        onClick={onNew}
+        className="conv-new flex h-8 w-full shrink-0 items-center gap-2 rounded-lg px-2 text-[12.5px] font-medium transition-colors"
+        style={{ color: 'var(--fg-muted)' }}
+      >
+        <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+        新对话
+      </button>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" style={{ color: 'var(--fg-subtle)' }} aria-hidden="true" />
+          <input
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') onSearch(keyword || undefined) }}
+            placeholder="搜索会话"
+            aria-label="搜索会话"
+            className="h-8 w-full rounded-lg pl-8 pr-2 text-[12.5px] outline-none transition-colors focus:border-[var(--accent)]"
+            style={{ background: 'var(--bg-elev)', border: '1px solid var(--border)', color: 'var(--fg)' }}
+          />
+        </div>
         {onBatchDelete && (
           <button
             type="button"
             onClick={() => (batchMode ? exitBatch() : setBatchMode(true))}
-            className="h-8 px-2 rounded-lg text-[12px] shrink-0"
-            style={{ background: 'var(--bg-soft-2)', color: 'var(--fg-muted)', border: '1px solid var(--border)' }}
+            title={batchMode ? '退出批量' : '批量管理'}
+            aria-label={batchMode ? '退出批量' : '批量管理'}
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors"
+            style={{
+              background: batchMode ? 'var(--accent-soft)' : 'var(--bg-elev)',
+              border: '1px solid var(--border)',
+              color: batchMode ? 'var(--accent)' : 'var(--fg-muted)',
+            }}
           >
-            {batchMode ? '完成' : '批量'}
+            <ListChecks className="size-3.5" aria-hidden="true" />
           </button>
         )}
-        <button
-          type="button"
-          onClick={onNew}
-          title="新建会话"
-          aria-label="新建会话"
-          className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-          style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
-        </button>
       </div>
 
       {batchMode && onBatchDelete && (
@@ -140,10 +154,10 @@ export default function ConversationList({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto flex flex-col gap-0.5 min-h-0">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {/* 三态互斥：错误 > 加载中 > 空。错误优先，否则接口挂了会被误读成"没有会话" */}
         {error ? (
-          <div className="py-6 px-2 text-center">
+          <div className="px-2 py-6 text-center">
             <p className="m-0 text-[12.5px]" style={{ color: 'var(--danger, #d4380d)' }}>{error}</p>
             {onRetry && (
               <button type="button" onClick={onRetry} className="mt-1.5 text-[12px] underline" style={{ color: 'var(--accent)' }}>
@@ -152,13 +166,19 @@ export default function ConversationList({
             )}
           </div>
         ) : loading && conversations.length === 0 ? (
-          <div className="text-[12.5px] py-6 text-center" style={{ color: 'var(--fg-subtle)' }}>加载中…</div>
+          <div className="py-6 text-center text-[12.5px]" style={{ color: 'var(--fg-subtle)' }}>加载中…</div>
         ) : conversations.length === 0 ? (
-          <div className="text-[12.5px] py-6 text-center" style={{ color: 'var(--fg-subtle)' }}>还没有会话</div>
+          <div className="px-2 py-6 text-center text-[12.5px]" style={{ color: 'var(--fg-subtle)' }}>{emptyText}</div>
         ) : null}
+
         {groupedConversations.map((group) => (
-          <div key={group.label} className="flex flex-col gap-0.5">
-            <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium" style={{ color: 'var(--fg-subtle)' }}>{group.label}</div>
+          <div key={group.label} className="flex flex-col">
+            <div
+              className="sticky top-0 z-[1] px-2 pb-1 pt-2 text-[11px] font-semibold tracking-[0.04em]"
+              style={{ background: 'var(--bg-soft-2)', color: 'var(--fg-subtle)' }}
+            >
+              {group.label}
+            </div>
             {group.items.map((c) => (
               <ConversationItem
                 key={c.id}
@@ -176,8 +196,9 @@ export default function ConversationList({
             ))}
           </div>
         ))}
+
         {conversations.length < total && (
-          <button type="button" onClick={onLoadMore} className="text-[12px] py-2 rounded-lg" style={{ color: 'var(--accent)' }}>
+          <button type="button" onClick={onLoadMore} className="w-full rounded-lg py-2 text-[12px]" style={{ color: 'var(--accent)' }}>
             加载更多（{conversations.length}/{total}）
           </button>
         )}
