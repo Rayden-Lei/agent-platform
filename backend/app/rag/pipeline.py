@@ -189,7 +189,7 @@ def _empty_parse_error(file_type: str) -> str:
     """解析 + 分片后一片都没有时的可读原因：用户看到的不能只是"就绪却检索不到"。"""
     ext = (file_type or "").lower().lstrip(".")
     if ext == "pdf":
-        return "未提取到文本：可能是扫描版 PDF（没有文字层），请先 OCR 后再上传"
+        return "未提取到文本：PDF 解析结果为空（可能是空白页，或没有可识别的文字）"
     if ext in ("png", "jpg", "jpeg", "webp", "bmp"):
         return "未识别出文字：OCR 没有结果（服务器可能未安装 tesseract，或图片中没有文字）"
     return "未提取到文本：文件内容为空"
@@ -534,7 +534,7 @@ def _process_document(doc_id: int, resume: bool = False) -> None:
             doc.heartbeat_at = doc.processing_started_at
             db.commit()
             if not chunks:
-                # 解析成功但一片都没有（扫描版 PDF、空文件、OCR 无结果）：不能标 ready，
+                # 解析成功但一片都没有（空文件、解析无结果等）：不能标 ready，
                 # 否则列表页显示"就绪"，用户却检索不到任何内容，且不知道原因。
                 doc.status = "failed"
                 doc.chunk_count = 0

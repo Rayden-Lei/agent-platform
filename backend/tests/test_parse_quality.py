@@ -132,8 +132,8 @@ def test_markdown_long_section_is_split_by_length():
 # --------------------------------------------------------------------------- 0 切片
 
 def test_empty_parse_error_messages_by_type():
-    """0 切片的原因按文件类型区分：扫描版 PDF、OCR 无结果、内容为空，用户能据此自助处理。"""
-    assert "扫描版" in pipeline._empty_parse_error("pdf")
+    """0 切片的原因按文件类型区分：PDF 空结果、OCR 无结果、内容为空，用户能据此自助处理。"""
+    assert "解析结果为空" in pipeline._empty_parse_error("pdf")
     assert "OCR" in pipeline._empty_parse_error("png")
     assert "内容为空" in pipeline._empty_parse_error("txt")
 
@@ -161,7 +161,7 @@ def kb_doc(client, auth_headers, embedding_model):
 
 
 def test_empty_pdf_marks_document_failed(monkeypatch, kb_doc):
-    """只有空白页（扫描版）的 PDF：0 切片不能再标 ready，要让用户看到"未提取到文本"的原因。"""
+    """解析后 0 切片的 PDF：0 切片不能再标 ready，要让用户看到"未提取到文本"的原因。"""
     from app.db.models import Document
     from app.db.session import SessionLocal
 
@@ -178,7 +178,7 @@ def test_empty_pdf_marks_document_failed(monkeypatch, kb_doc):
     try:
         doc = db.get(Document, doc_id)
         assert doc.status == "failed"
-        assert "扫描版" in doc.error
+        assert "解析结果为空" in doc.error
         assert doc.chunk_count == 0 and doc.chunk_total == 0 and doc.finished_at is not None
     finally:
         db.close()

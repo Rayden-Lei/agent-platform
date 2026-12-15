@@ -754,7 +754,7 @@ def preview_document(db: Session, kb_id: int, doc_id: int, rules, user: User) ->
             chunks = build_chunks(local_path, doc.file_type, rules, warnings=warnings)
             sheets = available_sheets(local_path, doc.file_type)
         except ValueError as e:
-            # 解析不了的输入（损坏的 xlsx、扫描版 PDF 等）是用户可改的：400 + 原因，不是服务端故障
+            # 解析不了的输入（损坏的 xlsx、空 PDF 等）是用户可改的：400 + 原因，不是服务端故障
             raise BizError(400, str(e) or "文件解析失败") from e
         except Exception as e:  # noqa: BLE001 第三方解析库对坏文件抛的异常类型不固定
             logger.warning("文档 %s 预览解析失败：%s", doc_id, e)
