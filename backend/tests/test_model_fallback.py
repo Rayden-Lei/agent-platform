@@ -20,6 +20,7 @@ from app.db.models import Run
 from app.db.session import SessionLocal
 from app.model_gateway import breaker, gateway
 from tests.conftest import publish_workflow
+from tests.fakes import builtin_tool_id
 
 _REQUEST = httpx.Request("POST", "http://upstream.test/v1/chat/completions")
 
@@ -260,19 +261,13 @@ def test_workflow_agent_node_switches_and_bills_the_fallback(client, auth_header
 
 @pytest.fixture
 def agent_with_tools(client, auth_headers, world):
-    """给智能体绑一个工具，节点才会走工具循环；桩实际调用的是内置的 current_time。"""
-    tool = client.post("/api/v1/tools", headers=auth_headers, json={
-        "name": "pytest_fb_" + uuid.uuid4().hex[:6], "description": "测试", "type": "http",
-        "config": {"url": "http://upstream.test/x", "method": "GET"}, "schema": {"type": "object", "properties": {}}})
-    assert tool.status_code == 200, tool.text
+    """给智能体绑上内置的 current_time（桩要调的就是它），节点才会走工具循环。"""
     agent = client.get(f"/api/v1/agents/{world['agent']['id']}", headers=auth_headers).json()
     keys = ("name", "description", "system_prompt", "model_id", "params", "kb_ids", "skill_ids", "chat_config")
     r = client.put(f"/api/v1/agents/{agent['id']}", headers=auth_headers, json={
-        **{k: agent[k] for k in keys}, "tool_ids": [tool.json()["id"]], "expected_updated_at": agent["updated_at"]})
+        **{k: agent[k] for k in keys}, "tool_ids": [builtin_tool_id(client, auth_headers)], "expected_updated_at": agent["updated_at"]})
     assert r.status_code == 200, r.text
     assert client.post(f"/api/v1/agents/{agent['id']}/publish", headers=auth_headers).status_code == 200
-    yield
-    client.delete(f"/api/v1/tools/{tool.json()['id']}", headers=auth_headers)
 
 
 def test_workflow_node_with_tools_switches_when_the_first_call_fails(client, auth_headers, world, stubs, agent_with_tools):

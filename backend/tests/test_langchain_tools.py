@@ -16,6 +16,8 @@ from pydantic import ValidationError
 from app.core.exceptions import BizError
 from app.db.models import Tool
 from app.tools import langchain_tools as lt
+from app.tools.builtin import BUILTIN_TOOLS, is_external
+from tests.fakes import builtin_rows
 
 
 def _skill(name: str = "pdf", content: str = "手册正文", resources=None):
@@ -25,19 +27,26 @@ def _skill(name: str = "pdf", content: str = "手册正文", resources=None):
 
 # --------------------------------------------------------------------------- calculator
 
-def test_calculator_tool_returns_value():
-    assert lt.calculator.invoke({"expression": "(2+3)*4"}) == "20"
+async def _calculate(expression: str) -> dict:
+    [tool] = lt.build_tools(builtin_rows("calculator"))
+    return json.loads(await tool.ainvoke({"expression": expression}))
 
 
-def test_calculator_tool_returns_error_text_not_exception():
+@pytest.mark.anyio
+async def test_calculator_tool_returns_value():
+    assert await _calculate("(2+3)*4") == {"result": 20}
+
+
+@pytest.mark.anyio
+async def test_calculator_tool_returns_error_text_not_exception():
     """算不出来时回文本而不是抛异常：异常会被 LangGraph 标成工具失败并中断这一轮，
     而表达式写错是模型能自己纠正的输入问题。"""
-    got = lt.calculator.invoke({"expression": "1/0"})
-    assert got.startswith("计算错误")
+    assert (await _calculate("1/0"))["error"].startswith("计算错误")
 
 
-def test_calculator_tool_rejects_oversize():
-    assert "计算错误" in lt.calculator.invoke({"expression": "9**9**9"})
+@pytest.mark.anyio
+async def test_calculator_tool_rejects_oversize():
+    assert "计算错误" in (await _calculate("9**9**9"))["error"]
 
 
 # --------------------------------------------------------------------------- load_skill
@@ -168,12 +177,34 @@ def test_validation_error_message_is_readable():
 # --------------------------------------------------------------------------- 装配
 
 def test_build_tools_skips_disabled():
-    """停用的工具仍绑在智能体上，但不暴露给模型：工具页的启停开关靠这里生效。"""
+    """停用的工具仍绑在智能体上，但不暴露给模型：工具页的启停开关靠这里生效，内置工具也一样（此前时间与计算器停用不掉）。"""
     disabled = _http_tool(name="pytest-disabled")
     disabled.is_enabled = False
-    names = [t.name for t in lt.build_tools([disabled])]
-    assert "pytest-disabled" not in names
-    assert "current_time" in names and "calculator" in names
+    clock, calc = builtin_rows("current_time", "calculator")
+    clock.is_enabled = False
+    assert [t.name for t in lt.build_tools([disabled, clock, calc])] == ["calculator"]
+
+
+def test_nothing_bound_means_no_tools():
+    """什么都没绑：发给模型的工具列表为空（docs/15 AG-08）。此前恒带时间与计算器，白占 token 也拖慢首字。"""
+    assert lt.build_tools([]) == []
+
+
+def test_builtin_description_prefers_the_tool_row():
+    """工具页写着"模型据此判断何时调用"：改了说明，模型看到的就得是改过的；没填才用目录里的。"""
+    edited, untouched = builtin_rows("text_stats", "calculator")
+    edited.description = "只在用户问字数时用"
+    tools = {t.name: t.description for t in lt.build_tools([edited, untouched])}
+    assert tools["text_stats"] == "只在用户问字数时用" and tools["calculator"] == BUILTIN_TOOLS["calculator"].description
+
+
+@pytest.mark.parametrize("tool_type,name,expected", [
+    ("builtin", "calculator", False), ("builtin", "json_query", False), ("builtin", "web_search", True), ("builtin", "http_request", True),
+    ("builtin", "pytest-ghost", True), ("http", "query_order", True), ("mcp", "amap_geocode", True),
+])
+def test_external_tools_are_recognised(tool_type, name, expected):
+    """分享访客默认不给会联网的工具：判错一个，匿名访客就能借平台往外发请求。"""
+    assert is_external(Tool(name=name, type=tool_type, description="", config={})) is expected
 
 
 def test_build_tools_skips_unknown_builtin():
@@ -190,7 +221,7 @@ def test_build_tools_adds_load_skill_only_when_skills_given():
 
 
 def test_build_tools_wraps_optional_builtin():
-    """能力型内置工具按名字从分发表取实现，参数声明来自 builtin.BUILTIN_PARAMETERS。"""
+    """内置工具按名字从目录（builtin.BUILTIN_TOOLS）取实现与参数声明。"""
     t = Tool(name="text_stats", description="d", type="builtin", config={}, timeout=30, is_enabled=True)
     wrapped = {x.name: x for x in lt.build_tools([t])}["text_stats"]
     assert "text" in wrapped.args

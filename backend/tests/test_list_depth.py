@@ -63,7 +63,7 @@ def test_disabled_tool_is_not_exposed_to_model_and_fails_workflow_node(client, a
         from app.db.models import Tool
         db = SessionLocal()
         try:
-            assert [x.name for x in build_tools([db.get(Tool, t["id"])])] == ["current_time", "calculator"]
+            assert build_tools([db.get(Tool, t["id"])]) == []
         finally:
             db.close()
         detail = client.get(f"/api/v1/tools/{t['id']}", headers=auth_headers).json()

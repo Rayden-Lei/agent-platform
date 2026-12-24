@@ -21,11 +21,9 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Tool
 from app.db.session import engine
-from app.tools.langchain_tools import TOOL_DESCRIPTIONS
+from app.tools.builtin import BUILTIN_TOOLS
 
-# 名称 → 参数声明。声明与 tools/builtin.BUILTIN_PARAMETERS 同源，
-# 但这里要落进 tools.config 供工具页展示（BUILTIN_PARAMETERS 是"代码即真相"的另一份，
-# tool_service._config_out 对 builtin 类型会用它覆盖 config.parameters，所以这里只存空壳即可）
+# 名称 → 说明。参数声明在 tools/builtin.BUILTIN_TOOLS，tool_service._config_out 对外返回时补上，这里 config 只存空壳
 _TOOLS: list[tuple[str, str]] = [
     ("text_stats", "统计文本的字符数、词数与行数。"),
     ("random_int", "生成指定区间内的随机整数。"),
@@ -48,7 +46,7 @@ def main() -> None:
             db.add(Tool(
                 name=name,
                 # 优先用装配时给模型看的那份描述，保证"工具页看到的"和"模型看到的"一致
-                description=TOOL_DESCRIPTIONS.get(name, fallback_desc),
+                description=BUILTIN_TOOLS[name].description if name in BUILTIN_TOOLS else fallback_desc,
                 type="builtin",
                 config={},
                 is_enabled=True,

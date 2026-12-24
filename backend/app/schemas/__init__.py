@@ -290,12 +290,16 @@ class ChatConfig(BaseModel):
     开场白（Markdown）与开场问题只在新会话首屏展示：不写进消息表，也不进模型上下文（D-24）。
     首尾空白先去掉再量长度；开场问题去掉空的与重复的之后再数条数 —— 编辑时留着的空行不该占名额。
     allow_attachments：对话里能否上传文件（docs/15 CH-13），默认关；只对登录用户的对话生效。
+    history_messages：每轮带给模型的历史条数（docs/15 AG-08），0 = 每个问题单独回答，空 = 跟随全局 CHAT_HISTORY_MAX_MESSAGES。
+    max_tool_iterations：一轮回答里最多请求几轮工具，空 = 跟随全局 TOOL_CALL_MAX_ROUNDS。
     """
 
     model_config = ConfigDict(extra="forbid")
     opening_statement: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
     starter_questions: list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = Field(default_factory=list)
     allow_attachments: bool = False
+    history_messages: Optional[int] = Field(None, ge=0, le=50)
+    max_tool_iterations: Optional[int] = Field(None, ge=1, le=10)
 
     @field_validator("starter_questions")
     @classmethod
@@ -322,7 +326,7 @@ class AgentIn(BaseModel):
     skill_ids: list[int] = Field(default_factory=list, max_length=20)
     prompt_template_id: Optional[int] = None
     prompt_variables: dict = Field(default_factory=dict)
-    chat_config: ChatConfig = Field(default_factory=ChatConfig)  # 开场白、开场问题与文件上传开关（FR-053、FR-063）
+    chat_config: ChatConfig = Field(default_factory=ChatConfig)  # 开场白与对话设置（FR-053、FR-055、FR-063）
 
     @field_validator("kb_ids", "tool_ids", "skill_ids")
     @classmethod

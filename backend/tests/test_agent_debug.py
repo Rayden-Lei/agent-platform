@@ -12,7 +12,7 @@ from app.db.models import Conversation, Run
 from app.db.session import SessionLocal
 from app.runtime import retrieval
 from app.services import chat_service
-from tests.fakes import AnswerModel, ScriptedModel
+from tests.fakes import AnswerModel, ScriptedModel, builtin_tool_id
 
 
 def _uid() -> str:
@@ -32,8 +32,9 @@ def model(client, auth_headers):
 
 @pytest.fixture
 def agent(client, auth_headers, model):
-    """从未发布的草稿，提示词"标记A"。"""
-    r = client.post("/api/v1/agents", headers=auth_headers, json={"name": "pytest-debug-" + _uid(), "description": "", "system_prompt": "标记A", "model_id": model["id"]})
+    """从未发布的草稿，提示词"标记A"，绑了内置的 current_time（工具循环的桩要调它）。"""
+    r = client.post("/api/v1/agents", headers=auth_headers, json={
+        "name": "pytest-debug-" + _uid(), "description": "", "system_prompt": "标记A", "model_id": model["id"], "tool_ids": [builtin_tool_id(client, auth_headers)]})
     assert r.status_code == 200, r.text
     yield client.get(f"/api/v1/agents/{r.json()['id']}", headers=auth_headers).json()
     client.delete(f"/api/v1/agents/{r.json()['id']}", headers=auth_headers)

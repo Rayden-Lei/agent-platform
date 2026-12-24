@@ -120,6 +120,8 @@ export default function AgentOverview({ agent }: Props) {
                 </>
               )} />
             </InfoItem>
+            <InfoItem label="历史消息">{agent.chat_config.history_messages === null ? '跟随全局' : agent.chat_config.history_messages === 0 ? '不带，每个问题单独回答' : `最近 ${agent.chat_config.history_messages} 条`}</InfoItem>
+            <InfoItem label="工具轮数上限">{agent.chat_config.max_tool_iterations === null ? '跟随全局' : `${agent.chat_config.max_tool_iterations} 轮`}</InfoItem>
             <InfoItem label="上传文件">{agent.chat_config.allow_attachments ? '允许登录用户上传' : '未开启'}</InfoItem>
             <InfoItem label="创建时间">{formatDateTime(agent.created_at)}</InfoItem>
           </InfoList>

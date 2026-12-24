@@ -6,6 +6,7 @@
 """
 from dataclasses import dataclass
 
+from app.config import settings
 from app.core.exceptions import BizError
 from app.db.models import Agent, AgentVersion, ModelConfig
 
@@ -25,6 +26,8 @@ def normalize_chat_config(value: dict | None) -> dict:
         "opening_statement": raw.get("opening_statement") or "",
         "starter_questions": list(raw.get("starter_questions") or []),
         "allow_attachments": bool(raw.get("allow_attachments")),
+        "history_messages": raw.get("history_messages"),  # 空 = 跟随全局；0 是有效值，不能用 or 兜
+        "max_tool_iterations": raw.get("max_tool_iterations"),
     }
 
 
@@ -72,6 +75,11 @@ class AgentRunConfig:
     skill_ids: list
     # 对话侧配置（结构见 schemas.ChatConfig）：开场白与开场问题只供对外资料展示，构建模型上下文时不读（D-24）
     chat_config: dict
+
+    @property
+    def max_tool_rounds(self) -> int:
+        """一轮回答里最多请求几轮工具：智能体没单独设就跟随全局（docs/15 AG-08）。对话与工作流智能体节点同一口径。"""
+        return self.chat_config["max_tool_iterations"] or settings.TOOL_CALL_MAX_ROUNDS
 
 
 def run_config_from_snapshot(agent_id: int, snapshot: dict, version: int | None = None) -> AgentRunConfig:

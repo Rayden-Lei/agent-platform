@@ -2,7 +2,8 @@
 import importlib.util
 import pathlib
 
-from app.db.session import engine
+from app.db.models import Tool
+from app.db.session import SessionLocal, engine
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "migrations" / "20260905_160000_v9w0x1_tools_parameters_backfill.py"
 EMPTY = {"type": "object", "properties": {}, "required": []}
@@ -30,7 +31,11 @@ def test_backfill_fills_missing_declaration_and_second_run_touches_nothing(clien
     script = _load_script()
     legacy = _create(client, auth_headers, "pytest-backfill-legacy", {"url": "http://upstream.test/x", "method": "GET"})
     declared = _create(client, auth_headers, "pytest-backfill-declared", {"url": "http://upstream.test/y", "parameters": {"properties": {"q": {"type": "string"}}}})
-    builtin = client.post("/api/v1/tools", headers=auth_headers, json={"name": "pytest-backfill-builtin", "description": "x", "type": "builtin", "config": {}}).json()["id"]
+    with SessionLocal() as db:  # 目录外的内置工具名过不了接口校验，直接造行
+        row = Tool(name="pytest-backfill-builtin", description="x", type="builtin", config={})
+        db.add(row)
+        db.commit()
+        builtin = row.id
     try:
         with engine.begin() as conn:
             affected = script.backfill(conn)

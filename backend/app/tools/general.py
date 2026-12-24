@@ -1,7 +1,5 @@
-"""通用内置工具：文本、编码、随机、JSON 取值、HTTP 请求、联网搜索。
-
-与 calculator / current_time 的区别：那几个是"每个智能体都无条件挂上"的基础工具，
-这里是按需挂在智能体上的能力型工具（工具页勾选后才暴露给模型）。
+"""内置工具的实现：时间与计算、文本、编码、随机、JSON 取值、HTTP 请求、联网搜索。
+有哪些工具、给模型看的说明与参数声明在 tools/builtin.py。
 
 设计原则（都是踩过的坑）：
 - 不抛异常给模型看堆栈：可预期的输入错误一律返回 {"error": "人话"}，让模型自己纠正
@@ -16,6 +14,7 @@ import json
 import logging
 import random
 import re
+from datetime import datetime
 from urllib.parse import urlsplit
 
 import httpx
@@ -23,6 +22,7 @@ import httpx
 from app.config import settings
 from app.core import http as http_util
 from app.core import outbound
+from app.tools.calculator import safe_eval
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,22 @@ def tool_config_float(name: str, config: dict | None, key: str) -> float:
 
 def _err(message: str) -> dict:
     return {"error": message}
+
+
+# --------------------------------------------------------------------------- 时间与计算
+
+def current_time() -> dict:
+    """当前日期和时间（ISO 格式）。"""
+    return {"result": datetime.now().isoformat()}
+
+
+def calculator(expression: str) -> dict:
+    """算式求值；非法、除零、超限都作为错误回给模型让它自己纠正，同时留痕：模型反复传错格式时能被发现。"""
+    try:
+        return {"result": safe_eval(expression)}
+    except Exception as e:
+        logger.warning("计算器工具执行失败：expression=%r error=%s", expression, e)
+        return _err(f"计算错误: {e}")
 
 
 # --------------------------------------------------------------------------- 文本

@@ -1,3 +1,4 @@
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit
@@ -6,7 +7,7 @@ from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.core.security import encrypt_secret
 from app.db.session import rows_to_dict
 from app.db.models import Agent, AgentVersion, Tool, User
-from app.tools.builtin import BUILTIN_PARAMETERS
+from app.tools.builtin import BUILTIN_TOOLS
 from app.tools.tool_config import TOOL_CONFIG_FIELDS
 from app.tools.executor import execute_tool
 from app.tools.permission import ToolCallContext
@@ -37,8 +38,8 @@ def _config_out(t: Tool) -> dict:
     """
     if t.type == "builtin":
         out = dict(t.config or {})
-        if t.name in BUILTIN_PARAMETERS:
-            out["parameters"] = BUILTIN_PARAMETERS[t.name]
+        if t.name in BUILTIN_TOOLS:
+            out["parameters"] = BUILTIN_TOOLS[t.name].parameters
         # 配置项声明也一起下发，工具页据此渲染表单（声明在代码里，不落库）
         fields = TOOL_CONFIG_FIELDS.get(t.name)
         if fields:
@@ -108,6 +109,24 @@ def _check_auth(data, has_secret_after: bool) -> None:
         raise BizError(400, f"鉴权方式为 {kind}，请填写凭据")
     if kind == "none" and data.secret:
         raise BizError(400, "没有选择鉴权方式，凭据不会被使用；请先选择鉴权方式")
+
+
+def _check_builtin_name(data) -> None:
+    """内置工具按名字找实现，名字必须在目录里（422）：随便起名能存进去，但一调用就是"未知工具"。"""
+    if data.type == "builtin" and data.name not in BUILTIN_TOOLS:
+        raise BizError(422, f"没有名为「{data.name}」的内置工具，可选：{'、'.join(BUILTIN_TOOLS)}")
+
+
+def ensure_builtin_tools(db: Session) -> int:
+    """全新库第一次启动时把内置工具目录整个登记进工具表，返回登记了几个。库里已有任何一个内置工具就不动 ——
+    使用者删掉的不会自己长回来；之后目录新增的工具由迁移补。"""
+    if db.query(Tool.id).filter(Tool.type == "builtin").first() is not None:
+        return 0
+    rows = [{"name": name, "description": spec.description, "type": "builtin", "config": {}} for name, spec in BUILTIN_TOOLS.items()]
+    # 两个实例同时第一次启动时后到的那个撞 uq_tools_name，跳过即可，不能让它起不来
+    added = db.execute(insert(Tool).values(rows).on_conflict_do_nothing(index_elements=[Tool.name]).returning(Tool.id)).all()
+    db.commit()
+    return len(added)
 
 
 MAX_ALLOWED_HOSTS = 20
@@ -195,6 +214,7 @@ def _check_name_taken(db: Session, name: str, exclude_id: int | None = None) -> 
 def create_tool(db: Session, data, user: User) -> dict:
     """新建工具（type 决定执行方式，config 为各类型工具的参数配置）。凭据加密后存 secret_enc；写审计 create。"""
     _check_auth(data, bool(data.secret))
+    _check_builtin_name(data)
     _check_allowed_hosts(data.config, data.type)
     _check_name_taken(db, data.name)
     t = Tool(name=data.name, description=data.description, type=data.type, config=data.config, timeout=data.timeout,
@@ -236,6 +256,8 @@ def update_tool(db: Session, tool_id: int, data, user: User) -> dict:
     had_secret = bool(t.secret_enc)
     _check_auth(data, bool(data.secret) or (had_secret and not data.clear_secret))
     _check_allowed_hosts(data.config, data.type)
+    if data.name != t.name or data.type != t.type:
+        _check_builtin_name(data)
     if data.name != t.name:
         _check_name_taken(db, data.name, exclude_id=t.id)
     before = {f: getattr(t, f) for f in _AUDITED_FIELDS}

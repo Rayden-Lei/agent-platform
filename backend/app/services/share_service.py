@@ -29,6 +29,7 @@ from app.db.models import Agent, AgentShare, KnowledgeBase, Message, ModelConfig
 from app.rag.retriever import kb_allows
 from app.runtime.agent_config import load_version_config, public_opening
 from app.services import chat_turn, conversation_service
+from app.tools.builtin import is_external
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ def _warnings(db: Session, agent: Agent, access_mode: str, allow_http_tools: boo
         out.append(f"匿名访客检索不到这些不公开的知识库：{'、'.join(hidden)}")
     elif hidden:
         out.append(f"这些知识库只对部分角色可见，访客能否检索取决于其本人的角色：{'、'.join(hidden)}")
-    tools = [t.name for t in db.query(Tool).filter(Tool.id.in_(cfg.tool_ids))] if cfg.tool_ids else []
+    tools = [t.name for t in db.query(Tool).filter(Tool.id.in_(cfg.tool_ids)) if is_external(t)] if cfg.tool_ids else []
     if tools:
         out.append(f"访客对话会调用这些 HTTP 工具：{'、'.join(tools)}" if allow_http_tools else f"绑定的 HTTP 工具不会提供给访客：{'、'.join(tools)}")
     model = db.get(ModelConfig, cfg.model_id)

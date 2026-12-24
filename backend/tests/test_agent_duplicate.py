@@ -113,7 +113,7 @@ def test_duplicate_carries_bound_kbs_tools_and_params(client, auth_headers, make
     })
     assert kb.status_code == 200, kb.text
     tool = client.post("/api/v1/tools", headers=auth_headers, json={
-        "name": "pytest-dup-tool-" + _uid(), "description": "", "type": "builtin", "config": {}, "timeout": 30,
+        "name": "pytest-dup-tool-" + _uid(), "description": "", "type": "http", "config": {}, "timeout": 30,
     })
     assert tool.status_code == 200, tool.text
     try:

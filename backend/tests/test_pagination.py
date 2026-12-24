@@ -26,7 +26,7 @@ def test_total_and_pages_are_consistent(client, auth_headers):
     try:
         for i in range(3):
             t = client.post("/api/v1/tools", headers=auth_headers, json={
-                "name": f"pytest-page-{i}", "description": "分页用例", "type": "builtin", "config": {}, "timeout": 30,
+                "name": f"pytest-page-{i}", "description": "分页用例", "type": "http", "config": {}, "timeout": 30,
             })
             assert t.status_code == 200, t.text
             ids.append(t.json()["id"])

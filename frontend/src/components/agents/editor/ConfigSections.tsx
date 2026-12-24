@@ -1,13 +1,13 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { Input } from '@/components/shadcn/input'
-import { Label } from '@/components/shadcn/label'
-import { Switch } from '@/components/shadcn/switch'
 import { Textarea } from '@/components/shadcn/textarea'
 import { compactParams, type AgentChatConfig, type AgentDetail, type AgentInput, type ModelParams, type PromptRenderResult, type PromptTemplateRow } from '../../../api'
 import type { RemoteSearch } from '../../../hooks/useOptionSearch'
 import AgentTemplateFields from '../../prompt/AgentTemplateFields'
 import ModelParamsFields from '../../models/ModelParamsFields'
+import ChatSettingsSection, { HISTORY_MAX, TOOL_ROUNDS_MAX } from './ChatSettingsSection'
 import { MultiSelect, SingleSelect, type Option } from './OptionSelects'
+import { Field, Section } from './SectionParts'
 import StarterQuestionsField, { cleanQuestions, STARTER_QUESTION_MAX_CHARS, STARTER_QUESTIONS_MAX } from './StarterQuestionsField'
 
 // 装配页左栏：各分区卡片（锚点导航用 EDITOR_SECTIONS 的 key 定位）。
@@ -17,53 +17,9 @@ export const EDITOR_SECTIONS = [
   { key: 'chat', title: '对话设置' }, { key: 'kb', title: '知识库' }, { key: 'tools', title: '工具' }, { key: 'skills', title: '技能' },
 ]
 const OPENING_MAX_CHARS = 2000 // 与后端 schemas.ChatConfig 一致
-export const sectionId = (key: string) => `agent-section-${key}`
 
 // 这三类被引用对象不进发布快照，在各自页面改了立即影响线上（docs/15 3.2"不随发布固化的依赖"）
 const liveHint = (what: string) => `${what}本身在${what}页的修改（含启停、删除）不经发布，立即影响线上。`
-
-// 分区卡片：section 上带 id，供左栏锚点跳转
-function Section({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
-  return (
-    <section id={sectionId(id)} className="mb-3 rounded-xl border border-border bg-card px-4 py-3.5">
-      <h3 className="m-0 text-[14px] font-semibold text-foreground">{title}</h3>
-      {hint && <p className="m-0 mt-1 text-[12.5px] leading-relaxed text-muted-foreground">{hint}</p>}
-      <div className="mt-3 flex flex-col gap-3.5">{children}</div>
-    </section>
-  )
-}
-
-// 单个字段：标签 + 控件 + 错误（有错时错误顶掉说明文字，避免两行灰字挤在一起）
-function Field({ label, htmlFor, error, hint, children }: {
-  label: string
-  htmlFor?: string
-  error?: string
-  hint?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={htmlFor} className="text-[13px]">{label}</Label>
-      {children}
-      {error
-        ? <p className="m-0 text-[12.5px] text-destructive">{error}</p>
-        : hint && <p className="m-0 text-[12.5px] text-muted-foreground">{hint}</p>}
-    </div>
-  )
-}
-
-// 开关项：说明在左、开关在右，点标签也能切换
-function SwitchField({ id, label, hint, checked, onChange }: { id: string; label: string; hint: string; checked: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <div className="flex items-center justify-between gap-4">
-      <div className="flex min-w-0 flex-col gap-1">
-        <Label htmlFor={id} className="text-[13px]">{label}</Label>
-        <p id={`${id}-hint`} className="m-0 text-[12.5px] leading-relaxed text-muted-foreground">{hint}</p>
-      </div>
-      <Switch id={id} aria-describedby={`${id}-hint`} checked={checked} onCheckedChange={onChange} />
-    </div>
-  )
-}
 
 interface Props {
   values: AgentConfigValues
@@ -98,8 +54,11 @@ export function validateAgentConfig(values: AgentConfigValues): Partial<Record<k
   if (openingLength > OPENING_MAX_CHARS) errors.opening_statement = `开场白最多 ${OPENING_MAX_CHARS} 个字符，现在是 ${openingLength} 个`
   const tooLong = values.starter_questions.findIndex((q) => q.trim().length > STARTER_QUESTION_MAX_CHARS)
   if (tooLong >= 0) errors.starter_questions = `第 ${tooLong + 1} 个开场问题超过 ${STARTER_QUESTION_MAX_CHARS} 个字符`
+  if (!isBlankOrIn(values.history_messages, 0, HISTORY_MAX)) errors.history_messages = `请填 0～${HISTORY_MAX} 的整数，或留空`
+  if (!isBlankOrIn(values.max_tool_iterations, 1, TOOL_ROUNDS_MAX)) errors.max_tool_iterations = `请填 1～${TOOL_ROUNDS_MAX} 的整数，或留空`
   return errors
 }
+const isBlankOrIn = (value: number | null, min: number, max: number) => value === null || (Number.isInteger(value) && value >= min && value <= max)
 
 export default function ConfigSections({ values, onChange, modelOptions, modelDefaults, kbOptions, toolOptions, search, skillOptions, templates, onRenderTemplate }: Props) {
   // 一进页面就飘红太吵：只有用户碰过（失焦过）的字段才显示错误
@@ -186,15 +145,7 @@ export default function ConfigSections({ values, onChange, modelOptions, modelDe
         </Field>
       </Section>
 
-      <Section id="chat" title="对话设置">
-        <SwitchField
-          id="agent-attachments"
-          label="允许上传文件"
-          hint="在对话里上传文档、表格后就着内容提问。只对登录用户开放，API Key 与分享链接的访客不能上传。"
-          checked={values.allow_attachments}
-          onChange={(allow_attachments) => onChange({ allow_attachments })}
-        />
-      </Section>
+      <ChatSettingsSection values={values} errors={errors} onChange={onChange} />
 
       <Section id="kb" title="知识库" hint={liveHint('知识库')}>
         <Field label="检索的知识库" error={errorOf('kb_ids')} hint="对话时先检索这些知识库，再把片段注入提示词">
@@ -210,13 +161,13 @@ export default function ConfigSections({ values, onChange, modelOptions, modelDe
       </Section>
 
       <Section id="tools" title="工具" hint={liveHint('工具')}>
-        <Field label="HTTP 工具" error={errorOf('tool_ids')} hint="内置的时间与计算器工具总是可用；这里绑定自定义 HTTP 工具">
+        <Field label="可用的工具" error={errorOf('tool_ids')} hint="内置（时间、计算器等）、HTTP 与 MCP 工具都在这里选。用不到就别绑：每多一个，模型每次都要多读一份说明，首字更慢。">
           <MultiSelect
             value={values.tool_ids}
             onChange={(ids) => { onChange({ tool_ids: ids }); touch('tool_ids') }}
             options={toolOptions}
             search={search.tool}
-            placeholder="未绑定 HTTP 工具"
+            placeholder="未绑定工具"
             invalid={!!errorOf('tool_ids')}
           />
         </Field>
@@ -259,11 +210,16 @@ export function toFormValues(a: AgentDetail) {
 // 表单值 → 保存请求。手填与模板二选一：用模板时 system_prompt 传空串由后端渲染；留空的参数键不提交（继承模型默认）；
 // 对话侧配置在表单里是平铺的，提交时收进 chat_config
 export function toPayload(values: Record<string, unknown>): AgentInput {
-  const { use_template: useTemplate, opening_statement: opening, starter_questions: questions, allow_attachments: allowAttachments, ...rest } = values
+  const {
+    use_template: useTemplate, opening_statement: opening, starter_questions: questions, allow_attachments: allowAttachments,
+    history_messages: historyMessages, max_tool_iterations: maxToolIterations, ...rest
+  } = values
   const chatConfig: AgentChatConfig = {
     opening_statement: ((opening as string | undefined) ?? '').trim(),
     starter_questions: cleanQuestions((questions as string[] | undefined) ?? []),
     allow_attachments: !!allowAttachments,
+    history_messages: (historyMessages as number | null | undefined) ?? null,
+    max_tool_iterations: (maxToolIterations as number | null | undefined) ?? null,
   }
   const base = { ...rest, chat_config: chatConfig } as unknown as AgentInput
   const payload: AgentInput = useTemplate

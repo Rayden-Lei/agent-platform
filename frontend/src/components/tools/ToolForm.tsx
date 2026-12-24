@@ -30,7 +30,8 @@ const AUTH_TYPES = [
   { value: 'api_key', label: 'API Key（自定义请求头或查询参数）' }, { value: 'basic', label: 'Basic（用户名:密码）' },
 ]
 const EMPTY: FormValues = {
-  name: '', description: '', type: 'builtin', timeout: 30, method: 'POST', url: '', headersStr: '', params: [], allowedHosts: '',
+  // 内置工具平台已登记好，手动新增的几乎都是 HTTP
+  name: '', description: '', type: 'http', timeout: 30, method: 'POST', url: '', headersStr: '', params: [], allowedHosts: '',
   authType: 'none', authLocation: 'header', authName: '', secret: '', clearSecret: false,
   configValues: {},
 }
@@ -162,7 +163,9 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="tool-name">名称</Label>
           <Input id="tool-name" value={values.name} onChange={(e) => set('name', e.target.value)} placeholder="例如：weather_query" />
-          <p className="m-0 text-[12px] text-muted-foreground">模型按名称选择工具，用英文标识更稳定</p>
+          <p className="m-0 text-[12px] text-muted-foreground">
+            {values.type === 'builtin' ? '内置工具按名称找实现，只能填平台自带的名称，填错时保存会列出可选项' : '模型按名称选择工具，用英文标识更稳定'}
+          </p>
         </div>
 
         <div className="flex flex-col gap-1.5">
@@ -262,7 +265,7 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="tool-hosts">目标地址白名单</Label>
               <Textarea id="tool-hosts" rows={3} value={values.allowedHosts} onChange={(e) => set('allowedHosts', e.target.value)} placeholder={'api.example.com\nv2.example.com'} className="resize-y font-mono text-[13px]" />
-              <p className="m-0 text-[12px] text-muted-foreground">每行一个主机名（如 api.example.com），子域自动放行。不填的 HTTP 工具在对话与工作流里会被直接拒绝（2026-10-26 起），只有工具页的测试调用能跑（docs/16 P3a）</p>
+              <p className="m-0 text-[12px] text-muted-foreground">每行一个主机名（如 api.example.com），子域自动放行。不在名单里的地址，对话与工作流调用时会被拒绝</p>
             </div>
 
             <div className="flex flex-col gap-1.5">

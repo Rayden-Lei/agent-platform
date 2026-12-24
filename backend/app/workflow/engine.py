@@ -440,14 +440,13 @@ class _ToolLoop:
 def _invoke_with_tools(db, live, model, llm, skills: list, messages: list, run_id: int | None, first_reply: _FirstReply) -> tuple[Any, dict]:
     """绑了工具或技能的智能体节点：与对话同一个工具循环（create_react_agent），同步跑完取最终回答。
 
-    工具装配与对话同一口径（build_tools：内置 current_time / calculator 恒有，停用的工具不暴露，
-    外部工具经执行闸门判白名单，source=workflow 留痕）。每轮是"模型 → 工具"两步，
-    recursion_limit = 2 × TOOL_CALL_MAX_ROUNDS + 1，超过即按节点失败收尾。
+    工具装配与对话同一口径（build_tools：绑定且启用的才暴露，外部工具经执行闸门判白名单，source=workflow 留痕）。
+    每轮是"模型 → 工具"两步，recursion_limit = 2 × 最多轮数（智能体的对话设置，没设跟随全局）+ 1，超过即按节点失败收尾。
     返回 (最终回答, 本节点所有模型调用的用量之和)。
     """
     tool_dbs = db.query(Tool).filter(Tool.id.in_(live.tool_ids)).all() if live.tool_ids else []
     tools = build_tools(tool_dbs, source="workflow", agent_id=live.agent_id, run_id=run_id, skills=skills)
-    max_rounds = settings.TOOL_CALL_MAX_ROUNDS
+    max_rounds = live.max_tool_rounds
     loop = _ToolLoop(create_react_agent(llm, tools), 2 * max_rounds + 1, first_reply)
     result = guarded_invoke(model, loop, {"messages": messages}, purpose="workflow", run_id=run_id)
     if result is None:

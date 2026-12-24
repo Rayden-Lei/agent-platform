@@ -1,10 +1,7 @@
-import ast
 import base64
+import inspect
 import json
 import logging
-import operator
-from datetime import datetime
-from typing import cast
 from urllib.parse import quote
 
 import httpx
@@ -14,7 +11,7 @@ from app.core.exceptions import BizError
 from app.core.security import decrypt_secret
 from app.db.models import Tool
 from app.services.middleware import ToolPermissionMiddleware, run_acting
-from app.tools import general
+from app.tools.builtin import BUILTIN_TOOLS, BuiltinTool
 from app.tools.permission import ToolCallContext
 
 # 单次工具返回的字符上限：一条结果会进模型上下文并落库，不设限时对方返回几十 MB
@@ -32,7 +29,7 @@ async def execute_tool(tool: Tool, arguments: dict, ctx: ToolCallContext | None 
     `_execute_http`、工作流与工具页直调 `execute_tool`——两条入口各判一次，规则迟早走偏。
     现在中间件是唯一判定点，`_execute_http` 只负责"怎么发请求"。
 
-    - builtin：走内置实现（current_time / calculator）
+    - builtin：按名字从内置工具目录（tools/builtin.py）取实现
     - 其他（http）：按 tool.config 调用外部 HTTP 接口
     返回统一 dict（{"result": ...} 或 {"error": ...}），调用方不感知底层差异；本函数为 async。
     ctx 是调用来源与留痕信息；不传时按未知来源处理（白名单判定照走）。
@@ -44,37 +41,20 @@ async def execute_tool(tool: Tool, arguments: dict, ctx: ToolCallContext | None 
 async def _dispatch(tool: Tool, arguments: dict) -> dict:
     """闸门放行之后才走这里：只按类型分发，不再做任何判定。"""
     if tool.type == "builtin":
-        return await _execute_builtin(tool.name, arguments, tool)
+        return await execute_builtin(tool.name, arguments, tool)
     if tool.type == "mcp":
         return await _execute_mcp(tool, arguments)
     return await _execute_http(tool, arguments)
 
 
-# 能力型内置工具的分发表：name → (实现函数, 是否 async)。
-# 放在这里而不是写一串 if：新增工具只改这张表与 builtin.py 的参数声明，两处对齐即可。
-_GENERAL_HANDLERS = {
-    "text_stats": (general.text_stats, False),
-    "random_int": (general.random_int, False),
-    "random_choice": (general.random_choice, False),
-    "base64_encode": (general.base64_encode, False),
-    "base64_decode": (general.base64_decode, False),
-    "json_query": (general.json_query, False),
-    "http_request": (general.http_request, True),
-    "web_search": (general.web_search, False),
-}
-
-
-async def _call_general(handler: tuple, args: dict, *, tool: Tool | None = None) -> dict:
+async def _call_builtin(spec: BuiltinTool, args: dict, tool: Tool | None = None) -> dict:
     """按声明把参数喂给实现：多余的键丢掉、缺的键用默认值，避免模型多传一个字段就报 TypeError。
 
     带 * 的仅关键字参数由这里注入，不走模型输入：
       config  —— 工具行自己的配置（tools.config），配置属于工具不属于系统
       api_key —— 工具行加密保存的凭据（tools.secret_enc），解密后才给实现用
     """
-    fn, is_async = handler
-    import inspect
-
-    sig = inspect.signature(fn)
+    sig = inspect.signature(spec.run)
     injected = {}
     if "config" in sig.parameters:
         injected["config"] = (tool.config or {}) if tool is not None else {}
@@ -90,81 +70,19 @@ async def _call_general(handler: tuple, args: dict, *, tool: Tool | None = None)
             kwargs[pname] = args[pname]
         elif param.default is inspect.Parameter.empty:
             return {"error": f"缺少必填参数：{pname}"}
-    return await fn(**kwargs) if is_async else fn(**kwargs)
+    return await spec.run(**kwargs) if spec.is_async else spec.run(**kwargs)
 
 
-async def _execute_builtin(name: str, args: dict, tool: Tool | None = None) -> dict:
-    if name == "current_time":
-        return {"result": datetime.now().isoformat()}
-    if name == "calculator":
-        expr = args.get("expression", "")
-        try:
-            # 白名单 AST 求值，仅允许数字与四则运算，避免任意代码执行
-            result = _safe_eval(expr)
-            return {"result": result}
-        except Exception as e:
-            # 表达式非法或除零属调用方输入问题，返回错误即可，但要留痕以便发现模型总是传错格式
-            logger.warning("计算器工具执行失败：expr=%r error=%s", expr, e)
-            return {"error": str(e)}
-    # 能力型内置工具（文本 / 编码 / 随机 / JSON / HTTP / 搜索）实现在 tools/general.py，
-    # 都是纯函数或自带上限，参数错误一律返回 {"error": ...} 而不抛异常
-    handler = _GENERAL_HANDLERS.get(name)
-    if handler is not None:
-        try:
-            return await _call_general(handler, args, tool=tool)
-        except Exception as e:
-            logger.exception("内置工具 %s 执行失败：args=%r", name, args)
-            return {"error": f"工具执行失败：{e}"}
-    return {"error": f"unknown builtin tool: {name}"}
-
-
-# 计算器的资源上限（2026-09-25）：大整数运算在一次字节码里完成且持有 GIL，9**9**9 这类表达式会让整个后端进程停摆，
-# 而内置计算器挂在每个智能体上、任何能对话的人都能诱导模型调用。所以逐节点求值，每步先估规模再算
-CALC_MAX_EXPR_CHARS = 200  # 同时挡住超长乘法链与深嵌套括号（ast.parse 递归过深）
-CALC_MAX_INT_BITS = 1024  # 整数中间结果上限，约 308 位十进制；浮点溢出 Python 自己会抛 OverflowError
-CALC_MAX_EXPONENT = 1000
-_CALC_BIN_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv, ast.Pow: operator.pow}
-_CALC_UNARY_OPS = {ast.USub: operator.neg, ast.UAdd: operator.pos}
-
-
-def _safe_eval(expr: str) -> int | float:
-    """白名单求值：只允许整数、小数常量与 + - * / ** 运算，拒绝任意代码执行，也拒绝算不完的大数。
-
-    不用 eval：逐节点递归求值，乘方先按"底数位数 × 指数"估结果大小，超限直接拒绝而不是算出来再判断。
-    非法或超限一律抛 ValueError（除零抛 ZeroDivisionError、浮点溢出抛 OverflowError），由调用方转成工具错误。
-    """
-    if len(expr) > CALC_MAX_EXPR_CHARS:
-        raise ValueError(f"表达式过长（上限 {CALC_MAX_EXPR_CHARS} 字符）")
-    return _calc_node(ast.parse(expr, mode="eval").body)
-
-
-def _calc_node(node: ast.AST) -> int | float:
-    # type() 精确匹配：bool 是 int 的子类、复数与字符串常量都不放行（'a'*10**9 能吃掉 1GB 内存）
-    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-        return _calc_checked(cast(int | float, node.value))
-    if isinstance(node, ast.UnaryOp) and type(node.op) in _CALC_UNARY_OPS:
-        return _CALC_UNARY_OPS[type(node.op)](_calc_node(node.operand))
-    if isinstance(node, ast.BinOp) and type(node.op) in _CALC_BIN_OPS:
-        left, right = _calc_node(node.left), _calc_node(node.right)
-        if isinstance(node.op, ast.Pow):
-            _calc_check_pow(left, right)
-        return _calc_checked(_CALC_BIN_OPS[type(node.op)](left, right))
-    raise ValueError("表达式仅支持数字与 + - * / **")
-
-
-def _calc_check_pow(base: int | float, exponent: int | float) -> None:
-    if abs(exponent) > CALC_MAX_EXPONENT:
-        raise ValueError(f"指数过大（上限 {CALC_MAX_EXPONENT}）")
-    if isinstance(base, int) and isinstance(exponent, int) and exponent > 0 and abs(base).bit_length() * exponent > CALC_MAX_INT_BITS * 2:
-        raise ValueError("结果过大")
-
-
-def _calc_checked(value: int | float | complex) -> int | float:
-    if isinstance(value, complex):
-        raise ValueError("结果不是实数")
-    if isinstance(value, int) and value.bit_length() > CALC_MAX_INT_BITS:
-        raise ValueError("结果过大")
-    return value
+async def execute_builtin(name: str, args: dict, tool: Tool | None = None) -> dict:
+    """执行内置工具。对话装配、工具页测试、工作流工具节点共用；参数错误与执行失败一律返回 {"error": ...} 而不抛异常。"""
+    spec = BUILTIN_TOOLS.get(name)
+    if spec is None:
+        return {"error": f"unknown builtin tool: {name}"}
+    try:
+        return await _call_builtin(spec, args, tool)
+    except Exception as e:
+        logger.exception("内置工具 %s 执行失败：args=%r", name, args)
+        return {"error": f"工具执行失败：{e}"}
 
 
 async def _execute_http(tool: Tool, args: dict) -> dict:

@@ -55,7 +55,7 @@ def _make_kb(client, auth_headers, model_id: int) -> dict:
 
 def _make_tool(client, auth_headers, name: str | None = None) -> dict:
     r = client.post("/api/v1/tools", headers=auth_headers, json={
-        "name": name or "pytest-delref-tool-" + _uid(), "description": "", "type": "builtin", "config": {}, "timeout": 30,
+        "name": name or "pytest-delref-tool-" + _uid(), "description": "", "type": "http", "config": {}, "timeout": 30,
     })
     assert r.status_code == 200, r.text
     return r.json()

@@ -11,7 +11,8 @@ import { useUnsaved } from '../store/unsaved'
 import { Skeleton } from '@/components/shadcn/skeleton'
 import ErrorState from '../components/common/ErrorState'
 import EditorHeader from '../components/agents/editor/EditorHeader'
-import ConfigSections, { EDITOR_SECTIONS, sectionId, toFormValues, toPayload, validateAgentConfig, type AgentConfigValues } from '../components/agents/editor/ConfigSections'
+import ConfigSections, { EDITOR_SECTIONS, toFormValues, toPayload, validateAgentConfig, type AgentConfigValues } from '../components/agents/editor/ConfigSections'
+import { sectionId } from '../components/agents/editor/SectionParts'
 import { cleanQuestions } from '../components/agents/editor/StarterQuestionsField'
 import { useAgentOptions } from '../components/agents/editor/useAgentOptions'
 import PublishModal from '../components/agents/PublishModal'
@@ -69,14 +70,11 @@ export default function AgentEditor() {
   }, [agent, setDirty])
   useEffect(() => () => setDirty(false), [setDirty])
 
-  const onChange = useCallback((patch: Partial<AgentConfigValues>) => {
-    setValues((prev) => {
-      if (!prev) return prev
-      const next = { ...prev, ...patch }
-      setDirty(JSON.stringify(toPayload(next as unknown as Record<string, unknown>)) !== baseline.current)
-      return next
-    })
-  }, [setDirty])
+  const onChange = useCallback((patch: Partial<AgentConfigValues>) => setValues((prev) => (prev ? { ...prev, ...patch } : prev)), [])
+  // "未保存"是全局状态（侧栏跳转要拦），放进 setValues 的更新函数里会在渲染本页时去更新侧栏，React 会告警
+  useEffect(() => {
+    if (values) setDirty(JSON.stringify(toPayload(values as unknown as Record<string, unknown>)) !== baseline.current)
+  }, [values, setDirty])
 
   const errors = useMemo(() => (values ? validateAgentConfig(values) : {}), [values])
 

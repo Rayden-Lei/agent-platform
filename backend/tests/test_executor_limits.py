@@ -1,7 +1,7 @@
 """内置工具执行器（tools/executor.py）的计算器限额与参数注入。
 
 为什么单独测：
-1. **计算器是 DoS 入口**：它挂在每个智能体上，任何能对话的人都能诱导模型调用。
+1. **计算器是 DoS 入口**：绑了它的智能体，任何能对话的人都能诱导模型调用。
    9**9**9 这类大整数运算在一次字节码里完成且持有 GIL，能让整个后端停摆（2026-09-25 定下的上限）。
    上限的每条边界都必须有断言 —— 放宽一条就是一次可远程触发的宕机。
 2. **参数注入是配置生效的唯一通路**：config / api_key 由执行器按签名注入、不走模型输入。
@@ -15,6 +15,7 @@ import pytest
 
 from app.db.models import Tool
 from app.tools import executor
+from app.tools.builtin import BuiltinTool
 
 
 # --------------------------------------------------------------------------- 计算器限额
@@ -32,21 +33,21 @@ from app.tools import executor
 ])
 def test_calculator_legal_expressions(expr, expected):
     r = __import__("asyncio").get_event_loop_policy().new_event_loop().run_until_complete(
-        executor._execute_builtin("calculator", {"expression": expr}))
+        executor.execute_builtin("calculator", {"expression": expr}))
     assert r["result"] == expected
 
 
 @pytest.mark.anyio
 async def test_calculator_rejects_oversize_expression():
     """超长表达式挡在 ast.parse 之前：深嵌套括号会让解析器递归过深。"""
-    r = await executor._execute_builtin("calculator", {"expression": "1+" * 150 + "1"})
+    r = await executor.execute_builtin("calculator", {"expression": "1+" * 150 + "1"})
     assert "表达式过长" in r["error"]
 
 
 @pytest.mark.anyio
 async def test_calculator_rejects_huge_exponent():
     """9**9**9 是最典型的拖死后端写法：指数上限必须真的拦住。"""
-    r = await executor._execute_builtin("calculator", {"expression": "9**9**9"})
+    r = await executor.execute_builtin("calculator", {"expression": "9**9**9"})
     assert "指数过大" in r["error"]
 
 
@@ -56,7 +57,7 @@ async def test_calculator_rejects_huge_result():
 
     底数取 400 位、指数取 8：单看都合规（指数远低于 1000），乘起来 3200 位已超 1024 位上限。
     """
-    r = await executor._execute_builtin("calculator", {"expression": "9" * 400 + "**8"})
+    r = await executor.execute_builtin("calculator", {"expression": "9" * 400 + "**8"})
     assert "结果过大" in r["error"] or "表达式过长" in r["error"]
 
 
@@ -70,14 +71,14 @@ async def test_calculator_rejects_huge_result():
 ])
 async def test_calculator_rejects_non_arithmetic(expr):
     """计算器只认数字与 + - * / **：其余一律拒（它比条件表达式的求值器更窄）。"""
-    r = await executor._execute_builtin("calculator", {"expression": expr})
+    r = await executor.execute_builtin("calculator", {"expression": expr})
     assert "error" in r
 
 
 @pytest.mark.anyio
 async def test_calculator_division_by_zero_is_a_tool_error():
     """除零是使用者笔误，要回成工具错误让模型自己纠正，不能抛到运行层。"""
-    r = await executor._execute_builtin("calculator", {"expression": "1/0"})
+    r = await executor.execute_builtin("calculator", {"expression": "1/0"})
     assert "error" in r
 
 
@@ -90,6 +91,11 @@ def _tool(**kw) -> Tool:
                 secret_enc=kw.get("secret_enc"))
 
 
+async def _call(fn, args: dict, *, tool: Tool | None = None, is_async: bool = True) -> dict:
+    """把一个临时实现包成目录里的样子再执行，只测"参数怎么喂进去"。"""
+    return await executor._call_builtin(BuiltinTool("用例用", fn, is_async=is_async), args, tool)
+
+
 @pytest.mark.anyio
 async def test_call_general_injects_config_from_tool():
     """config 必须来自工具行：配置属于工具不属于系统，注错就等于两个工具共用一份配置。"""
@@ -100,7 +106,7 @@ async def test_call_general_injects_config_from_tool():
         return {"ok": True}
 
     tool = _tool(config={"timeout": 7})
-    await executor._call_general((_fn, True), {}, tool=tool)
+    await _call(_fn,{}, tool=tool)
     assert captured["config"] == {"timeout": 7}
 
 
@@ -112,7 +118,7 @@ async def test_call_general_config_defaults_to_empty_without_tool():
         captured["config"] = config
         return {}
 
-    await executor._call_general((_fn, True), {}, tool=None)
+    await _call(_fn,{}, tool=None)
     assert captured["config"] == {}
 
 
@@ -128,7 +134,7 @@ async def test_call_general_decrypts_api_key_from_tool():
         return {}
 
     tool = _tool(name="web_search", secret_enc=encrypt_secret("sk-injected"))
-    await executor._call_general((_fn, True), {"query": "q"}, tool=tool)
+    await _call(_fn,{"query": "q"}, tool=tool)
     assert captured["api_key"] == "sk-injected"
 
 
@@ -140,7 +146,7 @@ async def test_call_general_api_key_empty_when_absent():
         captured["api_key"] = api_key
         return {}
 
-    await executor._call_general((_fn, True), {}, tool=_tool())
+    await _call(_fn,{}, tool=_tool())
     assert captured["api_key"] == ""
 
 
@@ -150,7 +156,7 @@ async def test_call_general_ignores_extra_args():
     async def _fn(text: str = "d") -> dict:
         return {"text": text}
 
-    assert await executor._call_general((_fn, True), {"text": "x", "bogus": 1}) == {"text": "x"}
+    assert await _call(_fn,{"text": "x", "bogus": 1}) == {"text": "x"}
 
 
 @pytest.mark.anyio
@@ -159,7 +165,7 @@ async def test_call_general_reports_missing_required_arg():
     async def _fn(text: str) -> dict:
         return {}
 
-    r = await executor._call_general((_fn, True), {})
+    r = await _call(_fn,{})
     assert "缺少必填参数：text" in r["error"]
 
 
@@ -169,18 +175,18 @@ async def test_call_general_supports_sync_handlers():
     def _fn(text: str = "") -> dict:
         return {"text": text}
 
-    assert await executor._call_general((_fn, False), {"text": "s"}) == {"text": "s"}
+    assert await _call(_fn, {"text": "s"}, is_async=False) == {"text": "s"}
 
 
 @pytest.mark.anyio
 async def test_unknown_builtin_reports_name():
-    r = await executor._execute_builtin("no_such_tool", {})
+    r = await executor.execute_builtin("no_such_tool", {})
     assert "unknown builtin tool: no_such_tool" in r["error"]
 
 
 @pytest.mark.anyio
 async def test_current_time_is_iso():
-    r = await executor._execute_builtin("current_time", {})
+    r = await executor.execute_builtin("current_time", {})
     assert "T" in r["result"]
 
 

@@ -26,7 +26,7 @@ _DB_INIT_INTERVAL_SECONDS = 2
 
 
 def _init_db() -> None:
-    """等待数据库就绪，启用 vector 扩展，建表并初始化默认管理员（幂等）。"""
+    """等待数据库就绪，启用 vector 扩展，建表，全新库再补上默认管理员与内置工具（幂等）。"""
     for attempt in range(1, _DB_INIT_RETRIES + 1):
         try:
             with engine.connect() as conn:
@@ -44,6 +44,7 @@ def _init_db() -> None:
 
     db = SessionLocal()
     try:
+        from app.services.tool_service import ensure_builtin_tools
         from app.services.user_service import ensure_initial_admin
 
         source = ensure_initial_admin(db)
@@ -51,6 +52,8 @@ def _init_db() -> None:
             logger.warning("库里没有 admin，已用内置默认口令创建并要求首次登录改密；生产环境请配置 INITIAL_ADMIN_PASSWORD")
         elif source == "configured":
             logger.info("库里没有 admin，已按 INITIAL_ADMIN_PASSWORD 创建")
+        if added := ensure_builtin_tools(db):
+            logger.info("库里没有内置工具，已登记 %d 个", added)
     finally:
         db.close()
 

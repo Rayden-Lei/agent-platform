@@ -13,14 +13,31 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
 from app.core.security import encrypt_secret
-from app.db.models import Agent, Conversation, ModelConfig, Workflow
+from app.db.models import Agent, Conversation, ModelConfig, Tool, Workflow
 from app.services import chat_service
+from app.tools.builtin import BUILTIN_TOOLS
 from app.tools.langchain_tools import build_tools
 
 # 熔断器按模型 id 计数：桩用负数 id，碰不到真实模型的熔断状态
 FAKE_MODEL = SimpleNamespace(id=-20260925, name="pytest-fake-model", fallback_model_id=None)
 # 导入时记住真正的实现：同一用例里多次 use_llm 时，模块属性已是上一次换进去的桩，不能再从那里取
 _REAL_BUILD_CHAT_CONTEXT = chat_service.build_chat_context
+
+
+def builtin_rows(*names: str) -> list[Tool]:
+    """内存里的内置工具行，不传默认时间与计算器（桩模型要调的就是 current_time）。"""
+    return [Tool(name=n, description="", type="builtin", config={}, timeout=30, is_enabled=True) for n in names or ("current_time", "calculator")]
+
+
+def builtin_tool_id(client, headers, name: str = "current_time") -> int:
+    """库里登记的内置工具 id；没登记过（存量库只有一部分）就登记上，它是平台自带的，留着不用清。"""
+    items = client.get("/api/v1/tools", headers=headers, params={"q": name, "page_size": 100}).json()["items"]
+    found = next((t["id"] for t in items if t["name"] == name), None)
+    if found is None:
+        r = client.post("/api/v1/tools", headers=headers, json={"name": name, "description": BUILTIN_TOOLS[name].description, "type": "builtin", "config": {}})
+        assert r.status_code == 200, r.text
+        found = r.json()["id"]
+    return found
 
 
 class AnswerModel(GenericFakeChatModel):
@@ -144,7 +161,7 @@ def use_llm(monkeypatch, llm, captured: list | None = None) -> None:
     def _build(db, agent_id, message_text, conversation_id, role=None, **kwargs):
         if captured is not None:
             captured.append(_REAL_BUILD_CHAT_CONTEXT(db, agent_id, message_text, conversation_id, role=role, **kwargs).system_prompt)
-        return chat_service.ChatContext(model=FAKE_MODEL, llm=llm, tools=build_tools([]), system_prompt="你是测试助手",
+        return chat_service.ChatContext(model=FAKE_MODEL, llm=llm, tools=build_tools(builtin_rows()), system_prompt="你是测试助手",
                                         citations=[], history_messages=[HumanMessage(content=message_text)])
 
     monkeypatch.setattr(chat_service, "build_chat_context", _build)

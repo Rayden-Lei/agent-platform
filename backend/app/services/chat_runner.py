@@ -152,7 +152,7 @@ async def _agent_events(ctx: chat_service.ChatContext, state: StreamState, event
     只会让落库与事件重建少一段内容（静默失效），改动这里时三行要一起看。
 
     source 只用于失败日志（模型对话没有智能体可记），不参与执行。"""
-    max_rounds = settings.TOOL_CALL_MAX_ROUNDS
+    max_rounds = ctx.max_tool_rounds or settings.TOOL_CALL_MAX_ROUNDS
     # 中间件装配（docs/16 P1）。本步只把轮数守卫搬进来，它走 post_model_hook（模型返回后、工具执行前）。
     # pre_model_hook 现在没有实现者，chain_hooks 返回 None，create_react_agent 不建那个节点——
     # 所以这一步与搬迁前行为完全一致；trace 与工具闸门仍在原位，等后续步骤再搬。
@@ -358,7 +358,7 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
             yield done
             if ctx.summary_pending:
                 # 摘要压缩是一次完整的模型调用，放到响应之后的后台线程，下一轮对话用到新摘要
-                chat_service.schedule_summary_refresh(ctx.model.id, turn.conversation_id)
+                chat_service.schedule_summary_refresh(ctx.model.id, turn.conversation_id, ctx.history_limit)
         except run_cancel.RunCancelled:
             yield _cancelled_event(events, state, turn.user_message_id)
         except Exception as e:

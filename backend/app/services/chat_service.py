@@ -23,6 +23,7 @@ from app.runtime.retrieval import EMPTY_RETRIEVAL, kb_context_block, retrieve_al
 from app.runtime.skills import enabled_skills, skills_block
 from app.schemas import AgentIn
 from app.services import agent_service, api_key_service, chat_attachment_service, chat_turn, conversation_service, model_service, run_service
+from app.tools.builtin import is_external
 from app.tools.langchain_tools import build_tools
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,14 @@ class ChatContext:
     fallback: ModelCall | None = None
     # 切换之后：model / llm 已换成备用的，这里记原本该用的那个模型的 id
     fallback_from_model_id: int | None = None
+    # 智能体的对话设置（docs/15 AG-08）：最多几轮工具、带几条历史；None = 跟随全局。后台折叠摘要要用同一个条数，否则边界对不上
+    max_tool_rounds: int | None = None
+    history_limit: int | None = None
+
+    @property
+    def history_count(self) -> int:
+        """这一轮带几条历史原文；0 是有效值（每个问题单独回答），不能用 or 兜。"""
+        return settings.CHAT_HISTORY_MAX_MESSAGES if self.history_limit is None else self.history_limit
 
     def switch_to_fallback(self) -> None:
         """改用备用模型：之后的计费、调用链、摘要都按实际回答的模型算。"""
@@ -119,7 +128,7 @@ def _split_history(conversation: Conversation, rows: list, max_messages: int) ->
 
 
 def _build_history_messages(conversation: Conversation, rows: list, max_messages: int,
-                            attachments: dict[int, str] | None = None) -> tuple[list, bool]:
+                            attachments: dict[int, str] | None = None, *, strict: bool = False) -> tuple[list, bool]:
     """有界历史（FR-031）：保留最近 max_messages 条原文，更早的用会话上持久化的摘要代替。返回 (消息列表, 是否需要后台刷新摘要)。
 
     本函数不调用模型（2026-09-06 起）：摘要生成是一次完整的模型调用，放在请求路径上会让首字节多等好几秒。
@@ -127,11 +136,16 @@ def _build_history_messages(conversation: Conversation, rows: list, max_messages
     并返回 summary_pending=True，由对话路由在响应结束后调用 refresh_conversation_summary 在后台压缩落库，下一轮生效。
     注入顺序：[摘要] + 未折叠的更早消息原文 + 最近 max_messages 条。
     附件只跟着最近 max_messages 条里的用户消息走，更早的不再带（摘要里会留下结论）。
+
+    strict：条数是智能体自己设的（docs/15 AG-08），说几条就是几条 —— 待折叠的更早消息不再按原文补进去，只带摘要；
+    设成 0 时连摘要也不带、也不生成，每个问题单独回答。
     """
+    if max_messages == 0:
+        return [], False
     pending_rows, recent_rows, summary = _split_history(conversation, rows, max_messages)
-    pending = _history_to_messages(pending_rows)
+    pending = [] if strict else _history_to_messages(pending_rows)
     needs_refresh = len(pending_rows) >= settings.CHAT_SUMMARY_BATCH_MESSAGES
-    if needs_refresh:
+    if needs_refresh and not strict:
         pending = [SystemMessage(content="以下是更早对话的原文节选（摘要更新中，已截断）：\n" + _plain_text(pending)[:SUMMARY_FALLBACK_CHARS])]
     messages = [SystemMessage(content="以下是更早对话的摘要（非逐字历史）：\n" + summary)] if summary else []
     return messages + pending + _history_to_messages(recent_rows, attachments), needs_refresh
@@ -171,8 +185,9 @@ def refresh_conversation_summary(db: Session, model: ModelConfig, llm: Any, conv
 _SUMMARY_SLOTS = threading.Semaphore(4)
 
 
-def schedule_summary_refresh(model_id: int, conversation_id: int) -> threading.Thread | None:
+def schedule_summary_refresh(model_id: int, conversation_id: int, max_messages: int | None = None) -> threading.Thread | None:
     """响应结束后在后台线程刷新摘要：自己开会话，失败只记日志。返回线程对象便于测试等待。
+    max_messages 是这个智能体带几条历史（没单独设为 None，跟随全局），与装配上下文时用的必须是同一个数。
 
     并发受 _SUMMARY_SLOTS 限制：抢不到槽位就跳过本轮（返回 None），
     下一条消息进来时还会再试 —— 摘要不是实时功能，晚一轮完全可接受。
@@ -188,7 +203,7 @@ def schedule_summary_refresh(model_id: int, conversation_id: int) -> threading.T
             conversation = db.get(Conversation, conversation_id)
             if model is None or conversation is None:
                 return
-            refresh_conversation_summary(db, model, build_llm(model), conversation)
+            refresh_conversation_summary(db, model, build_llm(model), conversation, max_messages)
         except Exception:
             logger.exception("后台刷新会话摘要失败 conversation_id=%s", conversation_id)
         finally:
@@ -321,12 +336,13 @@ def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, ro
     """按一份智能体配置装配 LLM、工具与检索（含 RAG 引用，带权限过滤 + 证据绑定），历史消息由调用方补。
     线上对话与装配页调试共用；trace=True 时查知识库名称并记下改写步骤，给调用链用（线上省掉这次查询）。
     kb_scope：API Key 对话时传 Key 的 kb_ids，检索只放行公开库与范围内且归属人可见的库（docs/15 3.7.1）。
-    allow_http_tools=False 时不装配绑定的外部工具（HTTP 与 MCP 都在其中；分享访客默认如此，
-    docs/15 3.6 与 docs/17 §5.3 第 6 条），内置工具照常可用。
+    allow_http_tools=False 时不装配绑定的外部工具（HTTP、MCP 与会联网的内置工具都在其中；分享访客默认如此，
+    docs/15 3.6 与 docs/17 §5.3 第 6 条），不联网的内置工具照常可用。
     run_id / source 传给工具的执行闸门（docs/16 P3a），决定被拒时能追到哪一轮、哪个来源。"""
     model = usable_model(db, cfg.model_id)
     llm = build_llm(model, cfg.params)  # 智能体参数覆盖模型默认（FR-042）
-    tool_dbs = db.query(Tool).filter(Tool.id.in_(cfg.tool_ids)).all() if cfg.tool_ids and allow_http_tools else []
+    bound_tools = db.query(Tool).filter(Tool.id.in_(cfg.tool_ids)).all() if cfg.tool_ids else []
+    tool_dbs = [t for t in bound_tools if allow_http_tools or not is_external(t)]
     # 技能（docs/17 §4）：按 skill_ids 现查 skills 表，正文不进快照，改技能立刻对线上生效
     skills = enabled_skills(db, cfg.skill_ids)
     tools = build_tools(tool_dbs, source=source, agent_id=cfg.agent_id, run_id=run_id, skills=skills)
@@ -359,7 +375,8 @@ def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, ro
     return ChatContext(model=model, llm=llm, tools=tools, system_prompt=system_prompt, citations=retrieval.citations, history_messages=[],
                        acl_rejected=retrieval.acl_rejected, rerank_mode=retrieval.rerank_mode, kb_unsearchable=retrieval.kb_unsearchable,
                        trace=steps if trace else [], retrieval_ms=retrieval_ms, kb_searched=bool(cfg.kb_ids),
-                       fallback=fallback_call_of(db, model, cfg.params))
+                       fallback=fallback_call_of(db, model, cfg.params),
+                       max_tool_rounds=cfg.max_tool_rounds, history_limit=cfg.chat_config["history_messages"])
 
 
 def build_chat_context(db: Session, agent_id: int, message_text: str, conversation_id: int, role: str | None = None,
@@ -384,10 +401,11 @@ def build_chat_context(db: Session, agent_id: int, message_text: str, conversati
     if history and history[-1].role == "user" and history[-1].content == message_text:
         question_id = history[-1].id
         history = history[:-1]
-    max_messages = settings.CHAT_HISTORY_MAX_MESSAGES
-    asked = [m.id for m in history[-max_messages:] if m.role == "user"] + ([question_id] if question_id else [])
+    recent = history[-ctx.history_count:] if ctx.history_count else []  # [-0:] 取到的是全部而不是零条，0 要单独写
+    asked = [m.id for m in recent if m.role == "user"] + ([question_id] if question_id else [])
     attachments = chat_attachment_service.context_blocks(db, asked, ctx.model.context_window)
-    lc_messages, summary_pending = _build_history_messages(conversation, history, max_messages, attachments)
+    lc_messages, summary_pending = _build_history_messages(conversation, history, ctx.history_count, attachments,
+                                                           strict=ctx.history_limit is not None)
     lc_messages.append(HumanMessage(content=_user_content(message_text, attachments.get(question_id) if question_id else None)))
     ctx.history_messages, ctx.summary_pending = lc_messages, summary_pending
     logger.info("对话上下文就绪 agent_id=%s 检索 %dms 引用 %d 条 历史 %d 条", agent_id, ctx.retrieval_ms, len(ctx.citations), len(lc_messages) - 1)
@@ -439,7 +457,7 @@ def build_debug_context(db: Session, turn: DebugTurn) -> ChatContext:
     """调试上下文：配置取调试对象，历史用前端带来的调试历史，按与线上相同的记忆条数截断，不模拟会话摘要。
     工具闸门按 source=debug 判定（与线上对话分开留痕）。"""
     ctx = _context_from_config(db, turn.config, turn.message, turn.role, trace=True, run_id=turn.run_id, source="debug")
-    recent = list(turn.history)[-settings.CHAT_HISTORY_MAX_MESSAGES:]
+    recent = list(turn.history)[-ctx.history_count:] if ctx.history_count else []
     ctx.history_messages = [HumanMessage(content=h["content"]) if h["role"] == "user" else AIMessage(content=h["content"]) for h in recent]
     ctx.history_messages.append(HumanMessage(content=turn.message))
     return ctx

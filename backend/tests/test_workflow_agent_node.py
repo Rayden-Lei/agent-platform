@@ -17,12 +17,13 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.db.session import SessionLocal
 from app.model_gateway import breaker
-from app.runtime.agent_config import AgentRunConfig
+from app.runtime.agent_config import AgentRunConfig, normalize_chat_config
 from app.runtime.retrieval import NO_HIT_NOTICE, Retrieval
 from app.services import chat_service
+from app.tools import executor
 from app.workflow import engine
 from app.workflow.engine import build_workflow
-from tests.fakes import FAKE_MODEL, ScriptedModel, ToolLoopModel
+from tests.fakes import FAKE_MODEL, ScriptedModel, ToolLoopModel, builtin_tool_id
 
 START = {"id": "s", "type": "start", "config": {"variables": [{"name": "input", "type": "text", "description": ""}]}}
 GRAPH = {
@@ -48,7 +49,7 @@ class CapturingModel(BaseChatModel):
 
 def _live(**overrides) -> AgentRunConfig:
     base = dict(agent_id=1, version=1, name="售后助手", description=None, system_prompt="你是售后助手", model_id=1,
-                params={}, kb_ids=[], tool_ids=[], skill_ids=[], chat_config={})
+                params={}, kb_ids=[], tool_ids=[], skill_ids=[], chat_config=normalize_chat_config({}))
     return AgentRunConfig(**{**base, **overrides})
 
 
@@ -109,25 +110,47 @@ def test_agent_node_without_kb_does_not_retrieve(stub_agent, monkeypatch):
     assert _system_prompt() == "你是售后助手"
 
 
-def test_agent_node_with_tools_runs_tool_loop_and_sums_usage(stub_agent, monkeypatch):
+def test_agent_node_with_tools_runs_tool_loop_and_sums_usage(client, auth_headers, stub_agent, monkeypatch):
     """绑了工具：走与对话相同的工具循环，模型先调工具再作答；用量是这一节点里两次模型调用之和（12 + 22）。"""
     scripted = ScriptedModel(script=[("tool", "current_time"), ("text", "现在可以退货")])
     monkeypatch.setattr(engine, "build_llm", lambda model, params=None: scripted)
-    # 工具 id 在库里不存在：装配出的只有内置的 current_time / calculator，足够验证循环
-    stub_agent(tool_ids=[2_000_000_001])
+    stub_agent(tool_ids=[builtin_tool_id(client, auth_headers)])
     result = _run()
     assert result["output"] == "现在可以退货"
     assert scripted.calls == 2
     assert result["usage_by_model"][str(FAKE_MODEL.id)]["total_tokens"] == 34
 
 
-def test_agent_node_tool_loop_over_limit_fails_without_tripping_breaker(stub_agent, monkeypatch):
-    """模型一直要调工具：超过轮数上限按节点失败收尾；这不是模型故障，不能记进熔断。"""
+def test_agent_node_can_call_http_tools(client, auth_headers, stub_agent, monkeypatch):
+    """节点是同步执行的，而 HTTP / MCP / 内置工具的实现是异步的：此前模型一要调它们就报
+    "StructuredTool does not support sync invocation"，整个节点失败（对话里正常，因为对话走异步）。"""
+    called: list = []
+
+    async def _fake_http(tool, args):
+        called.append((tool.name, args))
+        return {"result": "已签收"}
+
+    monkeypatch.setattr(executor, "_execute_http", _fake_http)
+    name = "pytest_node_http_" + uuid.uuid4().hex[:6]
+    tool = client.post("/api/v1/tools", headers=auth_headers, json={
+        "name": name, "description": "查物流", "type": "http", "config": {"url": "http://upstream.test/x", "method": "GET", "allowed_hosts": ["upstream.test"]}}).json()
+    monkeypatch.setattr(engine, "build_llm", lambda model, params=None: ScriptedModel(script=[("tool", name), ("text", "您的包裹已签收")]))
+    stub_agent(tool_ids=[tool["id"]])
+    try:
+        assert _run()["output"] == "您的包裹已签收" and called == [(name, {})]
+    finally:
+        client.delete(f"/api/v1/tools/{tool['id']}", headers=auth_headers)
+
+
+@pytest.mark.parametrize("own,limit", [(None, 2), (3, 3)])
+def test_agent_node_tool_loop_over_limit_fails_without_tripping_breaker(client, auth_headers, stub_agent, monkeypatch, own, limit):
+    """模型一直要调工具：超过轮数上限按节点失败收尾；这不是模型故障，不能记进熔断。
+    上限取智能体自己的对话设置，没设才跟随全局（docs/15 AG-08）。"""
     monkeypatch.setattr(engine, "build_llm", lambda model, params=None: ToolLoopModel())
     monkeypatch.setattr(engine.settings, "TOOL_CALL_MAX_ROUNDS", 2)
     monkeypatch.setattr(breaker, "record_failure", lambda *a, **k: pytest.fail("轮数超限不应计入模型熔断"))
-    stub_agent(tool_ids=[2_000_000_001])
-    with pytest.raises(ValueError, match="工具调用超过 2 轮上限"):
+    stub_agent(tool_ids=[builtin_tool_id(client, auth_headers)], chat_config=normalize_chat_config({"max_tool_iterations": own}))
+    with pytest.raises(ValueError, match=f"工具调用超过 {limit} 轮上限"):
         _run()
 
 
