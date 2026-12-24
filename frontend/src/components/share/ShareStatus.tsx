@@ -7,6 +7,8 @@ import Button from '../ui/Button'
 interface Props {
   phase: SharePhase
   message?: string | null
+  /** 嵌在别的网站里：登录页不许被嵌（防点击劫持），登录要去新窗口 */
+  embedded: boolean
   onRetry: () => void
   onLogin: () => void
 }
@@ -27,7 +29,7 @@ const TONE_CLASS: Record<Tone, string> = {
   danger: 'bg-destructive/10 text-destructive',
 }
 
-export default function ShareStatus({ phase, message, onRetry, onLogin }: Props) {
+export default function ShareStatus({ phase, message, embedded, onRetry, onLogin }: Props) {
   const wrap = (node: React.ReactNode) => (
     <div className="flex h-full items-center justify-center p-4">{node}</div>
   )
@@ -54,8 +56,8 @@ export default function ShareStatus({ phase, message, onRetry, onLogin }: Props)
         <Icon className="size-6" aria-hidden="true" />
       </span>
       <h2 className="m-0 text-[14px] font-semibold text-foreground">{t.title}</h2>
-      <p className="m-0 text-[12.5px] leading-relaxed text-muted-foreground">{t.sub}</p>
-      {phase === 'login' && <Button variant="primary" size="md" onClick={onLogin}>去登录</Button>}
+      <p className="m-0 text-[12.5px] leading-relaxed text-muted-foreground">{phase === 'login' && embedded ? '只对平台用户开放，请在新窗口登录后使用' : t.sub}</p>
+      {phase === 'login' && <Button variant="primary" size="md" onClick={onLogin}>{embedded ? '在新窗口打开' : '去登录'}</Button>}
     </div>,
   )
 }

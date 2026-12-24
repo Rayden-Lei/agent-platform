@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { MessagesSquare } from 'lucide-react'
-import { useParams } from 'react-router-dom'
+import { useLocation, useParams } from 'react-router-dom'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/shadcn/sheet'
 import { useShareAccess } from '../hooks/useShareAccess'
 import { useShareChat } from '../hooks/useShareChat'
@@ -13,6 +13,7 @@ import ErrorBoundary from '../components/common/ErrorBoundary'
 import ShareHeader from '../components/share/ShareHeader'
 import SharePasswordForm from '../components/share/SharePasswordForm'
 import ShareStatus from '../components/share/ShareStatus'
+import { closeEmbed, embedModeOf } from '../utils/embed'
 
 // 是否窄屏（原来用 antd 的 Grid.useBreakpoint）：只依赖 matchMedia，访客页不引入任何登录态依赖
 function useIsMobile() {
@@ -56,11 +57,25 @@ export default function SharePage() {
   const chat = useShareChat(code, ready, access.reenter)
   const [listOpen, setListOpen] = useState(false)
   const viewportHeight = useVisualViewportHeight() // 手机键盘弹出时整页跟着缩，输入框贴在键盘上沿（CH-14）
+  const embed = embedModeOf(useLocation().search)
+
+  // 焦点在 iframe 里时宿主页收不到按键：悬浮气泡要的"Esc 关闭"由这里转告。会话抽屉开着、或弹层已经用掉这次 Esc 的不算
+  useEffect(() => {
+    if (embed !== 'bubble') return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !listOpen) closeEmbed()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [embed, listOpen])
 
   if (access.phase === 'password') {
     return <SharePasswordForm agentName={access.info?.agent_name} error={access.passwordError} submitting={access.entering} onSubmit={access.submitPassword} />
   }
-  if (!ready || !access.info) return <ShareStatus phase={access.phase} message={access.errorMessage} onRetry={access.retry} onLogin={access.goLogin} />
+  if (!ready || !access.info) {
+    const goLogin = embed ? () => window.open(`/s/${encodeURIComponent(code)}`, '_blank', 'noopener') : access.goLogin
+    return <ShareStatus phase={access.phase} message={access.errorMessage} embedded={embed !== null} onRetry={access.retry} onLogin={goLogin} />
+  }
   const info = access.info
 
   const newConversation = () => { chat.newConversation(); setListOpen(false) }
@@ -69,12 +84,13 @@ export default function SharePage() {
       className="box-border flex flex-col overflow-hidden bg-background"
       style={{ height: viewportHeight ? `${viewportHeight}px` : '100%', paddingTop: 'env(safe-area-inset-top)' }}
     >
-      <div className="mx-auto flex w-full flex-1 flex-col" style={{ minHeight: 0, maxWidth: 960, padding: isMobile ? 0 : 16 }}>
+      <div className="mx-auto flex w-full flex-1 flex-col" style={{ minHeight: 0, maxWidth: embed ? undefined : 960, padding: isMobile || embed ? 0 : 16 }}>
         {/* 整块对话兜底：访客页没有侧栏与菜单，一旦整树被卸载就只剩白屏，连重进入口都没有。
             降级时给一句可操作的话与刷新按钮，而不是空白 */}
         <ErrorBoundary fallback={<ShareCrash />}>
           <ChatPanel
-            header={<ShareHeader name={info.agent_name} description={info.description} onOpenList={() => setListOpen(true)} onNew={newConversation} />}
+            frameless={embed !== null} agentName={info.agent_name}
+            header={<ShareHeader name={info.agent_name} description={info.description} embed={embed} onOpenList={() => setListOpen(true)} onNew={newConversation} />}
             messages={chat.messages} sending={chat.stream.sending} loading={chat.loadingMessages} isMobile={isMobile}
             emptyHint={(
               <ChatWelcome

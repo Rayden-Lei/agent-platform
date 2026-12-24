@@ -18,6 +18,8 @@ interface Props {
   isMobile: boolean
   /** 登录对话页使用工作台版阅读面（无外框，容器由 ChatWorkspace 提供）；调试面板与分享页保持原有紧凑外观 */
   surface?: 'default' | 'workspace'
+  /** 去掉外框与圆角：分享页嵌在别的网站里时，边框由宿主那一侧决定（docs/15 PB-08） */
+  frameless?: boolean
   inputDisabled?: boolean
   inputPlaceholder?: string
   maxLength?: number
@@ -41,7 +43,7 @@ interface Props {
 }
 
 export default function ChatPanel({
-  header, messages, sending, loading, emptyHint, isMobile, surface = 'default', inputDisabled, inputPlaceholder,
+  header, messages, sending, loading, emptyHint, isMobile, surface = 'default', frameless, inputDisabled, inputPlaceholder,
   maxLength, capabilities, agentName, modelName, tools, attachments, onSend, onStop, onRegenerate, onEdit, onShowDetails,
   onFeedback, onClearFeedback, feedbackPendingIds,
 }: Props) {
@@ -67,11 +69,10 @@ export default function ChatPanel({
   return (
     <div
       {...drop.handlers}
-      className={`relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ${workspace ? 'chat-workspace-panel' : 'rounded-xl'}`}
+      className={`relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ${workspace ? 'chat-workspace-panel' : frameless ? '' : 'rounded-xl'}`}
       style={workspace ? undefined : {
         background: 'color-mix(in srgb, var(--bg) 60%, var(--bg-elev))',
-        border: '1px solid var(--border-strong)',
-        boxShadow: 'var(--shadow-card)',
+        ...(frameless ? {} : { border: '1px solid var(--border-strong)', boxShadow: 'var(--shadow-card)' }),
       }}
     >
       {header && (

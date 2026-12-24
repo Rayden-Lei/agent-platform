@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from "sonner"
 import { RequestError, clearShareToken, createShareSession, getShareInfo, getShareToken, type ShareInfo } from '../api'
 import { clearLoginAndRedirect } from '../api/client'
+import { safeLocalStorage } from '../utils/storage'
 
 // 访客进入分享页的流程（docs/15 3.6）：取资料 → 已有本链接的访客令牌就直接进入；没有则按访问方式领令牌
 // （"仅登录"要先有平台登录态，有访问密码先输密码）。之后任何访客请求 401（改了密码、重置链接、账号停用）都回到这里重新进入。
@@ -29,7 +30,7 @@ export function useShareAccess(code: string) {
   const enter = useCallback(async (current: ShareInfo, password?: string) => {
     if (getShareToken(code)) { setPhase('ready'); return } // 令牌失效时第一个访客请求会 401，再回到这里
     const needLogin = current.access_mode === 'login'
-    if (needLogin && !localStorage.getItem('token')) { setPhase('login'); return }
+    if (needLogin && !safeLocalStorage.get('token')) { setPhase('login'); return }
     if (current.password_required && password === undefined) { setPhase('password'); return }
     setEntering(true)
     try {

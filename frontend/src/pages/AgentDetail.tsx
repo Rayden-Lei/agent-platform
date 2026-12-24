@@ -7,7 +7,9 @@ import { useAsyncData } from '../hooks/useAsyncData'
 import { usePublicBaseUrl } from '../hooks/usePublicBaseUrl'
 import { useApiKeyScopeOptions } from '../hooks/useApiKeyScopeOptions'
 import { useAgentShare } from '../hooks/useAgentShare'
+import { useEmbedOrigins } from '../hooks/useEmbedOrigins'
 import ShareLinkCard from '../components/publish/ShareLinkCard'
+import EmbedCard from '../components/publish/EmbedCard'
 import ApiAccessPanel from '../components/publish/ApiAccessPanel'
 import AgentKeysCard from '../components/publish/AgentKeysCard'
 import ApiKeyForm from '../components/admin/ApiKeyForm'
@@ -27,7 +29,7 @@ import Badge from '../components/ui/Badge'
 import { errorText } from '../utils/errors'
 import { formatDateTime } from '../utils/time'
 
-// 智能体详情页：概览（关联可跳转）/ 发布渠道（分享链接、API 调用与密钥）/ 运行统计 / 运行记录 / 会话 / 版本历史；
+// 智能体详情页：概览（关联可跳转）/ 发布渠道（分享链接、嵌入网站、API 调用与密钥）/ 运行统计 / 运行记录 / 会话 / 版本历史；
 // 头部可对话、分享（跳发布渠道）、编辑（进装配页）、发布（弹窗）、下线、删除。发布渠道的取数（分享配置、对外地址、作用域含本智能体的 Key）在本页面与 hooks。
 export default function AgentDetail() {
   const { id } = useParams()
@@ -42,6 +44,7 @@ export default function AgentDetail() {
   const [createdKey, setCreatedKey] = useState<string | null>(null)
   const scopeOptions = useApiKeyScopeOptions(keyFormOpen)
   const share = useAgentShare(agentId)
+  const embedOrigins = useEmbedOrigins(share.share)
 
   const publish = async (note?: string) => {
     try {
@@ -120,6 +123,7 @@ export default function AgentDetail() {
             key: 'channels', label: '发布渠道', children: (
               <div className="flex flex-col gap-3">
                 <ShareLinkCard share={share.share} error={share.error} saving={share.saving} onRetry={() => share.reload()} onSave={share.save} onReset={share.reset} />
+                <EmbedCard share={share.share} agentName={agent.name} origins={embedOrigins} />
                 <ApiAccessPanel agent={agent} baseUrl={baseUrl} baseUrlConfigured={baseUrlConfigured} />
                 <AgentKeysCard keys={keys.data?.items ?? null} total={keys.data?.total} error={keys.error} onRetry={() => keys.reload()} onCreate={() => setKeyFormOpen(true)} />
               </div>

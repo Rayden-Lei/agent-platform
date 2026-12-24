@@ -1,5 +1,6 @@
 import { RequestError, responseErrorText, streamSse, type ChatPayload, type ChatStreamHandlers, type MessageStatus } from './chat'
 import { get, post, put, type OkResponse, type Page } from './core'
+import { safeLocalStorage } from '../utils/storage'
 
 // ===== 分享体验链接：管理侧（docs/04 4.x「分享链接」，admin / developer；走 axios 实例）=====
 export type ShareAccessMode = 'public' | 'login'
@@ -30,6 +31,17 @@ export const getAgentShare = (agentId: number) => get<AgentShare>(`/agents/${age
 export const updateAgentShare = (agentId: number, data: AgentShareInput) => put<AgentShare>(`/agents/${agentId}/share`, data)
 export const resetAgentShare = (agentId: number) => post<AgentShare>(`/agents/${agentId}/share/reset`)
 
+// 分享页实际放行了哪些网站嵌入（docs/15 PB-08）。放行名单配在前端托管层（EMBED_ALLOWED_ORIGINS），后端并不知道，
+// 所以直接看分享页自己的响应头 frame-ancestors —— 浏览器拦不拦也只看它。
+// restricted 为 false = 没有这个头，任何网站都能嵌（开发服务器不下发）；为 true 且 origins 为空 = 只许本平台自己嵌
+export interface EmbedOrigins { restricted: boolean; origins: string[] }
+export async function getEmbedOrigins(code: string): Promise<EmbedOrigins> {
+  const res = await fetch(`/s/${encodeURIComponent(code)}`, { method: 'HEAD', signal: AbortSignal.timeout(TIMEOUT_MS) })
+  if (!res.ok) throw new RequestError(await responseErrorText(res), res.status)
+  const rule = /frame-ancestors([^;]*)/.exec(res.headers.get('Content-Security-Policy') ?? '')
+  return { restricted: rule !== null, origins: rule ? rule[1].trim().split(/\s+/).filter((o) => o && o !== "'self'") : [] }
+}
+
 // ===== 分享访客（/public/shares/{code}，docs/15 3.6）=====
 // 用 fetch 而不是 axios 实例：实例会注入平台 token、401 时清登录态跳登录，访客页两样都不要。
 // 访客令牌按链接存 localStorage 的 share_token:<code>，响应头 X-Share-Token 有值时替换（公开模式快到期时换发）
@@ -57,16 +69,16 @@ export interface GuestMessage {
 
 const TIMEOUT_MS = 30000 // 与 axios 实例一致
 const tokenKey = (code: string) => `share_token:${code}`
-export const getShareToken = (code: string) => localStorage.getItem(tokenKey(code))
-export const clearShareToken = (code: string) => localStorage.removeItem(tokenKey(code))
+export const getShareToken = (code: string) => safeLocalStorage.get(tokenKey(code))
+export const clearShareToken = (code: string) => safeLocalStorage.remove(tokenKey(code))
 const keepRenewed = (code: string, res: Response) => {
   const renewed = res.headers.get('X-Share-Token')
-  if (renewed) localStorage.setItem(tokenKey(code), renewed)
+  if (renewed) safeLocalStorage.set(tokenKey(code), renewed)
 }
 
 // as：none 不带凭据（资料、公开模式建会话）、guest 带访客令牌、platform 带平台 JWT（只有"仅登录"模式建会话那一次）
 async function shareFetch<T>(code: string, path: string, as: 'none' | 'guest' | 'platform', method = 'GET', body?: unknown): Promise<T> {
-  const token = as === 'guest' ? getShareToken(code) : as === 'platform' ? localStorage.getItem('token') : null
+  const token = as === 'guest' ? getShareToken(code) : as === 'platform' ? safeLocalStorage.get('token') : null
   const res = await fetch(`/api/v1/public/shares/${encodeURIComponent(code)}${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
@@ -82,7 +94,7 @@ export const getShareInfo = (code: string) => shareFetch<ShareInfo>(code, '', 'n
 // 领访客令牌并存好；withLogin 为真时带平台 JWT（"仅登录"模式），密码错 / 没登录 401
 export async function createShareSession(code: string, password: string | undefined, withLogin: boolean) {
   const s = await shareFetch<{ guest_token: string; visitor_id: string; expires_at: string }>(code, '/sessions', withLogin ? 'platform' : 'none', 'POST', { password: password || null })
-  localStorage.setItem(tokenKey(code), s.guest_token)
+  safeLocalStorage.set(tokenKey(code), s.guest_token)
   return s
 }
 export const listShareConversations = (code: string, page: number, pageSize: number, q?: string) =>
