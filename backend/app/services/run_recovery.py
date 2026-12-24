@@ -52,8 +52,9 @@ def _close(db, run_id: int) -> bool:
     if run is None or run.status != "running":
         return False
     if run.conversation_id is not None:
-        chat_service.finalize_failed_chat(db, run_id, run.conversation_id, "", [], [], error=INTERRUPTED_REASON, public_error=INTERRUPTED_ANSWER)
+        chat_service.finalize_failed_chat(db, run_id, run.conversation_id, "", [], [], error=INTERRUPTED_REASON, public_error=INTERRUPTED_ANSWER,
+                                          duration_known=False)
     else:
-        run_service.finalize_run(db, run, "failed", error=INTERRUPTED_REASON)
+        run_service.finalize_run(db, run, "failed", error=INTERRUPTED_REASON, duration_known=False)
     delete_thread_safely(str(run_id))
     return True

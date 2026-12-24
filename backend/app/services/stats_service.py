@@ -46,7 +46,7 @@ def _status_count(status: str):
 
 def _avg_latency():
     """只对已结束的运行算平均耗时；running / awaiting_review 的 latency_ms 是 0，混进去会把均值拉低。"""
-    return func.avg(case((Run.finished_at.isnot(None), Run.latency_ms), else_=None))
+    return func.avg(case((run_service.has_duration(), Run.latency_ms), else_=None))
 
 
 _METRICS = [

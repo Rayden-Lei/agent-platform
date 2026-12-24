@@ -110,7 +110,7 @@ def test_mark_stuck_run_failed_deletes_checkpoints_and_audits(client, auth_heade
 
         detail = client.get(f"/api/v1/runs/{run_id}", headers=auth_headers).json()
         assert detail["status"] == "failed"
-        assert detail["latency_ms"] >= 0
+        assert detail["latency_ms"] == 0, "不知道它到底跑了多久：按'现在 - 开始'会记成几小时甚至几十天"
 
         # 检查点必须真的被删（这是本接口存在的另一半理由）
         assert checkpoint_rows(thread_id) == {"checkpoints": 0, "checkpoint_blobs": 0, "checkpoint_writes": 0}

@@ -240,6 +240,19 @@ def test_run_payload_tells_whether_it_is_stuck(client, auth_headers, make_run):
     assert got == {old: True, fresh: False, ended: False}
 
 
+def test_marking_an_old_run_failed_does_not_distort_the_average_duration(client, auth_headers, make_run):
+    """卡了 40 天的运行标记失败后，平均耗时与分布不能被它带偏：线上攒着几十条这样的遗留，一起处置时会很明显。"""
+    started = datetime.now(timezone.utc) - timedelta(days=40)
+    make_run(status="success", started_at=started, finished_at=started + timedelta(seconds=2), latency_ms=2000)
+    stuck = make_run(started_at=started)
+    assert client.post(f"/api/v1/runs/{stuck}/mark-failed", headers=auth_headers).status_code == 200
+    window = {"started_from": (started - timedelta(seconds=1)).isoformat(), "started_to": (started + timedelta(seconds=1)).isoformat()}
+    summary = client.get("/api/v1/runs/summary", headers=auth_headers, params=window).json()
+    assert (summary["success"], summary["failed"]) == (1, 1)
+    assert (summary["avg_latency_ms"], summary["p95_latency_ms"]) == (2000, 2000)
+    assert sum(b["count"] for b in summary["latency_buckets"]) == 1
+
+
 # --------------------------------------------------------------- 3. 重跑
 
 def _wait_final(run_id: int, timeout: float = 20.0) -> Run:

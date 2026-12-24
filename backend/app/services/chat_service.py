@@ -463,7 +463,8 @@ def finalize_cancelled_chat(db: Session, run_id: int, conversation_id: int, part
 
 
 def finalize_failed_chat(db: Session, run_id: int, conversation_id: int, partial_content: str, citations: list,
-                         tool_calls: list, *, error: str, public_error: str, reasoning: str | None = None) -> Message | None:
+                         tool_calls: list, *, error: str, public_error: str, reasoning: str | None = None,
+                         duration_known: bool = True) -> Message | None:
     """一轮对话出错时的收尾（docs/15 CH-06）：落一条 status=failed 的回答，运行记录置为 failed。返回这条回答；运行已是终态返回 None。
 
     error 是内部原因（只进 runs.error 供排查），public_error 是已脱敏、给使用者看的文案（进 messages.error，
@@ -477,5 +478,6 @@ def finalize_failed_chat(db: Session, run_id: int, conversation_id: int, partial
         return None
     msg = save_assistant_message(db, conversation_id, partial_content, citations, {}, tool_calls, run_id=run_id,
                                  reasoning=reasoning, status="failed", error=public_error)
-    run_service.finalize_run(db, run, "failed", output={"content": partial_content} if partial_content else None, error=error)
+    run_service.finalize_run(db, run, "failed", output={"content": partial_content} if partial_content else None, error=error,
+                             duration_known=duration_known)
     return msg

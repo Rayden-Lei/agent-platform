@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, Text, case, cast, func, or_
+from sqlalchemy import BigInteger, Text, and_, case, cast, func, or_
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -88,7 +88,7 @@ def create_run(db: Session, run_type: str, user_id: int, agent_id: int | None = 
 
 
 def finalize_run(db: Session, run: Run, status: str, output: dict | None = None, error: str | None = None,
-                 usage: dict | None = None, usage_by_model: dict | None = None) -> bool:
+                 usage: dict | None = None, usage_by_model: dict | None = None, duration_known: bool = True) -> bool:
     """把运行记录置为终态，并写 finished_at / latency_ms / cost 快照。返回是否实际做了收尾。
 
     幂等：已处于终态的记录直接返回 False、不做任何改动，保证首次收尾结果不被覆盖
@@ -98,6 +98,9 @@ def finalize_run(db: Session, run: Run, status: str, output: dict | None = None,
     usage_by_model（工作流用）：{模型 id: {prompt_tokens, completion_tokens, total_tokens}}。
     一条工作流可以挂多个不同模型的智能体节点，单一 model_id 算不出正确成本，所以按模型分别折算后相加；
     run.model_id 记用量最大的那个模型，只作为列表展示与筛选的归属（不是成本口径）。
+
+    duration_known=False：不知道它到底跑了多久（进程早就没了、隔了几天才来收尾），耗时留 0 表示未知。
+    按"现在 - 开始"算会记成几十天，一条就能把平均耗时带偏；统计只算耗时大于 0 的（has_duration）。
     """
     if status not in FINAL_STATUSES:
         raise ValueError(f"finalize_run 只接受终态 {FINAL_STATUSES}，收到: {status}")
@@ -115,7 +118,7 @@ def finalize_run(db: Session, run: Run, status: str, output: dict | None = None,
     # 取到局部变量再算：run.started_at 是 Mapped[datetime | None]，属性访问的收窄在不同检查器下
     # 不稳定（赋值另一个属性就会失效），局部变量的收窄是确定的。
     started_at = run.started_at
-    if started_at is not None:
+    if started_at is not None and duration_known:
         run.latency_ms = max(0, int((finished_at - started_at).total_seconds() * 1000))
     if usage_by_model:
         apply_usage_by_model(db, run, usage_by_model)
@@ -123,6 +126,12 @@ def finalize_run(db: Session, run: Run, status: str, output: dict | None = None,
         run.cost = _cost(run.token_usage, db.get(ModelConfig, run.model_id))
     db.commit()
     return True
+
+
+def has_duration():
+    """耗时统计的样本条件：已结束、且知道跑了多久。运行中 / 待审核的耗时是 0，隔很久才收尾的也记 0（finalize_run 的 duration_known），
+    混进去会把均值拉低。工作台（stats_service）与运行记录页共用这一个条件。"""
+    return and_(Run.finished_at.isnot(None), Run.latency_ms > 0)
 
 
 def set_first_token_ms(db: Session, run_id: int, first_token_ms: int | None) -> None:
@@ -238,7 +247,7 @@ def fail_stuck_run(db: Session, run_id: int, user: User | None = None) -> dict:
     if started_at is not None and started_at >= cutoff:
         raise BizError(400, f"该运行发起不足 {settings.STUCK_RUN_MINUTES} 分钟，仍在正常执行窗口内，不能处置")
 
-    finalize_run(db, run, "failed", error=STUCK_RUN_REASON)
+    finalize_run(db, run, "failed", error=STUCK_RUN_REASON, duration_known=False)
     delete_thread_safely(str(run.id))
     if user is not None:
         record_audit(db, user, "mark_failed", "run", run.id, detail={
@@ -462,7 +471,7 @@ def summarize_runs(db: Session, run_type: str | None = None, agent_id: int | Non
         func.coalesce(func.sum(func.coalesce(cast(Run.token_usage["total_tokens"].astext, BigInteger), 0)), 0),
         func.coalesce(func.sum(Run.cost), 0.0),
     ).one()
-    finished = base.filter(Run.finished_at.isnot(None))
+    finished = base.filter(has_duration())
     latency_row = finished.with_entities(
         func.avg(Run.latency_ms),
         func.percentile_cont(0.5).within_group(Run.latency_ms),
