@@ -114,6 +114,8 @@ export default function AssistantMessage({ msg, streaming, plain, capabilities, 
 
   const hasProcessInfo = !!(msg.reasoning || msg.tools?.length || msg.citations?.length || msg.kbUnsearchable?.length)
   const failed = msg.status === 'failed'
+  // 脚注左侧有没有元信息：没有时（对话日志自己显示时间、又没有用量）不能单独留一条分隔线
+  const hasMeta = !!(debugText || usageText || msg.createdAt)
   // 停止且什么都没生成（含 status 缺省的历史空回答）：正文位置给一条"已停止生成"，不留一块空白
   const stoppedEmpty = !streaming && !failed && !hasContent && !hasProcessInfo
 
@@ -160,7 +162,7 @@ export default function AssistantMessage({ msg, streaming, plain, capabilities, 
           元信息与操作各包一组：移动端工作台在 styles.css 里把操作组排到最前、元信息推到行尾（拇指先够到操作） */}
       {!streaming && (hasContent || msg.usage) && (
         <div className="usage-footer flex flex-wrap items-center gap-x-1.5 gap-y-1 px-0.5 text-[11.5px] leading-none" style={{ color: 'var(--fg-subtle)' }}>
-          {(debugText || usageText || msg.createdAt) && (
+          {hasMeta && (
             <span className="usage-meta inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
               {/* 停止时已生成了一部分：正文照常显示，元信息最前面标一句，读者知道这段是半截 */}
               {msg.status === 'cancelled' && <><span>已停止</span><Dot /></>}
@@ -176,7 +178,7 @@ export default function AssistantMessage({ msg, streaming, plain, capabilities, 
             </span>
           )}
 
-          <span className="usage-divider mx-1 h-3 w-px shrink-0" style={{ background: 'var(--border)' }} aria-hidden="true" />
+          {hasMeta && <span className="usage-divider mx-1 h-3 w-px shrink-0" style={{ background: 'var(--border)' }} aria-hidden="true" />}
 
           <span className="usage-actions inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {capabilities.showDebugMeta && onShowDetails && (msg.trace?.length || msg.prompt) ? (

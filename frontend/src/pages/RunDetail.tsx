@@ -13,6 +13,9 @@ import RunLlmCalls from '../components/runs/RunLlmCalls'
 import Button from '../components/ui/Button'
 import ReviewDialog from '../components/runs/ReviewDialog'
 import { useReview } from '../components/runs/useReview'
+import { conversationResource } from '../components/runs/conversationResource'
+import { RESOURCES } from '../constants/resources'
+import { useAuth } from '../store/auth'
 import { formatDateTime, formatDuration } from '../utils/time'
 import { formatCost } from '../utils/format'
 
@@ -21,6 +24,7 @@ export default function RunDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const runId = Number(id)
+  const userId = useAuth((s) => s.user?.id as number | undefined)
   const { data: run, loading, error, reload } = useAsyncData(() => getRun(runId), [runId], { errorText: '加载运行详情失败' })
   const { reviewing, review, dialog } = useReview(() => reload(true))
   const live = run?.status === 'running' || run?.status === 'awaiting_review'
@@ -63,7 +67,7 @@ export default function RunDetail() {
             </>
           )}
           {run?.conversation_id && (
-            <Button size="md" variant="secondary" onClick={() => navigate(`/chat?conversation=${run.conversation_id}`)}>查看会话</Button>
+            <Button size="md" variant="secondary" onClick={() => navigate(RESOURCES[conversationResource(run, userId)].link(run.conversation_id as number))}>查看会话</Button>
           )}
           <Button size="md" variant="secondary" icon={<RotateCw />} onClick={() => reload()}>{live ? '自动刷新中' : '刷新'}</Button>
         </span>

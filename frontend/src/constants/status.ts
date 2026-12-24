@@ -3,7 +3,7 @@
 export type StatusDomain =
   | 'run' | 'runType' | 'runSource' | 'agent' | 'workflow' | 'document' | 'enabled' | 'role'
   | 'toolType' | 'auditAction' | 'auditResource' | 'breaker' | 'nodeStatus' | 'provider' | 'visibility' | 'thinking'
-  | 'chunkSource' | 'scheduleFire' | 'alertSeverity'
+  | 'chunkSource' | 'scheduleFire' | 'alertSeverity' | 'conversationChannel' | 'conversationKind'
 
 export interface StatusMeta { label: string; color: string }
 
@@ -24,6 +24,9 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     debug: { label: '调试', color: 'orange' }, // 装配页当场调试，运营指标默认不计
     share: { label: '分享访客', color: 'magenta' }, // 分享链接的访客对话（docs/15 3.6）
   },
+  // 会话通道与对话类型（docs/04 4.6b 对话日志）：通道的颜色与 runSource 里对应的来源一致
+  conversationChannel: { ui: { label: '界面', color: 'blue' }, api: { label: 'API Key', color: 'purple' }, share: { label: '分享访客', color: 'magenta' } },
+  conversationKind: { agent: { label: '智能体', color: 'blue' }, model: { label: '模型', color: 'default' }, workflow: { label: '工作流', color: 'geekblue' } },
   agent: { draft: { label: '草稿', color: 'warning' }, published: { label: '已发布', color: 'success' }, offline: { label: '已下线', color: 'default' } },
   workflow: { draft: { label: '草稿', color: 'warning' }, published: { label: '已发布', color: 'success' } },
   document: {
@@ -97,9 +100,12 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     export: { label: '导出', color: 'cyan' },
     // 下载文档原文件（docs/15 KB-04）
     download: { label: '下载', color: 'cyan' },
+    // 在对话日志里查看他人会话的内容（docs/15 PB-09）
+    view: { label: '查看', color: 'cyan' },
   },
   auditResource: {
     auth: { label: '登录', color: 'default' },
+    conversation: { label: '会话', color: 'default' },
     model: { label: '模型', color: 'default' },
     agent: { label: '智能体', color: 'default' },
     prompt_template: { label: '提示词模板', color: 'default' },

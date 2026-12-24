@@ -26,6 +26,7 @@ const Tools = lazy(() => import('./pages/Tools'))
 const Skills = lazy(() => import('./pages/Skills'))
 const McpServers = lazy(() => import('./pages/McpServers'))
 const LlmLogs = lazy(() => import('./pages/LlmLogs'))
+const ConversationLogs = lazy(() => import('./pages/ConversationLogs'))
 const Runs = lazy(() => import('./pages/Runs'))
 const RunDetail = lazy(() => import('./pages/RunDetail'))
 const Users = lazy(() => import('./pages/Users'))
@@ -70,6 +71,8 @@ export default function App() {
         <Route path="skills" element={<Skills />} />
         <Route path="mcp-servers" element={<McpServers />} />
         <Route path="llm-logs" element={<LlmLogs />} />
+        {/* 对话日志（docs/15 PB-09）：管理面审阅全部渠道的会话；/chat 只有本人的 */}
+        <Route path="conversation-logs" element={<ConversationLogs />} />
         <Route path="knowledge-bases" element={<KnowledgeBases />} />
         <Route path="knowledge-bases/:id" element={<KbDetail />} />
         {/* 文档二级页（docs/15 KB-04，D-01）：文档启停、下载原文件与切片的人工维护 */}

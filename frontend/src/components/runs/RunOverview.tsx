@@ -4,8 +4,10 @@ import type { RunDetail } from '../../api'
 import JsonView from '../common/JsonView'
 import ResourceLink from '../common/ResourceLink'
 import RunOwner from './RunOwner'
+import { conversationResource } from './conversationResource'
 import StatusTag from '../common/StatusTag'
 import TokenUsage from '../common/TokenUsage'
+import { useAuth } from '../../store/auth'
 import { formatDateTime, formatDuration } from '../../utils/time'
 
 // 运行详情概览：关键信息 + 输入 / 输出 + 错误 / 待审核中断信息。
@@ -36,6 +38,7 @@ function Cell({ label, children }: { label: ReactNode; children: ReactNode }) {
 }
 
 export default function RunOverview({ run }: Props) {
+  const userId = useAuth((s) => s.user?.id as number | undefined)
   const interrupt = (run.output as { interrupt?: unknown } | null)?.interrupt
   return (
     <div className="flex flex-col gap-4">
@@ -63,7 +66,7 @@ export default function RunOverview({ run }: Props) {
           </span>
         </Cell>
         <Cell label="模型">{run.model_id ? <ResourceLink type="model" id={run.model_id} name={run.model_name} /> : '-'}</Cell>
-        <Cell label="会话">{run.conversation_id ? <ResourceLink type="conversation" id={run.conversation_id} name={`会话 #${run.conversation_id}`} /> : '-'}</Cell>
+        <Cell label="会话">{run.conversation_id ? <ResourceLink type={conversationResource(run, userId)} id={run.conversation_id} name={`会话 #${run.conversation_id}`} /> : '-'}</Cell>
         <Cell label="开始">{formatDateTime(run.started_at)}</Cell>
         <Cell label="结束">{formatDateTime(run.finished_at)}</Cell>
         <Cell label="耗时">{run.finished_at ? formatDuration(run.latency_ms) : (run.status === 'running' || run.status === 'awaiting_review' ? '进行中' : '-')}</Cell>
