@@ -1,4 +1,5 @@
-import { CircleCheck, CircleX, Play, Trash2, TriangleAlert } from 'lucide-react'
+import { Play, Trash2 } from 'lucide-react'
+import Notice from '../../components/common/Notice'
 import { Label } from '@/components/shadcn/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import NodeConfigForm, { type NodeFormValues } from './NodeConfigForm'
@@ -39,23 +40,6 @@ interface Props {
 }
 
 const TITLE = 'mb-3 flex items-center gap-1.5 text-[14px] font-semibold'
-
-function Notice({ tone, title, detail }: { tone: 'success' | 'warning' | 'error'; title: string; detail?: string }) {
-  const look = {
-    success: { border: 'border-[rgba(22,163,74,.35)] bg-[rgba(22,163,74,.10)]', icon: <CircleCheck className="mt-0.5 size-3.5 shrink-0 text-[#15803D]" /> },
-    warning: { border: 'border-[rgba(217,119,6,.35)] bg-[rgba(217,119,6,.10)]', icon: <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-[#B45309]" /> },
-    error: { border: 'border-destructive/30 bg-destructive/5', icon: <CircleX className="mt-0.5 size-3.5 shrink-0 text-destructive" /> },
-  }[tone]
-  return (
-    <div className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 ${look.border}`}>
-      {look.icon}
-      <div className="min-w-0 text-[12.5px]">
-        <div>{title}</div>
-        {detail && <div className="mt-0.5 break-words text-muted-foreground">{detail}</div>}
-      </div>
-    </div>
-  )
-}
 
 export default function ConfigPanel(p: Props) {
   // 来源节点有分支（条件 / 循环 / 审核 / 配了失败分支的动作节点）时连线面板给下拉；
@@ -142,9 +126,9 @@ export default function ConfigPanel(p: Props) {
                 )}
               </>
             ) : p.testResult.status === 'awaiting_review' ? (
-              <Notice tone="warning" title="等待人工审核" detail={JSON.stringify(p.testResult.interrupt)} />
+              <Notice title="等待人工审核"><span className="break-words">{JSON.stringify(p.testResult.interrupt)}</span></Notice>
             ) : (
-              <Notice tone="error" title="运行失败" detail={p.testResult.error} />
+              <Notice tone="error" title="运行失败"><span className="break-words">{p.testResult.error}</span></Notice>
             )}
           </div>
         )}

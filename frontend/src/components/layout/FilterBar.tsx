@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react'
-import { ChevronDown, Download, Loader2, RotateCw, SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, Download, Loader2, RotateCw, SlidersHorizontal, X } from 'lucide-react'
 import Button from '../ui/Button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/tooltip'
 
-// 筛选条：wrap 布局放各筛选控件，右侧固定「重置 / 刷新 / 导出」。
+// 筛选条：左边放各筛选控件（放不下在自己这一块里换行），右边固定「清除筛选 / 刷新 / 导出」，始终在第一行。
 //
 // 移动端（2026-11-06 改）：控件多时这一条会吃掉 116～156px，等于五分之一屏（审计日志实测 156px），
 // 而列表本身才是要看的东西。窄屏改为可折叠：默认收起，只留一行「筛选」按钮与右侧操作；
@@ -50,7 +50,8 @@ export default function FilterBar({ children, onReset, onRefresh, onExport, load
           「每 N 秒刷新」角标），一条不换行就会把整行顶出屏幕（320px 屏实测 385px） */}
       <div className="filter-bar-actions flex flex-wrap items-center justify-end gap-1">
         {extra}
-        {onReset && <Button variant="ghost" size="md" onClick={onReset}>重置</Button>}
+        {/* 没有生效的筛选就没什么可重置的：常驻一个"重置"只会让人以为已经筛过了 */}
+        {onReset && activeCount > 0 && <Button variant="ghost" size="md" icon={<X className="size-3.5" />} onClick={onReset}>清除筛选</Button>}
         {onRefresh && (
           <Tooltip>
             <TooltipTrigger asChild>

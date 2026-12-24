@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Clock, Plus, TriangleAlert } from 'lucide-react'
+import { Clock, Plus } from 'lucide-react'
+import Notice from '../components/common/Notice'
 import { batchSchedules, deleteSchedule, getSchedule, listSchedules, listWorkflows, OPTIONS_PAGE, runScheduleNow, toggleSchedule, type ScheduleRow } from '../api'
 import { usePagedList } from '../hooks/usePagedList'
 import { useQueryState } from '../hooks/useQueryState'
@@ -84,15 +85,11 @@ export default function Schedules() {
         />
       }
       alert={scheduler && !scheduler.running ? (
-        <div className="flex items-start gap-2 rounded-xl border border-[rgba(217,119,6,.35)] bg-[rgba(217,119,6,.10)] px-3.5 py-2.5">
-          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-[#B45309]" />
-          <div className="text-[13px]">
-            <div className="font-medium">调度器未运行，所有定时任务都不会触发</div>
-            {/* 调度器随应用启动、没有开关配置项（旧文案让人去查不存在的 SCHEDULER_ENABLED，docs/15 OP-12）；
-                没给原因时多半是启动阶段出错，只能看后端启动日志 */}
-            <div className="text-muted-foreground">{scheduler.reason || '调度器随后端启动，没有启动成功：请查看后端启动日志里的调度器报错'}</div>
-          </div>
-        </div>
+        <Notice title="调度器未运行，所有定时任务都不会触发">
+          {/* 调度器随应用启动、没有开关配置项（旧文案让人去查不存在的 SCHEDULER_ENABLED，docs/15 OP-12）；
+              没给原因时多半是启动阶段出错，只能看后端启动日志 */}
+          {scheduler.reason || '调度器随后端启动，没有启动成功：请查看后端启动日志里的调度器报错'}
+        </Notice>
       ) : undefined}
       filters={
         <FilterBar

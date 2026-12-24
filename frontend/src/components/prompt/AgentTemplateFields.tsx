@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { TriangleAlert, Wand2 } from 'lucide-react'
+import { Wand2 } from 'lucide-react'
+import Notice from '../common/Notice'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
 import { Switch } from '@/components/shadcn/switch'
@@ -106,10 +107,7 @@ export default function AgentTemplateFields({ values, onChange, templates, onRen
             <div className="flex flex-col gap-2">
               {/* 缺必填变量时接口直接 400，不会走到这里；unused 是模板本身的问题，填了也不起作用 */}
               {preview.unused.length > 0 && (
-                <div className="flex items-start gap-2 rounded-lg border border-[rgba(217,119,6,.35)] bg-[rgba(217,119,6,.10)] px-3 py-2">
-                  <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-[#B45309]" />
-                  <span className="text-[12.5px] leading-relaxed">模板声明了这些变量，但内容里没有引用，填了也不起作用：{preview.unused.join('、')}</span>
-                </div>
+                <Notice title={`这些变量填了也不起作用：${preview.unused.join('、')}`}>模板声明了它们，但内容里没有引用。</Notice>
               )}
               <pre className="m-0 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-secondary p-3 text-[13px] leading-relaxed text-foreground">{preview.content}</pre>
             </div>

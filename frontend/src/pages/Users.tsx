@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import { Plus, Users as UsersIcon } from 'lucide-react'
-import { batchUsers, listUsers, updateUser, type UserRow } from '../api'
+import { batchUsers, getUser, listUsers, updateUser, type UserRow } from '../api'
+import { errorText } from '../utils/errors'
 import { useAuth } from '../store/auth'
 import { usePagedList } from '../hooks/usePagedList'
 import { useQueryState } from '../hooks/useQueryState'
@@ -39,7 +40,8 @@ export default function Users() {
   const [deleting, setDeleting] = useState<UserRow | null>(null)
   const list = usePagedList<UserRow>(listUsers, { filters, selectable: true, emptyText: <EmptyState description="没有匹配的用户" />, syncUrl: true })
   const batch = useBatchAction(() => { list.clearSelection(); list.reload() })
-  useOpenParam((id) => { const row = list.items.find((u) => u.id === id); if (row) setCurrent(row); else toast.warning('该用户不在当前列表里，请调整筛选') })
+  // 从审计日志等处带 ?open= 跳进来时列表还没加载完，按 id 直接取；此前只在列表里找，深链永远打不开
+  useOpenParam((id) => { getUser(id).then(setCurrent).catch((e) => toast.error(errorText(e, '用户不存在或已删除'))) })
 
   const onToggle = async (u: UserRow) => { await updateUser(u.id, { is_active: !u.is_active }); list.reload() }
   const onDelete = (u: UserRow) => setDeleting(u)

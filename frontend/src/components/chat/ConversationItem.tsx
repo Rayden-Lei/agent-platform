@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { ConversationRow } from '../../api'
+import { toPreviewText } from '../../utils/speechText'
 import { fromNow } from '../../utils/time'
 import InlineConfirm from '../ui/InlineConfirm'
 import { confirm } from '../ui/confirm'
@@ -116,7 +117,7 @@ export default function ConversationItem({
         )}
         <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]" style={{ color: 'var(--fg-subtle)' }}>
           <span className="truncate">
-            {c.last_message_preview?.trim() || (c.message_count > 0 ? `${c.message_count} 条消息` : '新会话')}
+            {toPreviewText(c.last_message_preview ?? '') || (c.message_count > 0 ? `${c.message_count} 条消息` : '新会话')}
           </span>
           <span className="shrink-0" aria-hidden="true" style={{ opacity: 0.55 }}>·</span>
           <span className="shrink-0">{fromNow(c.updated_at)}</span>

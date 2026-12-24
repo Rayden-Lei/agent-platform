@@ -69,7 +69,7 @@ export default function Login() {
               <Bot className="size-[26px]" />
             </div>
             <div>
-              <div className="text-[17px] font-semibold leading-tight text-foreground">智枢 · 智能体中台</div>
+              <div className="text-[17px] font-semibold leading-tight text-foreground">智枢 · 智能体平台</div>
               <div className="mt-0.5 text-[12.5px] leading-tight text-muted-foreground">Agent Platform</div>
             </div>
           </div>
@@ -115,7 +115,7 @@ export default function Login() {
                 <Bot className="size-6" />
               </div>
               <div className="min-w-0">
-                <h1 className="m-0 truncate text-[18px] font-semibold leading-tight text-foreground">智枢 · 智能体中台</h1>
+                <h1 className="m-0 truncate text-[18px] font-semibold leading-tight text-foreground">智枢 · 智能体平台</h1>
                 <p className="m-0 mt-0.5 text-[12px] leading-tight text-muted-foreground">统一管理智能体、工作流与知识库</p>
               </div>
             </div>

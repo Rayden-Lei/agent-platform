@@ -26,7 +26,13 @@ export default function DateRangeFilter({ value, onChange, style }: Props) {
   const [open, setOpen] = useState(false)
   const from = value?.[0] ? dayjs(value[0]) : null
   const to = value?.[1] ? dayjs(value[1]) : null
-  const label = from && to ? `${from.format('MM-DD HH:mm')} ~ ${to.format('MM-DD HH:mm')}` : '时间范围'
+  // 区间是左闭右开：整天的区间（快捷项与日历选出来的都是）只写日期，结束日退回到最后包含的那一天
+  const isDay = (d: dayjs.Dayjs) => d.hour() === 0 && d.minute() === 0
+  const wholeDays = !!from && !!to && isDay(from) && (isDay(to) || to.isSame(to.endOf('day'), 'minute'))
+  const last = to && isDay(to) ? to.subtract(1, 'day') : to
+  const label = !from || !to || !last ? '时间范围'
+    : !wholeDays ? `${from.format('MM-DD HH:mm')} ~ ${to.format('MM-DD HH:mm')}`
+      : from.isSame(last, 'day') ? from.format('MM-DD') : `${from.format('MM-DD')} ~ ${last.format('MM-DD')}`
 
   const pick = (range?: [Date, Date]) => {
     if (!range) { onChange(undefined); return }

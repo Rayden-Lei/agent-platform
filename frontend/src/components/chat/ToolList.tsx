@@ -30,7 +30,7 @@ function ToolIcon({ name }: { name: string }) {
 
 function statusColor(s: ToolStepStatus) {
   if (s === 'running') return 'var(--accent)'
-  if (s === 'error') return '#DC2626'
+  if (s === 'error') return 'var(--danger)'
   return 'var(--fg-subtle)'
 }
 

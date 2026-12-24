@@ -1,6 +1,4 @@
-import { Info } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { Alert, AlertDescription } from '@/components/shadcn/alert'
 import { Skeleton } from '@/components/shadcn/skeleton'
 import type { ApiKeyRow } from '../../api'
 import EmptyState from '../common/EmptyState'
@@ -30,14 +28,11 @@ export default function MyApiKeysPanel({ keys, total, error, onRetry, canManage,
 
   return (
     <div className="flex w-full flex-col gap-3">
-      <Alert className="border-border-strong">
-        <Info className="text-muted-foreground" />
-        <AlertDescription>
-          {canManage
-            ? <>生成、编辑、启停在 <Link to="/api-keys" className="text-primary hover:underline">API Key 管理</Link>；这里只列归属你的 Key。</>
-            : '这些 Key 由管理员发放给你：只能调用授权范围内的智能体，要停用或换新请联系管理员。明文只在发放时显示一次，丢了只能重发。'}
-        </AlertDescription>
-      </Alert>
+      <p className="m-0 text-[13px] leading-relaxed text-muted-foreground">
+        {canManage
+          ? <>这里只列归属你的 Key；生成、编辑、启停在 <Link to="/api-keys" className="text-primary hover:underline">API Key 管理</Link>。</>
+          : '这些 Key 由管理员发放给你：只能调用授权范围内的智能体，要停用或换新请联系管理员。明文只在发放时显示一次，丢了只能重发。'}
+      </p>
 
       <div className="overflow-hidden rounded-lg border border-border">
         <table className="w-full border-collapse text-[13.5px]">

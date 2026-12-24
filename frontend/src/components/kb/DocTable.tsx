@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
-import { FileText, Play, RotateCw, Settings, Upload } from 'lucide-react'
+import { FileText, Play, RotateCw, Settings, Trash2, Upload } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/tooltip'
 import { batchDocs, deleteDoc, getKbRebuildStatus, listDocs, reprocessDoc, resumeDoc, uploadDoc, type DocumentRow, type UploadPolicy } from '../../api'
@@ -19,9 +19,10 @@ import SearchInput from '../common/SearchInput'
 import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
 import DataTable, { type DataColumn } from '../table/DataTable'
+import RowActions from '../table/RowActions'
+import { StackCell } from '../table/cells'
 import Button from '../ui/Button'
 import Badge from '../ui/Badge'
-import InlineConfirm from '../ui/InlineConfirm'
 import RebuildNotice from './RebuildNotice'
 import { PROCESSING_STATUSES, docProgress, humanSeconds } from './docProgress'
 import { errorText } from '../../utils/errors'
@@ -107,7 +108,6 @@ function StatusCell({ doc }: { doc: DocumentRow }) {
 const canResume = (doc: DocumentRow) => doc.status === 'failed' || docProgress(doc).stalled
 
 export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
-  const navigate = useNavigate()
   const [filters, setFilters, resetFilters] = useQueryState(DOC_FILTER_DEFAULTS)
   const [uploading, setUploading] = useState<{ name: string; percent: number } | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -158,63 +158,49 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
 
   const columns: DataColumn<DocumentRow>[] = [
     {
-      key: 'name', header: '文件名', primary: true, sortable: true, width: 220,
-      // 文档名进二级页（docs/15 KB-04）：切片的人工维护都在那里，不再用抽屉
+      key: 'name', header: '文件名', primary: true, sortable: true, minWidth: 260,
+      // 文档名进二级页（docs/15 KB-04）：切片的人工维护都在那里，不再用抽屉。失败原因直接写在名字下面，不用横滚去找
       cell: (d) => (
-        <span className="flex items-center gap-1.5">
-          <Link to={`/knowledge-bases/${kbId}/documents/${d.id}`} className="block truncate font-medium hover:text-primary hover:underline" onClick={(e) => e.stopPropagation()}>{d.name}</Link>
-          {!d.is_enabled && <Badge tone="neutral">已停用</Badge>}
-        </span>
+        <StackCell sub={d.error
+          ? <span className="font-normal text-destructive" title={d.error}>{d.error}</span>
+          : <span className="font-normal">{d.file_type.toUpperCase()}</span>}>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Link to={`/knowledge-bases/${kbId}/documents/${d.id}`} title={d.name} className="truncate font-medium hover:text-primary" onClick={(e) => e.stopPropagation()}>{d.name}</Link>
+            {!d.is_enabled && <Badge tone="neutral">已停用</Badge>}
+          </span>
+        </StackCell>
       ),
     },
-    { key: 'file_type', header: '类型', width: 80, hideOnMobile: true, cell: (d) => d.file_type.toUpperCase() },
     { key: 'status', header: '状态 / 进度', sortable: true, width: 260, cell: (d) => <StatusCell doc={d} /> },
     {
-      key: 'chunk_count', header: '切片', width: 160, align: 'right', sortable: true, hideOnMobile: true,
+      key: 'chunk_count', header: '切片', width: 120, align: 'right', sortable: true, hideOnMobile: true,
       // chunk_count 只算解析产物（进度按它算），人工新增的单独标出来
       cell: (d) => (
-        <span className="whitespace-nowrap">
-          {d.chunk_total && d.chunk_total !== d.chunk_count ? `${d.chunk_count.toLocaleString()} / ${d.chunk_total.toLocaleString()}` : d.chunk_count.toLocaleString()}
-          <span className="text-muted-foreground">（人工 {d.manual_chunk_count.toLocaleString()}）</span>
-        </span>
+        <StackCell sub={d.manual_chunk_count ? `另有人工 ${d.manual_chunk_count.toLocaleString()}` : undefined}>
+          <span className="tabular-nums">{d.chunk_total && d.chunk_total !== d.chunk_count ? `${d.chunk_count.toLocaleString()} / ${d.chunk_total.toLocaleString()}` : d.chunk_count.toLocaleString()}</span>
+        </StackCell>
       ),
     },
+    { key: 'created_at', header: '上传', width: 104, sortable: true, hideOnMobile: true, cell: (d) => <TimeCell value={d.created_at} mode="relative" /> },
     {
-      key: 'error', header: '失败原因', hideOnMobile: true,
-      cell: (d) => (d.error ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="block truncate text-[13px] text-destructive">{d.error}</span>
-          </TooltipTrigger>
-          <TooltipContent>{d.error}</TooltipContent>
-        </Tooltip>
-      ) : '-'),
-    },
-    { key: 'created_at', header: '上传时间', width: 170, sortable: true, hideOnMobile: true, cell: (d) => <TimeCell value={d.created_at} /> },
-    {
-      key: 'actions', header: '操作', width: 330, pinRight: true,
-      cell: (d) => (
-        <span className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          {/* 进文档二级页看切片（docs/15 KB-04）：处理中的文档只读，页面里会提示 */}
-          <Button size="sm" variant="secondary" icon={<FileText className="size-3.5" />} onClick={() => navigate(`/knowledge-bases/${kbId}/documents/${d.id}`)}>切片</Button>
-          {canResume(d) && (
-            <InlineConfirm message={`从已入库的第 ${d.chunk_count.toLocaleString()} 片接着处理（切片参数没变时不重来）？`} onConfirm={() => act(() => resumeDoc(kbId, d.id), '已排队继续处理', '继续处理失败')}>
-              <Button size="sm" variant="primary" icon={<Play className="size-3.5" />}>继续处理</Button>
-            </InlineConfirm>
-          )}
-          {/* 处理中不能重新解析：后端 400，这里直接置灰 */}
-          {PROCESSING.has(d.status) ? (
-            <Button size="sm" variant="secondary" icon={<RotateCw className="size-3.5" />} disabled>重新解析</Button>
-          ) : (
-            <InlineConfirm message="重新解析会清掉旧切片并按当前切片参数重建" danger onConfirm={() => act(() => reprocessDoc(kbId, d.id), '已排队重新解析', '重新解析失败')}>
-              <Button size="sm" variant="secondary" icon={<RotateCw className="size-3.5" />}>重新解析</Button>
-            </InlineConfirm>
-          )}
-          <InlineConfirm message="确定删除该文档？" danger onConfirm={() => act(() => deleteDoc(kbId, d.id), '已删除', '删除失败')}>
-            <Button size="sm" variant="danger">删除</Button>
-          </InlineConfirm>
-        </span>
-      ),
+      key: 'actions', header: '操作', width: 150, pinRight: true,
+      cell: (d) => {
+        const open = { key: 'chunks', label: '切片', icon: <FileText />, to: `/knowledge-bases/${kbId}/documents/${d.id}` }
+        const resumable = canResume(d)
+        return (
+          <RowActions
+            actions={[resumable
+              ? { key: 'resume', label: '继续处理', icon: <Play />, primary: true, confirm: `从已入库的第 ${d.chunk_count.toLocaleString()} 片接着处理？切片参数没变时不重来。`, onSelect: () => act(() => resumeDoc(kbId, d.id), '已排队继续处理', '继续处理失败') }
+              : open]}
+            more={[
+              resumable && open,
+              // 处理中不能重新解析：后端 400，这里直接置灰
+              { key: 'reprocess', label: '重新解析', icon: <RotateCw />, disabled: PROCESSING.has(d.status), title: PROCESSING.has(d.status) ? '处理中，结束后才能重新解析' : undefined, confirm: '重新解析这篇文档？旧切片会清掉，按当前切片参数重建。', onSelect: () => act(() => reprocessDoc(kbId, d.id), '已排队重新解析', '重新解析失败') },
+              { key: 'delete', label: '删除', icon: <Trash2 />, danger: true, confirm: `删除文档「${d.name}」？切片会一并删除，无法恢复。`, onSelect: () => act(() => deleteDoc(kbId, d.id), '已删除', '删除失败') },
+            ]}
+          />
+        )
+      },
     },
   ]
 

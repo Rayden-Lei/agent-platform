@@ -12,34 +12,37 @@ interface Props {
   title: ReactNode
   icon?: ReactNode
   crumbs?: Crumb[]
+  /** 面包屑前面的控件（详情页的返回） */
+  before?: ReactNode
   description?: ReactNode
   extra?: ReactNode
   tags?: ReactNode
 }
 
-export default function PageHeader({ title, icon, crumbs, description, extra, tags }: Props) {
+export default function PageHeader({ title, icon, crumbs, before, description, extra, tags }: Props) {
   return (
     <div className="page-header">
       {crumbs && crumbs.length > 0 && (
-        <nav aria-label="面包屑" className="mb-1.5 flex items-center gap-1 text-[12.5px] text-muted-foreground">
+        <nav aria-label="面包屑" className="mb-1 flex min-w-0 items-center gap-1 text-[12.5px] text-muted-foreground">
+          {before}
           {crumbs.map((c, i) => (
-            <span key={i} className="inline-flex items-center gap-1">
-              {i > 0 && <ChevronRight className="size-3 opacity-60" aria-hidden="true" />}
-              {c.to ? <Link to={c.to} className="hover:text-foreground hover:underline">{c.label}</Link> : c.label}
+            <span key={i} className="inline-flex min-w-0 items-center gap-1">
+              {i > 0 && <ChevronRight className="size-3 shrink-0 opacity-60" aria-hidden="true" />}
+              {c.to ? <Link to={c.to} className="shrink-0 hover:text-foreground hover:underline">{c.label}</Link> : <span className="truncate">{c.label}</span>}
             </span>
           ))}
         </nav>
       )}
       <div className="page-header-row">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="m-0 flex items-center gap-2 text-[20px] font-semibold">
-              {icon && <span className="flex items-center text-muted-foreground [&_svg]:size-[19px]">{icon}</span>}
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="m-0 flex min-w-0 items-center gap-2 text-[18px] leading-7 font-semibold text-foreground">
+              {icon && <span className="flex shrink-0 items-center text-muted-foreground [&_svg]:size-[18px]">{icon}</span>}
               {title}
-            </h2>
+            </h1>
             {tags}
           </div>
-          {description && <p className="m-0 mt-1 text-[14px] leading-relaxed text-muted-foreground">{description}</p>}
+          {description && <p className="m-0 mt-0.5 max-w-[860px] text-[13px] leading-relaxed text-muted-foreground">{description}</p>}
         </div>
         {extra && <div className="page-header-extra">{extra}</div>}
       </div>

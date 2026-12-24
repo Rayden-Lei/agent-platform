@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Plus, Send } from 'lucide-react'
+import { Pencil, Plus, Send, Trash2 } from 'lucide-react'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import {
   deleteAlertWebhook, listAlertWebhooks, testAlertWebhook, updateAlertWebhook,
@@ -12,6 +12,7 @@ import EnableSwitch from '../common/EnableSwitch'
 import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
 import DataTable, { type DataColumn } from '../table/DataTable'
+import RowActions from '../table/RowActions'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
 import { confirm } from '../ui/confirm'
@@ -87,7 +88,7 @@ export default function AlertWebhooksTab() {
     { key: 'name', header: '名称', primary: true, width: 160, cell: (r) => <span className="font-medium">{r.name}</span> },
     { key: 'kind', header: '类型', width: 110, cell: (r) => <Badge tone="info">{KIND_LABEL[r.kind]}</Badge> },
     {
-      key: 'url', header: '地址', width: 240, hideOnMobile: true,
+      key: 'url', header: '地址', hideOnMobile: true,
       cell: (r) => (
         <span
           className="block truncate"
@@ -104,7 +105,7 @@ export default function AlertWebhooksTab() {
       cell: (r) => <EnableSwitch checked={r.is_enabled} onToggle={() => onToggle(r)} />,
     },
     {
-      key: 'last', header: '最近一次发送', width: 190,
+      key: 'last', header: '最近一次发送', width: 220,
       cell: (r) => {
         if (!r.last_status) return <span style={{ color: 'var(--fg-subtle)' }}>还没有发送过</span>
         const meta = STATUS_META[r.last_status]
@@ -124,15 +125,15 @@ export default function AlertWebhooksTab() {
       },
     },
     {
-      key: 'actions', header: '操作', width: 190, pinRight: true,
+      key: 'actions', header: '操作', width: 150, pinRight: true,
       cell: (r) => (
-        <span className="inline-flex items-center gap-1.5">
-          <Button size="sm" variant="secondary" icon={<Send />} disabled={testingId === r.id} onClick={() => onTest(r)}>
-            {testingId === r.id ? '发送中…' : '发送测试'}
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => openEdit(r)}>编辑</Button>
-          <Button size="sm" variant="danger" onClick={() => onDelete(r)}>删除</Button>
-        </span>
+        <RowActions
+          actions={[{ key: 'test', label: testingId === r.id ? '发送中…' : '发送测试', icon: <Send />, disabled: testingId === r.id, onSelect: () => onTest(r) }]}
+          more={[
+            { key: 'edit', label: '编辑', icon: <Pencil />, onSelect: () => openEdit(r) },
+            { key: 'delete', label: '删除', icon: <Trash2 />, danger: true, onSelect: () => onDelete(r) },
+          ]}
+        />
       ),
     },
   ]

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Cpu } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import {
   getLlmCall, getLlmCallStats, listLlmCalls,
@@ -18,9 +19,12 @@ import DataTable from '../components/table/DataTable'
 import Drawer from '../components/ui/Drawer'
 import Button from '../components/ui/Button'
 import Badge from '../components/ui/Badge'
+import { InfoItem, InfoList } from '../components/ui/InfoList'
 import TimeCell from '../components/common/TimeCell'
 import type { DataColumn } from '../components/table/DataTable'
+import { CodeCell, StackCell } from '../components/table/cells'
 import { errorText } from '../utils/errors'
+import { formatDuration } from '../utils/time'
 
 type Filters = { q?: string; status?: string; purpose?: string }
 const DEFAULTS: Filters = { q: undefined, status: undefined, purpose: undefined }
@@ -52,48 +56,11 @@ export default function LlmLogs() {
 
   const columns = useMemo<DataColumn<LlmCallRow>[]>(() => [
     {
-      key: 'started_at', header: '时间', width: 150, sortable: true,
-      cell: (r) => <TimeCell value={r.started_at} />,
+      key: 'model_name', header: '模型', minWidth: 180, primary: true,
+      cell: (r) => <StackCell sub={PURPOSE_LABEL[r.purpose] || r.purpose}><span className="font-medium" title={r.model_name}>{r.model_name || '-'}</span></StackCell>,
     },
     {
-      key: 'model_name', header: '模型 / 用途', width: 190,
-      cell: (r) => (
-        <div className="flex min-w-0 flex-col">
-          <span className="truncate text-[13px]" title={r.model_name}>{r.model_name || '-'}</span>
-          <span className="text-[11.5px] text-muted-foreground">{PURPOSE_LABEL[r.purpose] || r.purpose}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'url', header: '地址',
-      cell: (r) => (
-        <code className="block truncate text-[12px] text-muted-foreground" style={{ fontFamily: '"SF Mono",Consolas,monospace' }} title={r.url}>
-          {r.url || '-'}
-        </code>
-      ),
-    },
-    {
-      key: 'tools', header: '工具', width: 120,
-      cell: (r) => {
-        const called = r.called_tools.filter(Boolean)
-        if (!called.length) return <span className="text-[12px] text-muted-foreground">{r.tool_names.length ? `给了 ${r.tool_names.length} 个` : '无'}</span>
-        return <span className="text-[12px]" title={called.join('、')}>调了 {called.length} 个</span>
-      },
-    },
-    {
-      key: 'tokens', header: 'Token', width: 110,
-      cell: (r) => <span className="text-[12px] tabular-nums text-muted-foreground">{r.prompt_tokens} / {r.completion_tokens}</span>,
-    },
-    {
-      key: 'duration_ms', header: '耗时', width: 110, sortable: true,
-      cell: (r) => (
-        <span className="text-[12px] tabular-nums text-muted-foreground">
-          {(r.duration_ms / 1000).toFixed(1)}s{r.first_token_ms != null && <span className="ml-1 opacity-70">首 {r.first_token_ms}ms</span>}
-        </span>
-      ),
-    },
-    {
-      key: 'status', header: '状态', width: 100,
+      key: 'status', header: '状态', width: 110,
       cell: (r) => (
         <span className="inline-flex items-center gap-1">
           <Badge tone={r.status === 'success' ? 'success' : 'danger'}>{r.status === 'success' ? (r.http_status || 'OK') : (r.http_status || '失败')}</Badge>
@@ -101,6 +68,24 @@ export default function LlmLogs() {
         </span>
       ),
     },
+    { key: 'url', header: '地址', minWidth: 220, hideOnMobile: true, cell: (r) => <CodeCell value={r.url} /> },
+    {
+      key: 'tools', header: '工具', width: 100, hideOnMobile: true,
+      cell: (r) => {
+        const called = r.called_tools.filter(Boolean)
+        if (!called.length) return <span className="text-muted-foreground">{r.tool_names.length ? `可用 ${r.tool_names.length} 个` : '无'}</span>
+        return <span title={called.join('、')}>调用 {called.length} 个</span>
+      },
+    },
+    {
+      key: 'tokens', header: '输入 / 输出', width: 120, align: 'right',
+      cell: (r) => <span className="tabular-nums">{r.prompt_tokens.toLocaleString()} / {r.completion_tokens.toLocaleString()}</span>,
+    },
+    {
+      key: 'duration_ms', header: '耗时', width: 104, align: 'right', sortable: true,
+      cell: (r) => <StackCell sub={r.first_token_ms != null ? `首字 ${formatDuration(r.first_token_ms)}` : undefined}><span className="tabular-nums">{formatDuration(r.duration_ms)}</span></StackCell>,
+    },
+    { key: 'started_at', header: '时间', width: 164, sortable: true, cell: (r) => <span className="tabular-nums"><TimeCell value={r.started_at} /></span> },
     {
       key: 'op', header: '', width: 70, align: 'right', pinRight: true,
       cell: (r) => <Button size="sm" variant="ghost" onClick={() => open(r)}>详情</Button>,
@@ -173,22 +158,23 @@ function CallDetailDrawer({ call, onClose }: { call: LlmCallDetail | null; onClo
   return (
     <Drawer open={!!call} onClose={onClose} width={960}
       title={`调用 #${call.id} · ${call.model_name || '未知模型'}`}
-      description={`${PURPOSE_LABEL[call.purpose] || call.purpose} · ${call.status === 'success' ? '成功' : '失败'} · ${(call.duration_ms / 1000).toFixed(2)}s`}
-      footer={<Button variant="primary" size="md" onClick={onClose}>关闭</Button>}
+      description={PURPOSE_LABEL[call.purpose] || call.purpose}
     >
       <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone={call.status === 'success' ? 'success' : 'danger'}>{call.status === 'success' ? '成功' : '失败'}</Badge>
-          {call.http_status != null && <Badge tone="neutral">HTTP {call.http_status}</Badge>}
-          <Badge tone="neutral">{call.prompt_tokens} 输入 / {call.completion_tokens} 输出 token</Badge>
-          {call.first_token_ms != null && <Badge tone="neutral">首 token {call.first_token_ms}ms</Badge>}
-          {call.run_id != null && <Badge tone="info">运行 #{call.run_id}</Badge>}
-          {call.truncated && <Badge tone="danger">报文已截断</Badge>}
-        </div>
-
-        <Field label="地址">
-          <code className="break-all text-[12px]" style={{ fontFamily: '"SF Mono",Consolas,monospace' }}>{call.url || '-'}</code>
-        </Field>
+        <InfoList cols={3}>
+          <InfoItem label="结果">
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              <Badge tone={call.status === 'success' ? 'success' : 'danger'}>{call.status === 'success' ? '成功' : '失败'}</Badge>
+              {call.http_status != null && <span className="text-[12px] text-muted-foreground">HTTP {call.http_status}</span>}
+              {call.truncated && <Badge tone="danger">报文已截断</Badge>}
+            </span>
+          </InfoItem>
+          <InfoItem label="首字">{formatDuration(call.first_token_ms)}</InfoItem>
+          <InfoItem label="总耗时">{formatDuration(call.duration_ms)}</InfoItem>
+          <InfoItem label="输入 / 输出 Token">{call.prompt_tokens.toLocaleString()} / {call.completion_tokens.toLocaleString()}</InfoItem>
+          <InfoItem label="运行记录">{call.run_id != null ? <Link to={`/runs/${call.run_id}`} className="text-primary hover:underline">#{call.run_id}</Link> : '-'}</InfoItem>
+          <InfoItem label="地址" wide><code className="font-mono text-[12px] break-all">{call.url || '-'}</code></InfoItem>
+        </InfoList>
 
         {call.error && (
           <div className="rounded-lg border border-border px-3 py-2">
@@ -264,15 +250,6 @@ function Block({ title, text, defaultOpen = false }: { title: string; text: stri
           {text}
         </pre>
       )}
-    </div>
-  )
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-start gap-3 text-[13px]">
-      <span className="w-[56px] shrink-0 text-[12px]" style={{ color: 'var(--fg-muted)' }}>{label}</span>
-      <span className="min-w-0 flex-1 break-words">{children}</span>
     </div>
   )
 }

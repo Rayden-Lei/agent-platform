@@ -28,16 +28,16 @@ export default function AgentFeedbackTab({ agentId }: Props) {
       cell: (r) => <Badge tone={r.rating === 'like' ? 'success' : 'danger'}>{r.rating === 'like' ? '赞' : '踩'}</Badge>,
     },
     {
-      key: 'answer_excerpt', header: '回答摘要', primary: true,
-      cell: (r) => <span className="block max-w-[520px] truncate text-[13.5px]">{r.answer_excerpt || '-'}</span>,
+      key: 'answer_excerpt', header: '回答摘要', primary: true, minWidth: 260,
+      cell: (r) => <span title={r.answer_excerpt || undefined}>{r.answer_excerpt || '-'}</span>,
     },
     {
-      key: 'reasons', header: '原因', hideOnMobile: true,
+      key: 'reasons', header: '原因', width: 160, hideOnMobile: true,
       cell: (r) => <span className="text-[13px] text-muted-foreground">{r.reasons.length ? r.reasons.map((x) => FEEDBACK_REASON_LABELS[x] ?? x).join('、') : '-'}</span>,
     },
     {
       key: 'comment', header: '补充说明', hideOnMobile: true,
-      cell: (r) => <span className="block max-w-[240px] truncate text-[13px] text-muted-foreground">{r.comment || '-'}</span>,
+      cell: (r) => <span className="text-muted-foreground" title={r.comment || undefined}>{r.comment || '-'}</span>,
     },
     { key: 'rater', header: '评价人', width: 150, cell: (r) => <span className="text-[13px]">{r.rater}</span> },
     { key: 'created_at', header: '评价时间', width: 170, cell: (r) => <TimeCell value={r.created_at} /> },

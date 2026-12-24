@@ -61,7 +61,7 @@ export default function Models() {
   const onToggle = async (m: ModelRow) => { await toggleModel(m.id); list.reload() }
   const onDelete = async (m: ModelRow) => { try { await deleteModel(m.id); list.reload() } catch (e) { toast.error(errorText(e, '删除失败')) } }
   const onEdit = (m: ModelRow) => { setEditing(m); setFormOpen(true) }
-  const columns = useMemo(() => buildModelColumns({ sort: list.sort, breakers, usage: usage.data ?? {}, defaults: defaults.data, testingId, canManage, onOpen: setCurrent, onToggle, onTest, onEdit, onDelete }), [list.sort, breakers, usage.data, defaults.data, testingId, canManage]) // eslint-disable-line react-hooks/exhaustive-deps
+  const columns = useMemo(() => buildModelColumns({ breakers, usage: usage.data ?? {}, defaults: defaults.data, testingId, canManage, onOpen: setCurrent, onToggle, onTest, onEdit, onDelete }), [breakers, usage.data, defaults.data, testingId, canManage]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <ListPage

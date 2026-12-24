@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { ChevronDown, Loader2, Pencil, Trash2 } from 'lucide-react'
+import { Download, Pencil, Trash2 } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { deleteKB, exportKB, getKB, getUploadPolicy, listKBAccessChanges, updateKBAccess, type KbAccessInput, type KbExportFormat } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { useAuth } from '../store/auth'
 import DetailPage from '../components/layout/DetailPage'
+import HeaderActions from '../components/layout/HeaderActions'
 import StatusTag from '../components/common/StatusTag'
 import ResourceLink from '../components/common/ResourceLink'
 import EmptyState from '../components/common/EmptyState'
@@ -16,9 +17,6 @@ import SearchEval from '../components/kb/SearchEval'
 import KbStats from '../components/kb/KbStats'
 import KbAccessTab from '../components/kb/KbAccessTab'
 import Badge from '../components/ui/Badge'
-import Button from '../components/ui/Button'
-import InlineConfirm from '../components/ui/InlineConfirm'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/shadcn/dropdown-menu'
 import { statusLabel } from '../constants/status'
 import { errorText } from '../utils/errors'
 import { formatNumber } from '../utils/format'
@@ -95,26 +93,14 @@ export default function KbDetail() {
         onRetry={() => reload()}
         backTo="/knowledge-bases"
         extra={kb && (
-          <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="secondary" size="md" disabled={exporting}>
-                  {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <ChevronDown className="size-3.5" />}
-                  导出
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => doExport('csv')}>导出为 CSV</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => doExport('jsonl')}>导出为 JSONL</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <Button variant="secondary" size="md" onClick={() => setEditing(true)}>
-              <Pencil className="size-3.5" />编辑
-            </Button>
-            <InlineConfirm message="确定删除？文档与切片会一并删除" danger onConfirm={remove}>
-              <Button variant="danger" size="md"><Trash2 className="size-3.5" />删除</Button>
-            </InlineConfirm>
-          </>
+          <HeaderActions
+            actions={[{ key: 'edit', label: '编辑', icon: <Pencil />, onSelect: () => setEditing(true) }]}
+            more={[
+              { key: 'csv', label: '导出为 CSV', icon: <Download />, disabled: exporting, onSelect: () => doExport('csv') },
+              { key: 'jsonl', label: '导出为 JSONL', icon: <Download />, disabled: exporting, onSelect: () => doExport('jsonl') },
+              { key: 'delete', label: '删除', icon: <Trash2 />, danger: true, confirm: `删除知识库「${kb.name}」？文档与切片会一并删除，无法恢复。`, onSelect: remove },
+            ]}
+          />
         )}
         tabs={kb ? [
           {

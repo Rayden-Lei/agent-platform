@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
 import Badge from '../ui/Badge'
+import { InfoItem, InfoList } from '../ui/InfoList'
 import TimeCell from '../common/TimeCell'
 import { testTool, type McpServerDetail, type McpToolRow } from '../../api'
 import { errorText } from '../../utils/errors'
@@ -62,7 +63,6 @@ export default function McpServerDrawer({
           <Button size="sm" variant="secondary" onClick={() => onEdit(server)}>编辑</Button>
         </span>
       }
-      footer={<Button variant="primary" size="md" onClick={onClose}>关闭</Button>}
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -72,24 +72,24 @@ export default function McpServerDrawer({
           {server.last_synced_at && <Badge tone="neutral">上次同步 <TimeCell value={server.last_synced_at} /></Badge>}
         </div>
 
-        <div className="flex flex-col gap-2 rounded-lg border border-border px-3 py-2.5">
-          <Field label="地址">
+        <InfoList>
+          <InfoItem label="地址" wide>
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <code className="truncate" style={{ fontFamily: '"SF Mono",Consolas,monospace', fontSize: 12 }}>{server.url}</code>
               <button type="button" onClick={copyUrl} className="rounded p-0.5 text-muted-foreground hover:bg-accent" aria-label="复制地址">
                 <span className="text-[11px]">复制</span>
               </button>
             </span>
-          </Field>
-          <Field label="白名单">
+          </InfoItem>
+          <InfoItem label="白名单">
             {server.allowed_hosts?.length
               ? <span className="inline-flex flex-wrap gap-1">{server.allowed_hosts.map((h) => <code key={h} className="rounded bg-[var(--bg-soft)] px-1.5 py-0.5 text-[11.5px]" style={{ fontFamily: '"SF Mono",Consolas,monospace' }}>{h}</code>)}</span>
               : <span className="text-muted-foreground">未配置</span>}
-          </Field>
-          <Field label="描述">{server.description || '-'}</Field>
-          <Field label="创建人">{server.created_by_username || (server.created_by ? '#' + server.created_by : '-')}</Field>
-          <Field label="创建时间"><TimeCell value={server.created_at} /></Field>
-        </div>
+          </InfoItem>
+          <InfoItem label="描述" wide>{server.description || '-'}</InfoItem>
+          <InfoItem label="创建人">{server.created_by_username || (server.created_by ? '#' + server.created_by : '-')}</InfoItem>
+          <InfoItem label="创建时间"><TimeCell value={server.created_at} /></InfoItem>
+        </InfoList>
 
         {server.last_error && (
           <div className="rounded-lg border border-border px-3 py-2.5">
@@ -136,16 +136,6 @@ export default function McpServerDrawer({
         </div>
       </div>
     </Drawer>
-  )
-}
-
-// 详情里的一行「标签 : 值」，标签定宽保证多行对齐（与技能抽屉同一写法）
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex items-start gap-3 text-[13px]">
-      <span className="w-[56px] shrink-0 text-[12px]" style={{ color: 'var(--fg-muted)' }}>{label}</span>
-      <span className="min-w-0 flex-1 break-words">{children}</span>
-    </div>
   )
 }
 

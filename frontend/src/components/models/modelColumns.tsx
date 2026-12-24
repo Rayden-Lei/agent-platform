@@ -1,17 +1,15 @@
-import { Link } from 'react-router-dom'
+import { Pencil, Trash2, Zap } from 'lucide-react'
 import type { ModelBreakerStatus, ModelDefaults, ModelRow, ModelUsageRow } from '../../api'
-import type { DataColumn, SortState } from '../table/DataTable'
+import type { DataColumn } from '../table/DataTable'
+import RowActions from '../table/RowActions'
+import { CountCell, Dash, NameCell, StackCell, UpdatedCell } from '../table/cells'
 import Badge from '../ui/Badge'
-import Button from '../ui/Button'
-import InlineConfirm from '../ui/InlineConfirm'
 import EnableSwitch from '../common/EnableSwitch'
 import StatusTag from '../common/StatusTag'
-import TimeCell from '../common/TimeCell'
 import { capabilityLabel } from '../../constants/modelCapabilities'
-import { formatCost, formatNumber } from '../../utils/format'
+import { compactNumber, formatCost } from '../../utils/format'
 
 interface Options {
-  sort: SortState
   breakers: Record<number, ModelBreakerStatus>
   usage: Record<number, ModelUsageRow>
   defaults?: ModelDefaults | null
@@ -44,74 +42,63 @@ export function priceText(input: number | null, output: number | null): string {
   return `${input ?? '-'} / ${output ?? '-'}`
 }
 
-// 模型列表列定义：名称打开抽屉；状态列为启停开关 + 熔断标签；近 7 天用量来自 /stats/models。
+// 模型列表列定义：名称打开抽屉，上游模型名在名称下面；状态列为启停开关 + 熔断标签；近 7 天用量来自 /stats/models。
 export function buildModelColumns({ breakers, usage, defaults, testingId, canManage, onOpen, onToggle, onTest, onEdit, onDelete }: Options): DataColumn<ModelRow>[] {
   const isDefault = (r: ModelRow, role: 'default_chat_model' | 'system_task_model') =>
     (role === 'default_chat_model' ? defaults?.default_chat_model : defaults?.system_task_model)?.id === r.id
   return [
-    { key: 'id', header: 'ID', width: 64, sortable: true, cell: (r) => <span style={{ color: 'var(--fg-muted)' }}>{r.id}</span> },
     {
-      key: 'name', header: '名称', sortable: true, primary: true, width: 210,
+      key: 'name', header: '名称', sortable: true, primary: true, minWidth: 196,
       cell: (r) => (
-        <span className="inline-flex items-center gap-1.5">
-          <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(r) }} className="relative after:absolute after:-inset-y-1.5 after:content-[''] hover:underline text-left truncate" style={{ color: 'var(--fg)', fontWeight: 550 }}>
-            {r.name}
-          </button>
-          {isDefault(r, 'default_chat_model') && <Badge tone="accent" title="新建智能体时预选它">默认对话</Badge>}
-          {isDefault(r, 'system_task_model') && <Badge tone="info" title="对话摘要与检索改写用它">系统任务</Badge>}
-        </span>
+        <NameCell name={r.name} onOpen={() => onOpen(r)} description={r.model_name}
+          after={<>
+            {isDefault(r, 'default_chat_model') && <Badge tone="accent" title="新建智能体时预选它">默认对话</Badge>}
+            {isDefault(r, 'system_task_model') && <Badge tone="info" title="对话摘要与检索改写用它">系统任务</Badge>}
+          </>} />
       ),
     },
-    { key: 'provider', header: '提供商', width: 110, sortable: true, hideOnMobile: true, cell: (r) => <StatusTag domain="provider" value={r.provider} /> },
-    { key: 'model_name', header: '模型名', width: 170, hideOnMobile: true, cell: (r) => <span className="truncate block" style={{ color: 'var(--fg-muted)' }}>{r.model_name}</span> },
+    { key: 'provider', header: '提供商', width: 104, sortable: true, hideOnMobile: true, cell: (r) => <StatusTag domain="provider" value={r.provider} /> },
     {
-      key: 'capabilities', header: '能力', width: 150, hideOnMobile: true,
+      key: 'capabilities', header: '能力', width: 136, hideOnMobile: true,
       cell: (r) => (r.capabilities.length
         ? <span className="inline-flex flex-wrap gap-1">{r.capabilities.map((c) => <Badge key={c} tone="info">{capabilityLabel(c)}</Badge>)}</span>
-        : <span style={{ color: 'var(--fg-subtle)' }}>-</span>),
+        : <Dash />),
     },
     {
-      key: 'price', header: '价格（元/百万 token）', width: 168, align: 'right', hideOnMobile: true,
+      key: 'price', header: '价格 输入 / 输出', width: 118, align: 'right', hideOnMobile: true,
       cell: (r) => (r.price_input === null && r.price_output === null
         ? <Badge tone="warning" title="未配置价格，运行成本按 0 计">未配置</Badge>
-        : <span style={{ fontVariantNumeric: 'tabular-nums' }}>{priceText(r.price_input, r.price_output)}</span>),
+        : <StackCell sub="元 / 百万 token"><span className="tabular-nums">{priceText(r.price_input, r.price_output)}</span></StackCell>),
     },
     {
-      key: 'status', header: '状态', width: 190,
+      key: 'usage', header: '近 7 天用量', width: 124, align: 'right', hideOnMobile: true,
+      cell: (r) => {
+        const u = usage[r.id]
+        if (!u?.total) return <Dash />
+        return <StackCell sub={<span title={`${u.total_tokens.toLocaleString()} token`}>{compactNumber(u.total_tokens)} · {formatCost(u.cost)}</span>}><span className="tabular-nums">{u.total} 次</span></StackCell>
+      },
+    },
+    { key: 'agents_count', header: '智能体', width: 70, align: 'right', hideOnMobile: true, cell: (r) => <CountCell count={r.agents_count} to={`/agents?model_id=${r.id}`} /> },
+    { key: 'updated_at', header: '更新', width: 96, sortable: true, hideOnMobile: true, cell: (r) => <UpdatedCell at={r.updated_at} by={r.created_by_username} /> },
+    {
+      key: 'status', header: '启用', width: 96,
       cell: (r) => (
-        <span className="inline-flex items-center gap-1.5 flex-wrap">
+        <span className="inline-flex flex-wrap items-center gap-1.5">
           <EnableSwitch checked={r.is_enabled} disabled={!canManage} onToggle={() => onToggle(r)} />
           <BreakerTag breaker={breakers[r.id]} />
         </span>
       ),
     },
     {
-      key: 'agents_count', header: '智能体', width: 80, align: 'right', hideOnMobile: true,
-      cell: (r) => (r.agents_count
-        ? <Link to={`/agents?model_id=${r.id}`} onClick={(e) => e.stopPropagation()} style={{ color: 'var(--accent)' }}>{r.agents_count}</Link>
-        : <span style={{ color: 'var(--fg-subtle)' }}>0</span>),
-    },
-    {
-      key: 'usage', header: '近 7 天 运行/Token/成本', width: 200, align: 'right', hideOnMobile: true,
-      cell: (r) => {
-        const u = usage[r.id]
-        return u && u.total
-          ? <span style={{ fontVariantNumeric: 'tabular-nums' }}>{`${u.total} / ${formatNumber(u.total_tokens)} / ${formatCost(u.cost)}`}</span>
-          : <span style={{ color: 'var(--fg-subtle)' }}>-</span>
-      },
-    },
-    { key: 'created_by_username', header: '创建人', width: 96, hideOnMobile: true, cell: (r) => r.created_by_username || <span style={{ color: 'var(--fg-subtle)' }}>-</span> },
-    { key: 'updated_at', header: '更新时间', width: 168, sortable: true, hideOnMobile: true, cell: (r) => <TimeCell value={r.updated_at} /> },
-    {
-      key: 'actions', header: '操作', width: 200, pinRight: true,
+      key: 'actions', header: '操作', width: 126, pinRight: true,
       cell: (r) => (
-        <span className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          <Button size="sm" variant="secondary" onClick={() => onTest(r)}>{testingId === r.id ? '测试中…' : '测试'}</Button>
-          <Button size="sm" variant="secondary" disabled={!canManage} onClick={() => onEdit(r)}>编辑</Button>
-          <InlineConfirm message="确定删除？绑定了该模型的智能体将无法对话" danger onConfirm={() => onDelete(r)}>
-            <Button size="sm" variant="danger" disabled={!canManage}>删除</Button>
-          </InlineConfirm>
-        </span>
+        <RowActions
+          actions={[{ key: 'test', label: testingId === r.id ? '测试中…' : '测试', icon: <Zap />, disabled: testingId === r.id, onSelect: () => onTest(r) }]}
+          more={[
+            { key: 'edit', label: '编辑', icon: <Pencil />, disabled: !canManage, onSelect: () => onEdit(r) },
+            { key: 'delete', label: '删除', icon: <Trash2 />, danger: true, disabled: !canManage, confirm: `删除模型「${r.name}」？绑定了它的智能体将无法对话。`, onSelect: () => onDelete(r) },
+          ]}
+        />
       ),
     },
   ]

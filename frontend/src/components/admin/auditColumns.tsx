@@ -33,7 +33,7 @@ export function buildAuditColumns(): DataColumn<AuditLogRow>[] {
         return type ? <ResourceLink type={type} id={r.resource_id} name={`#${r.resource_id}`} /> : `#${r.resource_id}`
       },
     },
-    { key: 'summary', header: '摘要', hideOnMobile: true, cell: (r) => <span className="block max-w-[320px] truncate text-muted-foreground">{auditSummary(r.detail)}</span> },
+    { key: 'summary', header: '摘要', minWidth: 260, hideOnMobile: true, cell: (r) => <span className="text-muted-foreground">{auditSummary(r.detail)}</span> },
     { key: 'ip', header: 'IP', width: 130, hideOnMobile: true, cell: (r) => r.ip || '-' },
   ]
 }

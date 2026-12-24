@@ -1,11 +1,10 @@
-import type { ReactNode } from 'react'
-import { cn } from 'cn'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import { Skeleton } from '@/components/shadcn/skeleton'
 import { getPromptTemplate, getPromptTemplateAgents, type PromptTemplateRow } from '../../api'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
+import { InfoItem, InfoList } from '../ui/InfoList'
 import ErrorState from '../common/ErrorState'
 import TimeCell from '../common/TimeCell'
 import TemplateAgentsTab from './TemplateAgentsTab'
@@ -15,16 +14,6 @@ import TemplateRenderTab from './TemplateRenderTab'
 // 模板详情抽屉：内容与变量 / 版本历史（对比、回滚）/ 绑定的智能体（标出用的是旧版）/ 渲染预览；编辑在头部。
 // 多段内容用页签分开，抽屉整高、正文滚动。
 interface Props { template: PromptTemplateRow | null; onClose: () => void; onEdit: (t: PromptTemplateRow) => void; onChanged: () => void }
-
-// 定义列表里的一个字段：wide 占满一行（描述这类长内容）
-function Cell({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) {
-  return (
-    <div className={cn('flex flex-col gap-0.5 bg-card px-3 py-2', wide && 'col-span-3')}>
-      <dt className="text-[12.5px] text-muted-foreground">{label}</dt>
-      <dd className="m-0 text-[13.5px]">{children}</dd>
-    </div>
-  )
-}
 
 export default function TemplateDrawer({ template, onClose, onEdit, onChanged }: Props) {
   const id = template?.id ?? 0
@@ -55,12 +44,12 @@ export default function TemplateDrawer({ template, onClose, onEdit, onChanged }:
           </TabsList>
 
           <TabsContent value="content" className="flex flex-col gap-3">
-            <dl className="m-0 grid grid-cols-3 gap-px overflow-hidden rounded-lg border border-border bg-border">
-              <Cell label="版本">v{t.version}</Cell>
-              <Cell label="创建人">{t.created_by_username || '-'}</Cell>
-              <Cell label="更新时间"><TimeCell value={t.updated_at} /></Cell>
-              <Cell label="描述" wide>{t.description || '-'}</Cell>
-            </dl>
+            <InfoList cols={3}>
+              <InfoItem label="版本">v{t.version}</InfoItem>
+              <InfoItem label="创建人">{t.created_by_username || '-'}</InfoItem>
+              <InfoItem label="更新时间"><TimeCell value={t.updated_at} /></InfoItem>
+              <InfoItem label="描述" wide>{t.description || '-'}</InfoItem>
+            </InfoList>
 
             <div className="flex flex-col gap-2">
               <span className="text-[13px] font-medium">变量声明（{t.variables.length}）</span>

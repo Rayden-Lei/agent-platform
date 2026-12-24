@@ -6,7 +6,7 @@ import type { FlowNodeType } from './palette'
 // 节点更紧凑（横向 padding 10、纵向 8），一屏能多放两行。选中加粗边框 + 阴影，
 // 配置有误（data.configError）时红框并在摘要处写原因。
 export function FlowNode({ data, selected }: NodeProps<FlowNodeType>) {
-  const border = data.configError ? '1.5px solid #dc2626' : selected ? '1.5px solid ' + data.color : '1px solid var(--border)'
+  const border = data.configError ? '1.5px solid var(--danger)' : selected ? '1.5px solid ' + data.color : '1px solid var(--border)'
   return (
     <div
       style={{
@@ -23,7 +23,7 @@ export function FlowNode({ data, selected }: NodeProps<FlowNodeType>) {
         <div className="min-w-0">
           <div className="text-[12.5px] font-medium leading-tight" style={{ color: 'var(--fg)' }}>{data.label}</div>
           {(data.configError || data.detail) && (
-            <div className="mt-0.5 truncate text-[11px]" style={{ color: data.configError ? '#dc2626' : 'var(--fg-subtle)', maxWidth: 130 }}>
+            <div className="mt-0.5 truncate text-[11px]" style={{ color: data.configError ? 'var(--danger)' : 'var(--fg-subtle)', maxWidth: 130 }}>
               {data.configError || data.detail}
             </div>
           )}

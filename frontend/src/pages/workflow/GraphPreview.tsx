@@ -31,11 +31,11 @@ export default function GraphPreview({ graph, height = 360 }: Props) {
   })), [graph, edges, refs.data])
 
   return (
-    <div style={{ height, border: '1px solid #e5e7eb', borderRadius: 10, overflow: 'hidden', background: '#f8fafc' }}>
+    <div style={{ height, border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden', background: 'var(--bg-soft-2)' }}>
       <ReactFlowProvider>
         <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} zoomOnScroll={false} preventScrolling={false}
-          defaultEdgeOptions={{ style: { stroke: '#94a3b8', strokeWidth: 1.5 }, markerEnd: { type: 'arrowclosed', color: '#94a3b8' } }} proOptions={{ hideAttribution: true }}>
-          <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} color="#dbe2ea" />
+          defaultEdgeOptions={{ style: { stroke: 'var(--fg-subtle)', strokeWidth: 1.5 }, markerEnd: { type: 'arrowclosed', color: 'var(--fg-subtle)' } }} proOptions={{ hideAttribution: true }}>
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} color="var(--border)" />
           <Controls showInteractive={false} />
         </ReactFlow>
       </ReactFlowProvider>

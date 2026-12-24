@@ -5,6 +5,8 @@ import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
 import Button from '../ui/Button'
 import type { DataColumn } from '../table/DataTable'
+import { Dash, StackCell } from '../table/cells'
+import { statusLabel } from '../../constants/status'
 
 interface Options {
   onOpen: (row: ConversationLogRow) => void
@@ -47,26 +49,25 @@ function Asker({ row, onPickUser, onPickEndUser }: { row: ConversationLogRow } &
 export function buildConversationLogColumns({ onOpen, ...pickers }: Options): DataColumn<ConversationLogRow>[] {
   return [
     {
-      key: 'title', header: '会话', primary: true,
-      cell: (r) => <span className="block max-w-[420px] truncate text-[13.5px]" title={r.title || undefined}>{r.title || '未命名会话'}</span>,
+      key: 'title', header: '会话', primary: true, minWidth: 240,
+      cell: (r) => <span className="font-medium" title={r.title || undefined}>{r.title || '未命名会话'}</span>,
     },
     { key: 'channel', header: '渠道', width: 100, cell: (r) => <StatusTag domain="conversationChannel" value={r.channel} /> },
-    { key: 'asker', header: '提问者', width: 190, cell: (r) => <Asker row={r} {...pickers} /> },
+    { key: 'asker', header: '提问者', width: 168, cell: (r) => <Asker row={r} {...pickers} /> },
     {
-      key: 'target', header: '对话对象', width: 190,
+      key: 'target', header: '对话对象', width: 160,
       cell: (r) => (
-        <div className="flex min-w-0 flex-col items-start">
-          {r.target_id ? <ResourceLink type={r.kind} id={r.target_id} name={r.target_name} /> : <span className="text-muted-foreground">-</span>}
-          <span className="text-[11.5px] text-muted-foreground"><StatusTag domain="conversationKind" value={r.kind} /></span>
-        </div>
+        <StackCell sub={statusLabel('conversationKind', r.kind)}>
+          {r.target_id ? <ResourceLink type={r.kind} id={r.target_id} name={r.target_name} /> : <Dash />}
+        </StackCell>
       ),
     },
     {
       key: 'message_count', header: '消息数', width: 80, align: 'right', hideOnMobile: true,
       cell: (r) => <span className="text-[13px] tabular-nums">{r.message_count}</span>,
     },
-    { key: 'created_at', header: '创建时间', width: 160, hideOnMobile: true, cell: (r) => <TimeCell value={r.created_at} /> },
-    { key: 'updated_at', header: '最近活跃', width: 160, cell: (r) => <TimeCell value={r.updated_at} /> },
+    { key: 'created_at', header: '创建时间', width: 168, hideOnMobile: true, cell: (r) => <TimeCell value={r.created_at} /> },
+    { key: 'updated_at', header: '最近活跃', width: 112, cell: (r) => <TimeCell value={r.updated_at} mode="relative" /> },
     {
       // 整行可点，但行不能用键盘聚焦，留一个按钮作为键盘与读屏的入口
       key: 'op', header: '', width: 70, align: 'right', pinRight: true,

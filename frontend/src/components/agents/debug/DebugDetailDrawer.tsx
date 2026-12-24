@@ -1,8 +1,8 @@
-import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import Drawer from '../../ui/Drawer'
 import Badge from '../../ui/Badge'
+import { InfoItem, InfoList } from '../../ui/InfoList'
 import EmptyState from '../../common/EmptyState'
 import type { TraceHit, TraceStep } from '../../../api'
 import type { Msg } from '../../chat/types'
@@ -14,16 +14,6 @@ import { formatDuration } from '../../../utils/time'
 // 调试回答的详情（docs/15 3.4）：概览（耗时、成本、Token、运行记录）/ 召回（按知识库分组的命中与分数）/
 // 实际发给模型的系统提示词 / 调用链（每次模型调用与工具执行的入参与结果）。数据都来自这条回答的流式事件，不另发请求。
 const SOURCE_LABEL: Record<string, string> = { inline: '编辑器当前内容', draft: '已保存的草稿', live: '线上版本' }
-
-// 概览里的"字段名 + 值"一行：左侧固定宽度的标签，右侧值允许换行与省略
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[96px_1fr] items-start gap-3 border-b border-border px-3 py-2 last:border-b-0">
-      <span className="text-[12.5px] leading-5 text-muted-foreground">{label}</span>
-      <span className="min-w-0 text-[13px] leading-5 text-foreground">{children}</span>
-    </div>
-  )
-}
 
 function Recall({ steps, contents }: { steps: TraceStep[]; contents: Map<number, string> }) {
   if (!steps.length) return <EmptyState description="这个配置没有绑定知识库，本轮没有检索" />
@@ -80,22 +70,22 @@ export default function DebugDetailDrawer({ msg, onClose }: { msg: Msg | null; o
           </TabsList>
 
           <TabsContent value="overview">
-            <div className="overflow-hidden rounded-lg border border-border">
-              <Field label="调试对象">{m ? SOURCE_LABEL[m.config_source] ?? m.config_source : '-'}</Field>
-              <Field label="模型">{m?.model_name ?? '-'}</Field>
-              <Field label="首字">{m?.first_token_ms != null ? formatDuration(m.first_token_ms) : '无文本输出'}</Field>
-              <Field label="总耗时">{m ? formatDuration(m.latency_ms) : '-'}</Field>
-              <Field label="检索耗时">{m ? formatDuration(m.retrieval_ms) : '-'}</Field>
-              <Field label="成本">{formatCost(m?.cost)}</Field>
-              <Field label="Token">
+            <InfoList>
+              <InfoItem label="调试对象">{m ? SOURCE_LABEL[m.config_source] ?? m.config_source : '-'}</InfoItem>
+              <InfoItem label="模型">{m?.model_name ?? '-'}</InfoItem>
+              <InfoItem label="首字">{m?.first_token_ms != null ? formatDuration(m.first_token_ms) : '无文本输出'}</InfoItem>
+              <InfoItem label="总耗时">{m ? formatDuration(m.latency_ms) : '-'}</InfoItem>
+              <InfoItem label="检索耗时">{m ? formatDuration(m.retrieval_ms) : '-'}</InfoItem>
+              <InfoItem label="成本">{formatCost(m?.cost)}</InfoItem>
+              <InfoItem label="Token">
                 {msg.usage?.total_tokens
                   ? `${formatNumber(msg.usage.total_tokens)}（输入 ${formatNumber(msg.usage.prompt_tokens ?? 0)} / 输出 ${formatNumber(msg.usage.completion_tokens ?? 0)}）`
                   : '-'}
-              </Field>
-              <Field label="运行记录">
+              </InfoItem>
+              <InfoItem label="运行记录">
                 {msg.runId ? <Link to={`/runs/${msg.runId}`} className="text-primary hover:underline">#{msg.runId}（来源：调试，运营统计不计）</Link> : '-'}
-              </Field>
-            </div>
+              </InfoItem>
+            </InfoList>
           </TabsContent>
 
           <TabsContent value="recall">

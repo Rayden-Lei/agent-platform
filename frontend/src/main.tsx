@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
 import './styles/theme.css'
+import './styles/data-table.css'
 import './styles.css'
 import './utils/time' // 初始化 dayjs 中文与相对时间插件
 import ThemeProvider from './components/theme/ThemeProvider'

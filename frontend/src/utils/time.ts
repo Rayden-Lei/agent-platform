@@ -17,9 +17,11 @@ export function formatDuration(ms?: number | null, fallback = '-'): string {
   if (ms === null || ms === undefined) return fallback
   if (ms < 1000) return `${ms} ms`
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`
-  const minutes = Math.floor(ms / 60_000)
-  const seconds = Math.round((ms % 60_000) / 1000)
-  return `${minutes} 分 ${String(seconds).padStart(2, '0')} 秒`
+  const totalSeconds = Math.round(ms / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  if (minutes < 60) return `${minutes} 分 ${String(totalSeconds % 60).padStart(2, '0')} 秒`
+  const hours = Math.floor(minutes / 60)
+  return hours < 24 ? `${hours} 小时 ${minutes % 60} 分` : `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`
 }
 
 // 时间范围（RangePicker 的输出）→ 后端 <列>_from / <列>_to 参数：带时区的 ISO 串，左闭右开

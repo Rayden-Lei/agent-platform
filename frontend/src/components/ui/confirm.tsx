@@ -33,6 +33,21 @@ export function confirm(options: Options): Promise<boolean> {
   })
 }
 
+// 按钮、菜单项的二次确认：一句话文案，第一个「？」之前当标题、之后当说明
+// （「删除该文档？删除后无法恢复」拆成标题 + 说明；没有问号的整句当标题），确认按钮写动作本身的名字。
+export function confirmAction(message: string, { label = '确认', danger = false }: { label?: string; danger?: boolean } = {}): Promise<boolean> {
+  const mark = message.indexOf('？')
+  const rest = mark < 0 ? '' : message.slice(mark + 1).trim()
+  return confirm({
+    title: rest ? message.slice(0, mark + 1) : message,
+    content: rest || undefined,
+    okText: label,
+    // 动作本身就叫"取消××"时，另一个按钮不能也叫"取消"：两个取消挨在一起，分不清哪个是反悔
+    cancelText: label.startsWith('取消') ? '返回' : undefined,
+    danger,
+  })
+}
+
 function settle(ok: boolean) {
   const p = pending
   pending = null

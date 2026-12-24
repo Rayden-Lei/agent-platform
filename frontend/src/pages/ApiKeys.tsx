@@ -44,10 +44,13 @@ export default function ApiKeys() {
   const scopeOptions = useApiKeyScopeOptions(formOpen) // 授权范围的下拉，表单打开时才取
   const list = usePagedList<ApiKeyRow>(listApiKeys, { filters, selectable: true, syncUrl: true })
   const batch = useBatchAction(() => { list.clearSelection(); list.reload() })
+  // 带 ?open= 跳进来时本页列表还没加载完；Key 没有单条详情接口，按 id 从第一页（100 条）里取
   useOpenParam((id) => {
-    const row = list.items.find((k) => k.id === id)
-    if (row) setCurrent(row)
-    else toast.warning('该 Key 不在当前列表里')
+    listApiKeys(OPTIONS_PAGE).then((page) => {
+      const row = page.items.find((k) => k.id === id)
+      if (row) setCurrent(row)
+      else toast.warning('没有找到这个 Key，可能已删除')
+    }).catch((e) => toast.error(errorText(e, '加载 API Key 失败')))
   })
 
   const openCreate = () => { setEditing(null); setFormOpen(true) }

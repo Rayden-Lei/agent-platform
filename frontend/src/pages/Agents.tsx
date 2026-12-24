@@ -62,7 +62,6 @@ export default function Agents() {
     } catch (e) { toast.error(errorText(e, '发布失败')); throw e }
   }
   const columns = useMemo(() => buildAgentColumns({
-    sort: list.sort,
     onChat: (a) => navigate(`/agents/${a.id}/chat`),
     onPublish: openPublish,
     onEdit: (a) => navigate(`/agents/${a.id}/edit`),
@@ -70,7 +69,7 @@ export default function Agents() {
     onDelete: (a) => act(() => deleteAgent(a.id), '删除失败'),
     duplicatingId,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [list.sort, duplicatingId])
+  }), [duplicatingId])
   const nameOf = (id: number) => list.items.find((a) => a.id === id)?.name
 
   return (

@@ -1,88 +1,78 @@
 import type { ReactNode } from 'react'
-import { AlertTriangle, XCircle } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import type { RunDetail } from '../../api'
+import AnswerMarkdown from '../chat/AnswerMarkdown'
 import JsonView from '../common/JsonView'
+import Notice from '../common/Notice'
 import ResourceLink from '../common/ResourceLink'
-import RunOwner from './RunOwner'
+import { InfoItem, InfoList } from '../ui/InfoList'
+import Panel from '../ui/Panel'
 import { conversationResource } from './conversationResource'
-import StatusTag from '../common/StatusTag'
-import TokenUsage from '../common/TokenUsage'
 import { useAuth } from '../../store/auth'
-import { formatDateTime, formatDuration } from '../../utils/time'
+import { formatCost, formatNumber } from '../../utils/format'
+import { formatDateTime } from '../../utils/time'
 
-// 运行详情概览：关键信息 + 输入 / 输出 + 错误 / 待审核中断信息。
+// 运行详情概览：失败原因 / 待审核信息在最前，左边是输入与输出，右边是关联信息。
+// 归属、触发、开始与耗时在页头已有，这里不重复。
 interface Props { run: RunDetail }
 
-// 提示条：警告用中性底 + 警告图标，错误用红色描边 —— 不写死色值，全走语义 token
-function Notice({ tone, title, children }: { tone: 'warning' | 'error'; title: ReactNode; children?: ReactNode }) {
-  const Icon = tone === 'error' ? XCircle : AlertTriangle
-  return (
-    <div className={`flex items-start gap-2 rounded-lg border bg-secondary px-3 py-2 ${tone === 'error' ? 'border-destructive/40' : 'border-border'}`}>
-      <Icon className={`mt-0.5 size-4 shrink-0 ${tone === 'error' ? 'text-destructive' : 'text-muted-foreground'}`} aria-hidden="true" />
-      <div className="min-w-0 flex-1">
-        <p className={`m-0 text-[13.5px] font-medium ${tone === 'error' ? 'text-destructive' : 'text-foreground'}`}>{title}</p>
-        {children && <div className="mt-1">{children}</div>}
-      </div>
-    </div>
-  )
+// 对话运行的输入输出就是一句问题、一段回答，按文字显示；工作流的是结构化数据，按 JSON 显示
+function textOf(value: unknown, key: string): string | null {
+  if (!value || typeof value !== 'object') return null
+  const text = (value as Record<string, unknown>)[key]
+  return typeof text === 'string' && text ? text : null
 }
 
-// 概览的一格：左侧固定标签宽度，右侧值可换行
-function Cell({ label, children }: { label: ReactNode; children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[112px_1fr] items-start gap-2.5 bg-card px-3 py-2">
-      <span className="text-[12.5px] leading-5 text-muted-foreground">{label}</span>
-      <span className="min-w-0 text-[13.5px] leading-5 text-foreground">{children}</span>
-    </div>
-  )
+function Content({ title, text, value, markdown }: { title: string; text: string | null; value: unknown; markdown?: boolean }) {
+  if (text === null) return <JsonView title={title} value={value} maxHeight={320} empty="没有内容" />
+  let body: ReactNode = <div className="text-[13.5px] leading-[1.75] break-words whitespace-pre-wrap text-foreground">{text}</div>
+  if (markdown) body = <div className="text-[13.5px]"><AnswerMarkdown content={text} /></div>
+  return <Panel title={title}>{body}</Panel>
 }
 
 export default function RunOverview({ run }: Props) {
   const userId = useAuth((s) => s.user?.id as number | undefined)
   const interrupt = (run.output as { interrupt?: unknown } | null)?.interrupt
   const rerunOf = run.input?.rerun_of // 由运行记录页"重跑"发起的，记着从哪条来的
+  const isChat = run.run_type === 'chat'
+  const usage = run.token_usage
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       {run.status === 'awaiting_review' && (
-        <Notice tone="warning" title="等待人工审核">
-          <JsonView title="中断信息" value={interrupt} maxHeight={160} />
-        </Notice>
+        <Notice title="等待人工审核">{textOf(interrupt, 'message') ?? '工作流停在审核节点，通过后继续执行，拒绝则结束。'}</Notice>
       )}
       {run.error && (
         <Notice tone={run.status === 'cancelled' ? 'warning' : 'error'} title={run.status === 'cancelled' ? '运行已取消' : '运行失败'}>
-          <pre className="m-0 whitespace-pre-wrap text-[12.5px] leading-relaxed text-foreground">{run.error}</pre>
+          <span className="break-words whitespace-pre-wrap text-foreground">{run.error}</span>
         </Notice>
       )}
 
-      <div className="grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-border bg-border md:grid-cols-2">
-        <Cell label="类型"><StatusTag domain="runType" value={run.run_type} /></Cell>
-        <Cell label="状态"><StatusTag domain="run" value={run.status} /></Cell>
-        {/* 归属按实际填了哪个归属列判断：模型对话的 run_type 也是 chat，但没有智能体（docs/17 §3.1） */}
-        <Cell label="归属"><RunOwner run={run} showIcon /></Cell>
-        <Cell label="触发">
-          <span className="inline-flex flex-wrap items-center gap-1.5">
-            <StatusTag domain="runSource" value={run.source} />
-            {run.username && <span>{run.username}</span>}
-            {run.schedule_id && <ResourceLink type="schedule" id={run.schedule_id} name={`定时任务 #${run.schedule_id}`} />}
-            {typeof rerunOf === 'number' && <Link to={`/runs/${rerunOf}`} className="text-primary hover:underline">重跑自 #{rerunOf}</Link>}
-          </span>
-        </Cell>
-        <Cell label="模型">{run.model_id ? <ResourceLink type="model" id={run.model_id} name={run.model_name} /> : '-'}</Cell>
-        <Cell label="会话">{run.conversation_id ? <ResourceLink type={conversationResource(run, userId)} id={run.conversation_id} name={`会话 #${run.conversation_id}`} /> : '-'}</Cell>
-        <Cell label="开始">{formatDateTime(run.started_at)}</Cell>
-        <Cell label="结束">{formatDateTime(run.finished_at)}</Cell>
-        <Cell label="耗时">{run.finished_at ? formatDuration(run.latency_ms) : (run.status === 'running' || run.status === 'awaiting_review' ? '进行中' : '-')}</Cell>
-        <Cell label="Token / 成本"><TokenUsage usage={run.token_usage} cost={run.cost} /></Cell>
-      </div>
+      <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-3">
+        <div className="flex min-w-0 flex-col gap-3 lg:col-span-2">
+          <Content title="输入" text={isChat ? textOf(run.input, 'message') : null} value={run.input} />
+          <Content title="输出" text={isChat ? textOf(run.output, 'content') : null} value={run.output} markdown />
+        </div>
 
-      <div className="flex flex-col gap-2">
-        <span className="text-[13.5px] font-medium text-foreground">输入</span>
-        <JsonView value={run.input} maxHeight={220} />
-      </div>
-      <div className="flex flex-col gap-2">
-        <span className="text-[13.5px] font-medium text-foreground">输出</span>
-        <JsonView value={run.output} maxHeight={320} />
+        <Panel title="关联信息">
+          <InfoList bare cols={1}>
+            {run.model_id && <InfoItem label="模型"><ResourceLink type="model" id={run.model_id} name={run.model_name} /></InfoItem>}
+            {run.conversation_id && (
+              <InfoItem label="会话"><ResourceLink type={conversationResource(run, userId)} id={run.conversation_id} name={`会话 #${run.conversation_id}`} /></InfoItem>
+            )}
+            {run.schedule_id && <InfoItem label="由定时任务触发"><ResourceLink type="schedule" id={run.schedule_id} name={`定时任务 #${run.schedule_id}`} /></InfoItem>}
+            {typeof rerunOf === 'number' && <InfoItem label="重跑自"><Link to={`/runs/${rerunOf}`} className="text-primary hover:underline">运行 #{rerunOf}</Link></InfoItem>}
+            <InfoItem label="结束时间">{formatDateTime(run.finished_at)}</InfoItem>
+            <InfoItem label="Token">
+              {usage?.total_tokens ? (
+                <span className="tabular-nums">
+                  {formatNumber(usage.total_tokens)}
+                  <span className="ml-1.5 text-[12px] text-muted-foreground">输入 {formatNumber(usage.prompt_tokens ?? 0)} · 输出 {formatNumber(usage.completion_tokens ?? 0)}</span>
+                </span>
+              ) : '-'}
+            </InfoItem>
+            {run.model_id && <InfoItem label="成本">{formatCost(run.cost)}</InfoItem>}
+          </InfoList>
+        </Panel>
       </div>
     </div>
   )

@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react'
 import { Play } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
@@ -10,22 +9,13 @@ import TimeCell from '../common/TimeCell'
 import RunsTable from '../runs/RunsTable'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
-import { NextRunCell } from './scheduleColumns'
+import { InfoItem, InfoList } from '../ui/InfoList'
+import { CronCell, NextRunCell } from './scheduleColumns'
 import ScheduleFiresTab from './ScheduleFiresTab'
 
 // 定时任务详情抽屉：计划与状态、固定输入、该工作流的定时触发运行记录；立即运行 / 编辑在头部。
 // 触发记录（docs/15 OP-12）单独一个页签：成功 / 失败 / 跳过 / 错过都留痕，只在切到该页签时才请求。
 interface Props { schedule: ScheduleRow | null; schedulerRunning: boolean; onClose: () => void; onRunNow: (s: ScheduleRow) => void; onEdit: (s: ScheduleRow) => void }
-
-// 详情字段：标签在上、值在下（替代 antd Descriptions 的表格块）
-function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
-  return (
-    <div className={wide ? 'col-span-2' : undefined}>
-      <dt className="text-[12px] text-muted-foreground">{label}</dt>
-      <dd className="m-0 mt-1 text-[13px] text-foreground">{children}</dd>
-    </div>
-  )
-}
 
 export default function ScheduleDrawer({ schedule: s, schedulerRunning, onClose, onRunNow, onEdit }: Props) {
   return (
@@ -49,17 +39,12 @@ export default function ScheduleDrawer({ schedule: s, schedulerRunning, onClose,
           </TabsList>
 
           <TabsContent value="detail" className="flex flex-col gap-4">
-            <dl className="m-0 grid grid-cols-1 gap-x-4 gap-y-3 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-2">
-              <Field label="工作流"><ResourceLink type="workflow" id={s.workflow_id} name={s.workflow_name || `#${s.workflow_id}`} showIcon /></Field>
-              <Field label="状态"><StatusTag domain="enabled" value={s.is_enabled} /></Field>
-              <Field label="Cron">
-                <span className="inline-flex items-center gap-1.5">
-                  <code className="font-mono text-[12.5px]">{s.cron}</code>
-                  {!s.cron_valid && <span className="text-[12.5px] text-destructive">非法表达式</span>}
-                </span>
-              </Field>
-              <Field label="下次运行"><NextRunCell row={s} schedulerRunning={schedulerRunning} /></Field>
-              <Field label="最近运行">
+            <InfoList>
+              <InfoItem label="工作流"><ResourceLink type="workflow" id={s.workflow_id} name={s.workflow_name || `#${s.workflow_id}`} showIcon /></InfoItem>
+              <InfoItem label="状态"><StatusTag domain="enabled" value={s.is_enabled} /></InfoItem>
+              <InfoItem label="执行计划"><CronCell row={s} /></InfoItem>
+              <InfoItem label="下次运行"><NextRunCell row={s} schedulerRunning={schedulerRunning} /></InfoItem>
+              <InfoItem label="最近运行">
                 {s.last_run_at ? (
                   <span className="inline-flex items-center gap-1.5">
                     {s.last_run_id && <Link to={`/runs/${s.last_run_id}`} className="text-primary hover:underline">#{s.last_run_id}</Link>}
@@ -67,10 +52,10 @@ export default function ScheduleDrawer({ schedule: s, schedulerRunning, onClose,
                     <TimeCell value={s.last_run_at} />
                   </span>
                 ) : '-'}
-              </Field>
-              <Field label="创建人">{s.username || '-'}</Field>
-              <Field label="创建时间" wide><TimeCell value={s.created_at} /></Field>
-            </dl>
+              </InfoItem>
+              <InfoItem label="创建人">{s.username || '-'}</InfoItem>
+              <InfoItem label="创建时间" wide><TimeCell value={s.created_at} /></InfoItem>
+            </InfoList>
 
             <JsonView title="固定输入" value={s.input} maxHeight={200} />
 

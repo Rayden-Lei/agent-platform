@@ -22,7 +22,7 @@ import { errorText } from '../utils/errors'
 
 const DEFAULTS: RunFilterValues = { run_type: undefined, status: undefined, stuck: undefined, source: undefined, agent_id: undefined, workflow_id: undefined, model_id: undefined, api_key_id: undefined, q: undefined, started_from: undefined, started_to: undefined }
 
-// 运行记录页：筛选（同步到 URL）→ 统计卡随筛选联动（点卡即筛状态）→ 服务端排序的表格 → 行点击进详情页；待审核的行内直接通过 / 拒绝。
+// 运行记录页：筛选（同步到 URL）→ 指标与状态切换随筛选联动 → 服务端排序的表格 → 行点击进详情页；待审核的行内直接通过 / 拒绝。
 export default function Runs() {
   const navigate = useNavigate()
   const [filters, setFilters, resetFilters] = useQueryState(DEFAULTS)
@@ -32,7 +32,7 @@ export default function Runs() {
     return filters.q && !hasRange ? { ...filters, q: undefined } : filters
   }, [filters])
   const list = usePagedList<RunRow>(listRuns, { filters: effectiveFilters, defaultSort: { field: 'id', order: 'desc' }, selectable: true, syncUrl: true })
-  // 统计不随 status / stuck 变化：状态卡本身就是按状态切分的
+  // 统计不随 status / stuck 变化：状态切换本身就是按状态切分的
   const summaryFilters = useMemo(() => ({ ...effectiveFilters, status: undefined, stuck: undefined }), [effectiveFilters])
   const summary = useAsyncData(() => getRunsSummary(summaryFilters), [JSON.stringify(summaryFilters)], { errorText: '加载统计失败' })
   const { reload: reloadList } = list
@@ -59,7 +59,7 @@ export default function Runs() {
   return (
     <ListPage
       header={<PageHeader icon={<History />} title="运行记录" description="对话与工作流的每次运行留痕；统计随筛选联动，成本为各运行收尾时的快照合计。" />}
-      stats={<RunStatCards summary={summary.data} loading={summary.loading && !summary.data} activeStatus={filters.stuck ? 'stuck' : filters.status} onPickStatus={(status) => setFilters({ status, stuck: undefined })} />}
+      stats={<RunStatCards summary={summary.data} loading={summary.loading && !summary.data} activeStatus={filters.stuck ? 'stuck' : filters.status} onPickStatus={(v) => setFilters(v === 'stuck' ? { status: undefined, stuck: 'true' } : { status: v, stuck: undefined })} />}
       filters={<RunFilters values={filters} onChange={setFilters} onReset={resetFilters} onRefresh={refresh} onExport={exportAll} loading={list.loading} exporting={exporting} />}
       batch={<BatchActionBar count={selected.length} onClear={list.clearSelection} running={batch.running} actions={[
         { key: 'cancel', label: '取消运行', danger: true, confirm: `取消选中的 ${selected.length} 条运行？只对运行中的生效；正在进行的模型或接口调用不会被打断。`, run: () => batch.run(() => batchRuns(selected, 'cancel'), '已取消') },

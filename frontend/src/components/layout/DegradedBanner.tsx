@@ -13,7 +13,7 @@ import type { DegradedItem } from '../../api'
 //
 // 关闭（X）仍按内容签名记住，同一批降级在当前会话内不再打扰。
 const ENTRY: Record<string, { to: string; label: string }> = {
-  embedding: { to: '/knowledge-bases', label: '去配置' },
+  embedding: { to: '/embedding-models', label: '去向量模型' },
   rerank: { to: '/knowledge-bases', label: '去知识库' },
   model_breaker: { to: '/models', label: '去模型' },
   scheduler: { to: '/schedules', label: '去定时任务' },
@@ -63,13 +63,14 @@ export default function DegradedBanner() {
           title={`系统有 ${items.length} 项能力未完全就绪`}
           className="relative flex h-9 items-center rounded-lg px-1.5 transition-colors hover:bg-accent"
         >
-          <TriangleAlert className="size-4 text-[#B45309]" />
+          <TriangleAlert className="size-4" style={{ color: 'var(--warning)' }} />
           {/* 数量角标：单项时只一个小圆点（不显示数字，避免看着像"1 条未读"）；
               多项才显示数字。2026-11-07 缩小：原来 h-4/min-w-4 视觉上比图标还抢眼。 */}
           <span
-            className="absolute right-0 top-0.5 flex items-center justify-center rounded-full text-[9px] font-semibold leading-none text-white"
+            className="absolute right-0 top-0.5 flex items-center justify-center rounded-full text-[9px] font-semibold leading-none"
             style={{
-              background: '#B45309',
+              background: 'var(--warning)',
+              color: 'var(--bg-elev)',
               height: items.length > 1 ? 12 : 5,
               minWidth: items.length > 1 ? 12 : 5,
               paddingInline: items.length > 1 ? 3 : 0,

@@ -105,17 +105,20 @@ export default function RunFilters({ values, onChange, onReset, onRefresh, onExp
         </SelectContent>
       </Select>
 
-      <Select value={values.stuck ? 'stuck' : values.status ?? 'all'}
-        onValueChange={(v) => onChange(v === 'stuck' ? { status: undefined, stuck: 'true' } : { status: v === 'all' ? undefined : v, stuck: undefined })}>
-        <SelectTrigger size="sm" className="w-[120px] text-[13px]" aria-label="状态"><SelectValue placeholder="状态" /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">全部状态</SelectItem>
-          {statusOptions('run').map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
-        </SelectContent>
-      </Select>
+      {/* 运行记录页的状态在上方的切换里选（带各状态条数），这里不再给第二个入口；详情页的页签没有那一行，才显示下拉 */}
+      {lockOwner && (
+        <Select value={values.stuck ? 'stuck' : values.status ?? 'all'}
+          onValueChange={(v) => onChange(v === 'stuck' ? { status: undefined, stuck: 'true' } : { status: v === 'all' ? undefined : v, stuck: undefined })}>
+          <SelectTrigger size="sm" className="w-[110px] text-[13px]" aria-label="状态"><SelectValue placeholder="状态" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部状态</SelectItem>
+            {statusOptions('run').map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      )}
 
       <Select value={values.source ?? 'all'} onValueChange={(v) => onChange({ source: v === 'all' ? undefined : v })}>
-        <SelectTrigger size="sm" className="w-[120px] text-[13px]" aria-label="触发来源"><SelectValue placeholder="触发来源" /></SelectTrigger>
+        <SelectTrigger size="sm" className="w-[110px] text-[13px]" aria-label="触发来源"><SelectValue placeholder="触发来源" /></SelectTrigger>
         <SelectContent>
           <SelectItem value="all">全部来源</SelectItem>
           {statusOptions('runSource').map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
@@ -123,7 +126,7 @@ export default function RunFilters({ values, onChange, onReset, onRefresh, onExp
       </Select>
 
       <Select value={values.api_key_id ?? 'all'} onValueChange={(v) => onChange({ api_key_id: v === 'all' ? undefined : v })}>
-        <SelectTrigger size="sm" className="w-[150px] text-[13px]" aria-label="API Key"><SelectValue placeholder="API Key" /></SelectTrigger>
+        <SelectTrigger size="sm" className="w-[130px] text-[13px]" aria-label="API Key"><SelectValue placeholder="API Key" /></SelectTrigger>
         <SelectContent>
           <SelectItem value="all">全部 API Key</SelectItem>
           {apiKeys.error && <SelectItem value="__api_key_error" disabled>{apiKeys.error}</SelectItem>}
@@ -131,8 +134,8 @@ export default function RunFilters({ values, onChange, onReset, onRefresh, onExp
         </SelectContent>
       </Select>
 
-      {!lockOwner && <SearchSelect value={values.agent_id} onChange={(v) => onChange({ agent_id: v })} placeholder="智能体" options={agents.data ?? []} error={agents.error} width={160} />}
-      {!lockOwner && <SearchSelect value={values.workflow_id} onChange={(v) => onChange({ workflow_id: v })} placeholder="工作流" options={workflows.data ?? []} error={workflows.error} width={160} />}
+      {!lockOwner && <SearchSelect value={values.agent_id} onChange={(v) => onChange({ agent_id: v })} placeholder="智能体" options={agents.data ?? []} error={agents.error} width={130} />}
+      {!lockOwner && <SearchSelect value={values.workflow_id} onChange={(v) => onChange({ workflow_id: v })} placeholder="工作流" options={workflows.data ?? []} error={workflows.error} width={130} />}
 
       {values.model_id && (
         <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-secondary px-2 text-[12.5px] text-foreground">
@@ -143,7 +146,7 @@ export default function RunFilters({ values, onChange, onReset, onRefresh, onExp
         </span>
       )}
 
-      <div style={{ maxWidth: 220, flex: '1 1 auto', minWidth: 0 }}>
+      <div className="w-full sm:w-[176px]">
         <Input
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}

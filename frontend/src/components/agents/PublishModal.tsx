@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Info, XCircle } from 'lucide-react'
+import Notice from '../common/Notice'
 import { Label } from '@/components/shadcn/label'
 import { Textarea } from '@/components/shadcn/textarea'
 import Modal from '../ui/Modal'
@@ -34,17 +34,6 @@ function prechecks(a: AgentDetail): Check[] {
     checks.push({ type: 'warning', text: `模板「${a.prompt_template.name}」已有 v${a.prompt_template.version}，草稿按 v${a.prompt_template_version} 渲染；要用新版先重新保存草稿` })
   }
   return checks
-}
-
-// 预检条目：错误拦住发布（红），警告与提示只说明情况（灰底 + 中性图标），不用满屏彩色条
-function Notice({ tone, text }: { tone: Check['type']; text: string }) {
-  const Icon = tone === 'error' ? XCircle : tone === 'warning' ? AlertTriangle : Info
-  return (
-    <div className="flex items-start gap-2 rounded-lg border border-border bg-secondary px-3 py-2">
-      <Icon className={tone === 'error' ? 'mt-0.5 size-4 shrink-0 text-destructive' : 'mt-0.5 size-4 shrink-0 text-muted-foreground'} aria-hidden="true" />
-      <span className={tone === 'error' ? 'text-[12.5px] leading-snug text-destructive' : 'text-[12.5px] leading-snug text-foreground'}>{text}</span>
-    </div>
-  )
 }
 
 export default function PublishModal({ agent, names, onClose, onPublish }: Props) {
@@ -85,8 +74,8 @@ export default function PublishModal({ agent, names, onClose, onPublish }: Props
           引用的工具、知识库、模型本身的修改不经发布，一直是立即生效的。
         </p>
 
-        {nothingToDo && <Notice tone="info" text="草稿与线上一致，无需发布" />}
-        {checks.map((c) => <Notice key={c.text} tone={c.type} text={c.text} />)}
+        {nothingToDo && <Notice tone="info" title="草稿与线上一致，无需发布" />}
+        {checks.map((c) => <Notice key={c.text} tone={c.type} title={c.text} />)}
 
         {!reOnline && !nothingToDo && (
           agent.live_snapshot ? (
@@ -94,7 +83,7 @@ export default function PublishModal({ agent, names, onClose, onPublish }: Props
               <h3 className="m-0 text-[13px] font-medium text-foreground">线上 v{agent.published_version} → 草稿的差异</h3>
               <SnapshotDiff before={agent.live_snapshot} after={agent.draft_snapshot} names={names} />
             </div>
-          ) : <Notice tone="info" text="首次发布，将生成 v1" />
+          ) : <Notice tone="info" title="首次发布，将生成 v1" />
         )}
 
         <div className="flex flex-col gap-1.5">

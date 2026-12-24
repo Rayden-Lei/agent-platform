@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
-import { TriangleAlert } from 'lucide-react'
 import dayjs from 'dayjs'
 import { toast } from 'sonner'
-import { Alert, AlertDescription, AlertTitle } from '@/components/shadcn/alert'
+import Notice from '../common/Notice'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
@@ -131,11 +130,7 @@ export default function ApiKeyForm({ open, editing, scopeOptions, initialScope, 
 
         <h3 className="m-0 text-[13px] font-semibold text-foreground">授权范围（只能调用这里的资源）</h3>
         {scopeOptions.error && (
-          <Alert variant="destructive">
-            <TriangleAlert />
-            <AlertTitle>加载可授权的资源失败</AlertTitle>
-            <AlertDescription>{scopeOptions.error}</AlertDescription>
-          </Alert>
+          <Notice tone="error" title="加载可授权的资源失败">{scopeOptions.error}</Notice>
         )}
         <ApiKeyScopePicker
           label="可调用的智能体"
@@ -168,11 +163,7 @@ export default function ApiKeyForm({ open, editing, scopeOptions, initialScope, 
           onChange={(ids) => set('kb_ids', ids)}
         />
         {blind.length > 0 && (
-          <Alert className="border-border-strong">
-            <TriangleAlert className="text-muted-foreground" />
-            <AlertTitle>这些库对该 Key 检索不到：{blind.join('、')}</AlertTitle>
-            <AlertDescription>所选智能体绑定了它们，但它们不公开、也没有放行给这个 Key；需要的话加到上面的“检索放行的非公开知识库”。</AlertDescription>
-          </Alert>
+          <Notice title={`这些库对该 Key 检索不到：${blind.join('、')}`}>所选智能体绑定了它们，但它们不公开、也没有放行给这个 Key；需要的话加到上面的“检索放行的非公开知识库”。</Notice>
         )}
 
         <h3 className="m-0 text-[13px] font-semibold text-foreground">配额、有效期与来源</h3>

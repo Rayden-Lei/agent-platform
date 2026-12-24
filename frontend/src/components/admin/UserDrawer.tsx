@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import { KeyRound, UserCog } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import { Skeleton } from '@/components/shadcn/skeleton'
@@ -12,6 +12,7 @@ import TimeCell from '../common/TimeCell'
 import DataTable, { type DataColumn } from '../table/DataTable'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
+import { InfoItem, InfoList } from '../ui/InfoList'
 import { auditSummary } from './auditColumns'
 import UserLoginsTab from './UserLoginsTab'
 import UserResourcesTab from './UserResourcesTab'
@@ -20,16 +21,6 @@ import UserUsageTab from './UserUsageTab'
 // 用户详情抽屉（docs/15 OP-13）：资料 / 最近登录 / 近 30 天用量 / 名下资源 / 审计记录 五个页签。
 // 页签激活才请求（Radix 只挂载当前页签的内容）；每个页签三态互斥（加载 / 空 / 错误）。
 interface Props { user: UserRow | null; onClose: () => void; onEdit: (u: UserRow) => void; onResetPassword: (u: UserRow) => void }
-
-// 详情字段：标签在上、值在下（替代 antd Descriptions 的表格块，窄屏也不会挤成一团）
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div>
-      <dt className="text-[12px] text-muted-foreground">{label}</dt>
-      <dd className="m-0 mt-1 text-[13px] text-foreground">{children}</dd>
-    </div>
-  )
-}
 
 // 页签加载中的骨架：加载中不显示"暂无数据"（三态互斥，docs/07 第 4 节）
 function TabSkeleton() {
@@ -100,14 +91,13 @@ export default function UserDrawer({ user, onClose, onEdit, onResetPassword }: P
           </TabsList>
 
           <TabsContent value="profile" className="flex flex-col gap-4">
-            {/* 窄屏单列：两列时每格只剩一百多像素，时间戳这类长值会折行成两三行 */}
-            <dl className="m-0 grid grid-cols-1 gap-x-4 gap-y-3 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-2">
-              <Field label="用户名">{user.username}</Field>
-              <Field label="角色"><StatusTag domain="role" value={user.role} /></Field>
-              <Field label="状态"><StatusTag domain="enabled" value={user.is_active} /></Field>
-              <Field label="创建时间"><TimeCell value={user.created_at} /></Field>
-              <Field label="更新时间"><TimeCell value={user.updated_at} /></Field>
-            </dl>
+            <InfoList>
+              <InfoItem label="用户名">{user.username}</InfoItem>
+              <InfoItem label="角色"><StatusTag domain="role" value={user.role} /></InfoItem>
+              <InfoItem label="状态"><StatusTag domain="enabled" value={user.is_active} /></InfoItem>
+              <InfoItem label="创建时间"><TimeCell value={user.created_at} /></InfoItem>
+              <InfoItem label="更新时间"><TimeCell value={user.updated_at} /></InfoItem>
+            </InfoList>
             <div className="flex flex-wrap items-center gap-2">
               <Button icon={<KeyRound className="size-3.5" />} onClick={() => onResetPassword(user)}>重置密码</Button>
               <Button variant="primary" icon={<UserCog className="size-3.5" />} onClick={() => onEdit(user)}>改角色</Button>

@@ -1,16 +1,16 @@
 import { useState } from 'react'
+import { GitCompare, History, Undo2 } from 'lucide-react'
 import { toast } from 'sonner'
 import Modal from '../ui/Modal'
 import Button from '../ui/Button'
 import Badge from '../ui/Badge'
-import InlineConfirm from '../ui/InlineConfirm'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/tooltip'
 import { getAgentVersions, restoreAgentVersion, rollbackAgent, type AgentDetail, type AgentVersionRow } from '../../api'
 import { usePagedList } from '../../hooks/usePagedList'
 import EmptyState from '../common/EmptyState'
 import JsonView from '../common/JsonView'
 import TimeCell from '../common/TimeCell'
 import DataTable, { type DataColumn } from '../table/DataTable'
+import RowActions from '../table/RowActions'
 import SnapshotDiff, { type RefNames } from './SnapshotDiff'
 import { errorText } from '../../utils/errors'
 
@@ -54,7 +54,7 @@ export default function AgentVersionsTab({ agent, onChanged }: Props) {
     },
     { key: 'created_at', header: '发布时间', width: 170, cell: (v) => <TimeCell value={v.created_at} /> },
     { key: 'created_by_username', header: '发布人', width: 100, cell: (v) => v.created_by_username || '-' },
-    { key: 'note', header: '说明', width: 220, hideOnMobile: true, cell: (v) => <span className="block truncate" title={v.note ?? undefined}>{v.note || '-'}</span> },
+    { key: 'note', header: '说明', hideOnMobile: true, cell: (v) => <span className="block truncate" title={v.note ?? undefined}>{v.note || '-'}</span> },
     {
       key: 'model_name', header: '模型', width: 140, hideOnMobile: true,
       cell: (v) => <span className="block truncate">{v.model_name || `#${(v.snapshot as { model_id?: number }).model_id ?? '-'}（已删除）`}</span>,
@@ -71,26 +71,15 @@ export default function AgentVersionsTab({ agent, onChanged }: Props) {
       ),
     },
     {
-      key: 'actions', header: '操作', width: 268, pinRight: true,
+      key: 'actions', header: '操作', width: 164, pinRight: true,
       cell: (v) => (
-        <span className="inline-flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          <Button size="sm" variant="secondary" onClick={() => setCompare(v)}>与草稿对比</Button>
-          <InlineConfirm message={`草稿恢复为 v${v.version}？当前草稿会被覆盖，线上不变`} confirmLabel="恢复" danger onConfirm={() => restore(v)}>
-            <Button size="sm" variant="secondary">恢复到草稿</Button>
-          </InlineConfirm>
-          {v.is_live ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span><Button size="sm" variant="danger" disabled>回滚上线</Button></span>
-              </TooltipTrigger>
-              <TooltipContent>已是线上版本</TooltipContent>
-            </Tooltip>
-          ) : (
-            <InlineConfirm message={`用 v${v.version} 生成新版本并立即上线？草稿不变`} confirmLabel="回滚" danger onConfirm={() => rollback(v)}>
-              <Button size="sm" variant="danger">回滚上线</Button>
-            </InlineConfirm>
-          )}
-        </span>
+        <RowActions
+          actions={[{ key: 'compare', label: '与草稿对比', icon: <GitCompare />, onSelect: () => setCompare(v) }]}
+          more={[
+            { key: 'restore', label: '恢复到草稿', icon: <Undo2 />, confirm: `草稿恢复为 v${v.version}？当前草稿会被覆盖，线上不变。`, onSelect: () => restore(v) },
+            { key: 'rollback', label: '回滚上线', icon: <History />, danger: true, disabled: v.is_live, title: v.is_live ? '已是线上版本' : undefined, confirm: `用 v${v.version} 生成新版本并立即上线？草稿不变。`, onSelect: () => rollback(v) },
+          ]}
+        />
       ),
     },
   ]

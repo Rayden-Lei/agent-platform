@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { MessageSquare, Plus, Network, Upload } from 'lucide-react'
+import { MessageSquare, Plus, Network } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../store/auth'
 import { getAgentUsage, getDailyRunStats, getModelUsage, getStatsOverview, listAvailableAgents, listConversations, OPTIONS_PAGE } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
 import ErrorState from '../components/common/ErrorState'
+import PageHeader from '../components/layout/PageHeader'
 import Button from '../components/ui/Button'
 import KpiCards from '../components/dashboard/KpiCards'
 import TrendSection from '../components/dashboard/TrendSection'
@@ -13,11 +14,11 @@ import TodoPanel from '../components/dashboard/TodoPanel'
 import RecentRuns from '../components/dashboard/RecentRuns'
 import ResourceSummary from '../components/dashboard/ResourceSummary'
 import CallerHome from '../components/dashboard/CallerHome'
-import MyAgentsCard from '../components/dashboard/MyAgentsCard'
-import AgentRankingCard from '../components/dashboard/AgentRankingCard'
+import AgentUsageCard from '../components/dashboard/AgentUsageCard'
 
-// 工作台：横幅与快捷入口 → 今日指标（环比）→ 运行趋势与状态分布 → 待处理与最近运行 → 模型消耗 → 资源概览。
-// 整页可滚是 docs/07 第 1 节的唯一例外；数据来自 /stats/overview、/stats/runs/daily、/stats/models。
+// 工作台：今日指标（环比）→ 运行趋势 + 待处理 → 最近运行 + 智能体用量 → Token 消耗 → 资源概览。
+// 每一行都是 2:1，左边看走势与明细、右边看要处理的和排行。
+// 整页可滚是 docs/07 第 1 节的唯一例外；数据来自 /stats/overview、/stats/runs/daily、/stats/models、/stats/agents。
 export default function Dashboard() {
   const { user } = useAuth()
   const navigate = useNavigate()
@@ -27,37 +28,27 @@ export default function Dashboard() {
   const overview = useAsyncData(() => getStatsOverview(), [], { auto: isManager, errorText: '加载工作台概览失败' })
   const daily = useAsyncData(() => getDailyRunStats({ days }), [days], { auto: isManager, errorText: '加载运行趋势失败' })
   const models = useAsyncData(() => getModelUsage({ days }), [days], { auto: isManager, errorText: '加载模型用量失败' })
-  // 我创建的智能体（前 5）与全站排行（前 10）：排序走 runs，与统计接口默认口径一致
-  const myAgents = useAsyncData(() => getAgentUsage({ days, mine: true, sort: 'runs', limit: 5 }), [days], { auto: isManager, errorText: '加载我创建的智能体失败' })
-  const ranking = useAsyncData(() => getAgentUsage({ days, sort: 'runs', limit: 10 }), [days], { auto: isManager, errorText: '加载智能体排行失败' })
+  // 全站排行与我创建的智能体：排序走 runs，与统计接口默认口径一致
+  const allAgents = useAsyncData(() => getAgentUsage({ days, sort: 'runs', limit: 6 }), [days], { auto: isManager, errorText: '加载智能体排行失败' })
+  const myAgents = useAsyncData(() => getAgentUsage({ days, mine: true, sort: 'runs', limit: 6 }), [days], { auto: isManager, errorText: '加载我创建的智能体失败' })
   const callerAgents = useAsyncData(() => listAvailableAgents(OPTIONS_PAGE), [], { auto: !isManager, errorText: '加载智能体失败' })
   const recent = useAsyncData(() => listConversations({ page: 1, page_size: 5 }), [], { auto: !isManager, errorText: '加载最近会话失败' })
-
-  const quickActions = [
-    { label: '创建智能体', icon: <Plus />, path: '/agents/new' },
-    { label: '新建工作流', icon: <Network />, path: '/workflows/new' },
-    { label: '上传文档', icon: <Upload />, path: '/knowledge-bases' },
-    { label: '开始对话', icon: <MessageSquare />, path: '/chat' },
-  ]
+  const overviewLoading = overview.loading && !overview.data
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto pr-0.5">
-      <div className="dash-banner">
-        <div className="relative z-[1]">
-          {/* 前景用 --accent-fg：深色主题的主色偏亮，写死 text-white 只有 2.8:1 */}
-          <h1 className="m-0 mb-1 text-[18px] font-semibold">欢迎回来，{user?.username}</h1>
-          <p className="m-0 mb-3 text-[13px] leading-relaxed" style={{ color: 'var(--fg-muted)' }}>
-            {isManager ? '这里汇总今天的运行、消耗与待处理事项；点击卡片可进入对应列表。' : '选择一个已发布的智能体开始对话。'}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {quickActions.filter((a) => isManager || a.path === '/chat').map((a) => (
-              <Button key={a.label} size="sm" icon={a.icon} onClick={() => navigate(a.path)}>
-                {a.label}
-              </Button>
-            ))}
-          </div>
-        </div>
-      </div>
+    // [&>*]:shrink-0：面板是 overflow-hidden 的 flex 子项，默认会被压到没有高度（指标条整条消失）
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto pr-0.5 [&>*]:shrink-0">
+      <PageHeader
+        title={`欢迎回来，${user?.username ?? ''}`}
+        description={isManager ? '今天的运行、消耗与待处理事项。' : '选择一个已发布的智能体开始对话。'}
+        extra={isManager ? (
+          <>
+            <Button size="md" icon={<MessageSquare />} onClick={() => navigate('/chat')}>开始对话</Button>
+            <Button size="md" icon={<Network />} onClick={() => navigate('/workflows/new')}>新建工作流</Button>
+            <Button size="md" variant="primary" icon={<Plus />} onClick={() => navigate('/agents/new')}>创建智能体</Button>
+          </>
+        ) : <Button size="md" variant="primary" icon={<MessageSquare />} onClick={() => navigate('/chat')}>开始对话</Button>}
+      />
 
       {!isManager ? (
         <CallerHome agents={callerAgents.data?.items ?? null} agentsTotal={callerAgents.data?.total} conversations={recent.data?.items ?? null}
@@ -68,18 +59,19 @@ export default function Dashboard() {
         <ErrorState message={overview.error} onRetry={() => overview.reload()} />
       ) : (
         <>
-          <KpiCards today={overview.data?.today ?? null} daily={daily.data?.items ?? []} loading={overview.loading && !overview.data} onGo={navigate} />
-          <TrendSection daily={daily.data?.items ?? []} days={days} onDaysChange={setDays} loading={daily.loading && !daily.data} error={daily.error} onRetry={() => daily.reload()} />
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <MyAgentsCard agents={myAgents.data?.items ?? null} loading={myAgents.loading && !myAgents.data} error={myAgents.error} onRetry={() => myAgents.reload()} />
-            <AgentRankingCard agents={ranking.data?.items ?? null} loading={ranking.loading && !ranking.data} error={ranking.error} onRetry={() => ranking.reload()} />
+          <KpiCards today={overview.data?.today ?? null} daily={daily.data?.items ?? []} loading={overviewLoading} onGo={navigate} />
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+            <div className="min-w-0 lg:col-span-2">
+              <TrendSection daily={daily.data?.items ?? []} days={days} onDaysChange={setDays} loading={daily.loading && !daily.data} error={daily.error} onRetry={() => daily.reload()} />
+            </div>
+            <TodoPanel pending={overview.data?.pending ?? null} loading={overviewLoading} />
           </div>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-            <TodoPanel pending={overview.data?.pending ?? null} loading={overview.loading && !overview.data} />
-            <div className="lg:col-span-2"><RecentRuns runs={overview.data?.recent_runs ?? []} loading={overview.loading && !overview.data} /></div>
+            <div className="min-w-0 lg:col-span-2"><RecentRuns runs={overview.data?.recent_runs ?? []} loading={overviewLoading} /></div>
+            <AgentUsageCard all={allAgents} mine={myAgents} />
           </div>
-          <ConsumptionSection models={models.data?.items ?? []} daily={daily.data?.items ?? []} loading={models.loading && !models.data} error={models.error} onRetry={() => models.reload()} />
-          <ResourceSummary resources={overview.data?.resources ?? null} loading={overview.loading && !overview.data} onGo={navigate} />
+          <ConsumptionSection models={models.data?.items ?? []} daily={daily.data?.items ?? []} days={days} loading={models.loading && !models.data} error={models.error} onRetry={() => models.reload()} />
+          <ResourceSummary resources={overview.data?.resources ?? null} loading={overviewLoading} onGo={navigate} />
         </>
       )}
     </div>

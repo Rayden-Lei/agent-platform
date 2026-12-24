@@ -1,5 +1,5 @@
 import { Copy } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/shadcn/alert'
+import Notice from '../common/Notice'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import { copyText } from '../../utils/clipboard'
 import Button from '../ui/Button'
@@ -27,14 +27,10 @@ export default function ApiAccessPanel({ agent, baseUrl, baseUrlConfigured }: Pr
 
       <div className="flex flex-col gap-3 p-3.5">
         {!published && (
-          <Alert className="border-border-strong">
-            <AlertTitle>{agent.status === 'offline' ? '已下线：按示例调用会返回 403「智能体已下线」，重新发布后恢复' : '发布后才能调用：现在按示例调用会返回 403「智能体未发布」'}</AlertTitle>
-          </Alert>
+          <Notice title={agent.status === 'offline' ? '已下线：按示例调用会返回 403「智能体已下线」，重新发布后恢复' : '发布后才能调用：现在按示例调用会返回 403「智能体未发布」'} />
         )}
 
-        <Alert className="border-border-strong">
-          <AlertDescription>API Key 只在服务端调用，不要放进浏览器、小程序或 App；Key 只能调用授权给它的智能体（下方密钥区）</AlertDescription>
-        </Alert>
+        <Notice tone="info" title="API Key 只在服务端调用，不要放进浏览器、小程序或 App">Key 只能调用授权给它的智能体（下方密钥区）。</Notice>
 
         <dl className="m-0 grid grid-cols-1 gap-y-2 rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-center gap-2">

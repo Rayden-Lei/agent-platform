@@ -1,6 +1,6 @@
 import { Copy, ExternalLink, QrCode, RefreshCw } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/shadcn/alert'
+import Notice from '../common/Notice'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/shadcn/popover'
 import { Switch } from '@/components/shadcn/switch'
 import { Skeleton } from '@/components/shadcn/skeleton'
@@ -73,9 +73,7 @@ export default function ShareLinkCard({ share, error, saving, onRetry, onSave, o
         </p>
 
         {!share.published && (
-          <Alert className="border-border-strong">
-            <AlertTitle>智能体还没有发布：发布后才能开启分享</AlertTitle>
-          </Alert>
+          <Notice title="智能体还没有发布：发布后才能开启分享" />
         )}
 
         {url && (
@@ -118,14 +116,11 @@ export default function ShareLinkCard({ share, error, saving, onRetry, onSave, o
         )}
 
         {share.warnings.length > 0 && (
-          <Alert className="border-border-strong">
-            <AlertTitle>开启前请留意</AlertTitle>
-            <AlertDescription>
-              <ul className="m-0 list-disc pl-4">
-                {share.warnings.map((w) => <li key={w}>{w}</li>)}
-              </ul>
-            </AlertDescription>
-          </Alert>
+          <Notice title="开启前请留意">
+            <ul className="m-0 list-disc pl-4">
+              {share.warnings.map((w) => <li key={w}>{w}</li>)}
+            </ul>
+          </Notice>
         )}
 
         <ShareSettingsForm share={share} saving={saving} onSave={onSave} />

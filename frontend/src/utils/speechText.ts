@@ -86,3 +86,8 @@ export function toSpeechText(markdown: string): string {
   text = text.replace(/\n{2,}/g, '\n')
   return text.trim()
 }
+
+// 列表里的一行摘要（会话列表的最后一条消息）：在朗读口径上再去掉残缺的记号。
+// 摘要由服务端按字数截断，常把 **加粗** 截成只剩前半边，成对匹配去不掉
+export const toPreviewText = (markdown: string): string =>
+  toSpeechText(markdown).replace(/\*{2,}|_{2,}|~{2,}|`+/g, '').replace(/\s+/g, ' ').trim()

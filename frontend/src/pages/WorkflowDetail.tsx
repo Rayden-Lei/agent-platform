@@ -6,11 +6,10 @@ import { deleteWorkflow, duplicateWorkflow, getWorkflow, getWorkflowParameters, 
 import { useAsyncData } from '../hooks/useAsyncData'
 import { usePublicBaseUrl } from '../hooks/usePublicBaseUrl'
 import DetailPage from '../components/layout/DetailPage'
+import HeaderActions from '../components/layout/HeaderActions'
 import StatusTag from '../components/common/StatusTag'
 import TimeCell from '../components/common/TimeCell'
 import Badge from '../components/ui/Badge'
-import Button from '../components/ui/Button'
-import InlineConfirm from '../components/ui/InlineConfirm'
 import AgentStatsTab from '../components/agents/AgentStatsTab'
 import RunsTable from '../components/runs/RunsTable'
 import WorkflowOverview from '../components/workflows/WorkflowOverview'
@@ -34,6 +33,8 @@ export default function WorkflowDetail() {
     () => getWorkflowParameters(wfId), [wfId, published], { errorText: '加载入参声明失败', auto: published },
   )
   const [showPublish, setShowPublish] = useState(false)
+  // 从未发布、或草稿比线上新：该做的是发布，主按钮让给它
+  const publishable = !!wf && (wf.published_version === null || wf.has_unpublished_changes)
 
   const remove = async () => {
     try { await deleteWorkflow(wfId); toast.success('已删除'); navigate('/workflows') } catch (e) { toast.error(errorText(e, '删除失败')) }
@@ -81,19 +82,21 @@ export default function WorkflowDetail() {
         onRetry={() => reload()}
         backTo="/workflows"
         extra={wf && (
-          <>
-            {/* 未发布时"运行"无从跑起（后端 403），按钮禁用并说明原因；发布后才能运行 */}
-            <Button variant="primary" size="md" icon={<Play />} disabled={!wf.node_count || !wf.published_version}
-              title={wf.published_version ? undefined : '工作流还没发布，不能运行'} onClick={() => navigate(`/workflows/${wf.id}/run`)}>运行</Button>
-            {(wf.published_version === null || wf.has_unpublished_changes) && (
-              <Button variant="secondary" size="md" icon={<Rocket />} onClick={() => setShowPublish(true)}>发布</Button>
-            )}
-            <Button variant="secondary" size="md" icon={<Pencil />} onClick={() => navigate(`/workflows/${wf.id}/edit`)}>编辑</Button>
-            <Button variant="secondary" size="md" icon={<Copy />} onClick={duplicate}>复制</Button>
-            <InlineConfirm message="确定删除？关联的定时任务会一并删除" danger onConfirm={remove}>
-              <Button variant="danger" size="md" icon={<Trash2 />}>删除</Button>
-            </InlineConfirm>
-          </>
+          <HeaderActions
+            actions={[
+              { key: 'edit', label: '编辑', icon: <Pencil />, to: `/workflows/${wf.id}/edit` },
+              // 未发布时"运行"无从跑起（后端 403），按钮禁用并说明原因；发布后才能运行
+              {
+                key: 'run', label: '运行', icon: <Play />, primary: !publishable, disabled: !wf.node_count || !wf.published_version,
+                title: wf.published_version ? undefined : '工作流还没发布，不能运行', to: `/workflows/${wf.id}/run`,
+              },
+              publishable && { key: 'publish', label: '发布', icon: <Rocket />, primary: true, onSelect: () => setShowPublish(true) },
+            ]}
+            more={[
+              { key: 'duplicate', label: '复制一份', icon: <Copy />, onSelect: duplicate },
+              { key: 'delete', label: '删除', icon: <Trash2 />, danger: true, confirm: `删除工作流「${wf.name}」？关联的定时任务会一并删除，无法恢复。`, onSelect: remove },
+            ]}
+          />
         )}
         tabs={wf ? [
           { key: 'overview', label: '概览', children: <WorkflowOverview workflow={wf} /> },

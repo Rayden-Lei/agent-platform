@@ -3,7 +3,8 @@ import { useAsyncData } from '../../hooks/useAsyncData'
 import ErrorState from '../common/ErrorState'
 import StatusTag from '../common/StatusTag'
 import StatCards from '../layout/StatCards'
-import { formatPercent } from '../../utils/format'
+import Panel from '../ui/Panel'
+import { formatNumber, formatPercent } from '../../utils/format'
 import { formatDuration } from '../../utils/time'
 
 // 智能体使用情况（docs/15 OP-07）：活跃 / 新增用户、会话轮数、满意度、首字耗时 + 按渠道运行拆分。
@@ -30,48 +31,30 @@ export default function AgentEngagementSection({ agentId, days }: Props) {
     { key: 'p95', title: 'P95 首字', value: formatDuration(data?.p95_first_token_ms) },
   ]
   const channels = data?.by_channel ?? []
+  const max = Math.max(1, ...channels.map((c) => c.total))
 
   return (
-    <div className="flex flex-col gap-3">
-      <h3 className="m-0 text-[13px] font-semibold text-foreground">使用情况</h3>
-      <StatCards items={items} loading={loading} cols={4} />
-      <section className="rounded-xl border border-border bg-card">
-        <div className="border-b border-border px-3.5 py-2.5">
-          <h3 className="m-0 text-[13px] font-semibold text-foreground">按渠道</h3>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[360px] border-collapse text-[13.5px]">
-            <thead className="bg-secondary">
-              <tr>
-                <th className="px-3 py-2 text-left text-[12.5px] font-medium text-muted-foreground">渠道</th>
-                <th className="px-3 py-2 text-right text-[12.5px] font-medium text-muted-foreground">运行</th>
-                <th className="px-3 py-2 text-right text-[12.5px] font-medium text-muted-foreground">成功</th>
-                <th className="px-3 py-2 text-right text-[12.5px] font-medium text-muted-foreground">成功率</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading && (
-                <tr className="border-t border-border">
-                  <td colSpan={4} className="px-3 py-6 text-center text-[12.5px] text-muted-foreground">加载中…</td>
-                </tr>
-              )}
-              {!loading && channels.length === 0 && (
-                <tr className="border-t border-border">
-                  <td colSpan={4} className="px-3 py-6 text-center text-[12.5px] text-muted-foreground">区间内没有运行</td>
-                </tr>
-              )}
-              {!loading && channels.map((c) => (
-                <tr key={c.source} className="border-t border-border">
-                  <td className="px-3 py-2.5"><StatusTag domain="runSource" value={c.source} /></td>
-                  <td className="px-3 py-2.5 text-right">{c.total}</td>
-                  <td className="px-3 py-2.5 text-right">{c.success}</td>
-                  <td className="px-3 py-2.5 text-right">{formatPercent(c.total ? c.success / c.total : null)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </div>
+    <>
+      <h3 className="m-0 mt-2 text-[13.5px] font-semibold text-foreground">使用情况</h3>
+      <StatCards items={items} loading={loading} cols={7} />
+      <Panel title="按渠道" flush>
+        {loading || channels.length === 0 ? (
+          <p className="m-0 py-6 text-center text-[13px] text-muted-foreground">{loading ? '加载中…' : '区间内没有运行'}</p>
+        ) : (
+          <ul className="m-0 list-none p-0 text-[13px]">
+            {channels.map((c) => (
+              <li key={c.source} className="flex h-11 items-center gap-4 border-b border-border px-4 last:border-0">
+                <span className="w-20 shrink-0"><StatusTag domain="runSource" value={c.source} /></span>
+                <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary" aria-hidden="true">
+                  <span className="block h-full rounded-full bg-primary" style={{ width: `${(c.total / max) * 100}%` }} />
+                </span>
+                <span className="w-16 shrink-0 text-right tabular-nums text-foreground">{formatNumber(c.total)} 次</span>
+                <span className="w-24 shrink-0 text-right tabular-nums text-muted-foreground">成功 {formatPercent(c.total ? c.success / c.total : null)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </>
   )
 }

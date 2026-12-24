@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { TriangleAlert } from 'lucide-react'
+import Notice from '../common/Notice'
 import Modal from '../ui/Modal'
 import Button from '../ui/Button'
 import PasswordFields, { type PasswordValues } from '../common/PasswordFields'
@@ -55,12 +55,7 @@ export default function ForcePasswordModal({ open, username, onSubmit, onLogout 
       }
     >
       <div className="flex flex-col gap-4">
-        <div className="flex items-start gap-2 rounded-lg border border-[rgba(217,119,6,.35)] bg-[rgba(217,119,6,.10)] px-3 py-2">
-          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-[#B45309]" />
-          <span className="text-[12.5px] leading-relaxed">
-            账号 {username ?? ''} 在用初始密码或刚被管理员重置过，改密之前其他功能都不可用；改完后其他设备上的登录会失效。
-          </span>
-        </div>
+        <Notice title={`账号 ${username ?? ''} 在用初始密码，或刚被管理员重置过`}>改密之前其他功能都不可用；改完后其他设备上的登录会失效。</Notice>
         <form onSubmit={(e) => { e.preventDefault(); submit() }}>
           <PasswordFields value={values} onChange={(patch) => setValues((s) => ({ ...s, ...patch }))} />
           {error && <p className="m-0 mt-3 text-[12.5px] text-destructive">{error}</p>}

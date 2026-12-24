@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Plug, ScrollText, Clock, LayoutDashboard, Database, FileText, History, KeyRound, Network, Bot, Settings, Users, Zap, Wrench, BookOpen, Blocks, Binary, Cpu, MessagesSquare } from 'lucide-react'
+import { MessageSquare, ScrollText, Clock, LayoutDashboard, Database, FileText, History, KeyRound, Network, Bot, Settings, Users, Zap, Wrench, BookOpen, Blocks, Binary, Cpu, MessagesSquare } from 'lucide-react'
 
 // 导航表：菜单项、分组、角色可见性与页面标题的唯一来源（docs/01 第 3 节权限矩阵、docs/17 §2 分组）。
 // 详情页（/agents/3）按路径前缀匹配到父菜单，标题显示父菜单名。
@@ -26,7 +26,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { key: '/', label: '工作台', icon: <LayoutDashboard />, group: 'overview' },
-  { key: '/chat', label: '对话', icon: <Plug />, group: 'chat' },
+  { key: '/chat', label: '对话', icon: <MessageSquare />, group: 'chat' },
   { key: '/agents', label: '智能体', icon: <Bot />, group: 'build', roles: ['admin', 'developer'] },
   { key: '/prompt-templates', label: '提示词模板', icon: <FileText />, group: 'build', roles: ['admin', 'developer'] },
   { key: '/knowledge-bases', label: '知识库', icon: <Database />, group: 'build', roles: ['admin', 'developer'] },
@@ -96,6 +96,14 @@ export function activeNavKey(pathname: string): string {
   if (EXTRA_TITLES[pathname]) return ''
   const match = NAV_ITEMS.filter((i) => i.key !== '/' && (pathname === i.key || pathname.startsWith(i.key + '/'))).sort((a, b) => b.key.length - a.key.length)[0]
   return match?.key ?? '/'
+}
+
+// 顶栏的位置提示："构建 / 智能体"。只有一项的组（工作台、对话）与页面同名，不重复写组名
+export function navTrail(pathname: string): string[] {
+  const item = NAV_ITEMS.find((i) => i.key === activeNavKey(pathname))
+  if (!item) return [navTitle(pathname)]
+  const group = NAV_GROUPS.find((g) => g.key === item.group)
+  return group && NAV_ITEMS.filter((i) => i.group === group.key).length > 1 ? [group.label, item.label] : [item.label]
 }
 
 export const navTitle = (pathname: string) => EXTRA_TITLES[pathname] ?? NAV_ITEMS.find((i) => i.key === activeNavKey(pathname))?.label ?? '工作台'

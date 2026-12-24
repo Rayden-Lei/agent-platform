@@ -1,12 +1,11 @@
-import type { ReactNode } from 'react'
 import { toast } from 'sonner'
-import { cn } from 'cn'
 import { Copy, FlaskConical } from 'lucide-react'
 import { getTool, type ToolProperty, type ToolRow } from '../../api'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
 import Badge from '../ui/Badge'
+import { InfoItem, InfoList } from '../ui/InfoList'
 import ErrorState from '../common/ErrorState'
 import ResourceLink from '../common/ResourceLink'
 import StatusTag from '../common/StatusTag'
@@ -27,16 +26,6 @@ function authText(tool: ToolRow) {
       {AUTH_LABEL[auth.type] ?? auth.type}{where}
       {auth.has_secret ? <Badge tone="success">凭据已配置</Badge> : <Badge tone="danger">缺少凭据</Badge>}
     </span>
-  )
-}
-
-// 详情字段：dl 里的两列定义列表，wide 占满一行（描述、请求这类长内容）
-function Cell({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) {
-  return (
-    <div className={cn('flex flex-col gap-0.5 bg-card px-3 py-2', wide && 'col-span-2')}>
-      <dt className="text-[12px] text-muted-foreground">{label}</dt>
-      <dd className="m-0 text-[13px]">{children}</dd>
-    </div>
   )
 }
 
@@ -63,13 +52,13 @@ export default function ToolDrawer({ tool, canManage, onClose, onTest, onEdit }:
     >
       {tool && (
         <div className="flex flex-col gap-4">
-          <dl className="m-0 grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-2">
-            <Cell label="类型"><StatusTag domain="toolType" value={tool.type} /></Cell>
-            <Cell label="状态"><StatusTag domain="enabled" value={tool.is_enabled} /></Cell>
-            <Cell label="描述" wide>{tool.description}</Cell>
+          <InfoList>
+            <InfoItem label="类型"><StatusTag domain="toolType" value={tool.type} /></InfoItem>
+            <InfoItem label="状态"><StatusTag domain="enabled" value={tool.is_enabled} /></InfoItem>
+            <InfoItem label="描述" wide>{tool.description}</InfoItem>
             {tool.type === 'mcp' && (
               <>
-                <Cell label="来源服务器" wide>
+                <InfoItem label="来源服务器" wide>
                   {tool.mcp_server_id && tool.mcp_server_name ? (
                     <span className="inline-flex items-center gap-1.5">
                       <ResourceLink type="mcp_server" id={tool.mcp_server_id} name={tool.mcp_server_name} showIcon />
@@ -78,22 +67,22 @@ export default function ToolDrawer({ tool, canManage, onClose, onTest, onEdit }:
                   ) : (
                     <Badge tone="danger">来源服务器已删除：该工具不会再被调用</Badge>
                   )}
-                </Cell>
-                <Cell label="远端工具名" wide>
+                </InfoItem>
+                <InfoItem label="远端工具名" wide>
                   <code className="break-all text-[12.5px]">{tool.remote_name || '-'}</code>
-                </Cell>
+                </InfoItem>
                 {(tool.config?.schema_notes as string[] | undefined)?.length ? (
-                  <Cell label="参数降级说明" wide>
+                  <InfoItem label="参数降级说明" wide>
                     <span className="flex flex-col gap-1">
                       {(tool.config.schema_notes as string[]).map((n) => <Badge key={n} tone="warning">{n}</Badge>)}
                     </span>
-                  </Cell>
+                  </InfoItem>
                 ) : null}
               </>
             )}
             {tool.type === 'http' && (
               <>
-                <Cell label="请求" wide>
+                <InfoItem label="请求" wide>
                   <span className="flex items-center gap-1.5">
                     <Badge tone="info">{(tool.config?.method || 'POST').toUpperCase()}</Badge>
                     <code className="min-w-0 break-all text-[12.5px]">{tool.config?.url || '-'}</code>
@@ -104,22 +93,22 @@ export default function ToolDrawer({ tool, canManage, onClose, onTest, onEdit }:
                       </Button>
                     )}
                   </span>
-                </Cell>
-                <Cell label="请求头" wide>
+                </InfoItem>
+                <InfoItem label="请求头" wide>
                   {headerNames.length ? (
                     <span className="flex flex-wrap gap-1">
                       {headerNames.map((h) => <Badge key={h}>{h}: {tool.config?.headers?.[h]}</Badge>)}
                     </span>
                   ) : <span className="text-muted-foreground">无</span>}
-                </Cell>
-                <Cell label="鉴权" wide>{authText(tool)}</Cell>
+                </InfoItem>
+                <InfoItem label="鉴权" wide>{authText(tool)}</InfoItem>
               </>
             )}
-            <Cell label="超时">{`${tool.timeout} 秒`}</Cell>
-            <Cell label="绑定智能体">{tool.agents_count}</Cell>
-            <Cell label="创建人">{tool.created_by_username || '-'}</Cell>
-            <Cell label="更新时间"><TimeCell value={tool.updated_at} /></Cell>
-          </dl>
+            <InfoItem label="超时">{`${tool.timeout} 秒`}</InfoItem>
+            <InfoItem label="绑定智能体">{tool.agents_count}</InfoItem>
+            <InfoItem label="创建人">{tool.created_by_username || '-'}</InfoItem>
+            <InfoItem label="更新时间"><TimeCell value={tool.updated_at} /></InfoItem>
+          </InfoList>
 
           {(tool.type === 'http' || tool.type === 'mcp') && (
             <div className="flex flex-col gap-2">

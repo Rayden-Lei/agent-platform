@@ -5,7 +5,7 @@ import Button from '../ui/Button'
 import InlineConfirm from '../ui/InlineConfirm'
 import type { MeInfo, ProfileInput } from '../../api'
 
-// 个人中心"基本资料"（docs/15 OP-03）：显示名、邮箱、手机号。用户名与角色只有管理员能改，这里只读。
+// 个人中心"基本资料"（docs/15 OP-03）：显示名、邮箱、手机号。用户名与角色只有管理员能改，页头已显示。
 // 手机号接口只给脱敏值：输入框留空表示不改，"清除"单独一个按钮；保存由页面注入。
 interface Props {
   me: MeInfo
@@ -45,12 +45,7 @@ export default function ProfileForm({ me, saving, onSave }: Props) {
   }
 
   return (
-    <form className="flex max-w-[420px] flex-col gap-3.5" onSubmit={submit}>
-      <div className="flex flex-col gap-1.5">
-        <Label>用户名</Label>
-        <p className="m-0 text-[13px] leading-9 text-foreground">{me.username}</p>
-      </div>
-
+    <form className="flex max-w-[520px] flex-col gap-3.5 rounded-xl border border-border bg-card p-4 shadow-[var(--shadow-card)]" onSubmit={submit}>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="profile-display-name">显示名</Label>
         <Input id="profile-display-name" value={values.display_name} maxLength={64} placeholder="不填则显示用户名" onChange={(e) => set('display_name', e.target.value)} />

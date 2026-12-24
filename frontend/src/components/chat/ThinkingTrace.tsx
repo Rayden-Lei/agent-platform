@@ -147,7 +147,7 @@ export default function ThinkingTrace({ citations, kbUnsearchable, tools, reason
           {/* 库坏了要看得见：回答里没有引用时，用户必须能区分"库里确实没内容"与"库当前检索不了"。
               只追加这一块，不改动引用卡片的既有展示。 */}
           {brokenKbs.map((kb) => (
-            <div key={kb.kb_id} className="flex flex-wrap items-baseline gap-x-1.5" style={{ color: '#B45309' }}>
+            <div key={kb.kb_id} className="flex flex-wrap items-baseline gap-x-1.5" style={{ color: 'var(--warning)' }}>
               <span>知识库「{kb.kb_name}」当前无法检索</span>
               <span className="text-[11.5px]" style={{ color: 'var(--fg-subtle)' }}>{kb.reason}</span>
             </div>

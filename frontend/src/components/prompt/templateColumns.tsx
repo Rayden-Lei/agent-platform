@@ -1,10 +1,9 @@
-import { Link } from 'react-router-dom'
+import { Pencil, Trash2 } from 'lucide-react'
 import type { PromptTemplateRow } from '../../api'
 import type { DataColumn } from '../table/DataTable'
+import RowActions from '../table/RowActions'
+import { CountCell, NameCell, UpdatedCell } from '../table/cells'
 import Badge from '../ui/Badge'
-import Button from '../ui/Button'
-import InlineConfirm from '../ui/InlineConfirm'
-import TimeCell from '../common/TimeCell'
 
 interface Options {
   onOpen: (t: PromptTemplateRow) => void
@@ -12,48 +11,35 @@ interface Options {
   onDelete: (t: PromptTemplateRow) => void
 }
 
+// 变量多的模板只露前几个，其余收成 +N：全部铺开会把行撑成三四行高
+const VISIBLE_VARIABLES = 3
+
 // 模板列表列定义：名称打开抽屉；变量列标出必填；智能体数可跳到按模板筛选的智能体列表。
 export function buildTemplateColumns({ onOpen, onEdit, onDelete }: Options): DataColumn<PromptTemplateRow>[] {
   return [
-    { key: 'id', header: 'ID', width: 64, sortable: true, cell: (r) => <span style={{ color: 'var(--fg-muted)' }}>{r.id}</span> },
+    { key: 'name', header: '名称', sortable: true, primary: true, minWidth: 280, cell: (r) => <NameCell name={r.name} onOpen={() => onOpen(r)} description={r.description} /> },
     {
-      key: 'name', header: '名称', sortable: true, primary: true, width: 190,
-      cell: (r) => (
-        <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(r) }} className="relative after:absolute after:-inset-y-1.5 after:content-[''] hover:underline text-left truncate" style={{ color: 'var(--fg)', fontWeight: 550 }}>
-          {r.name}
-        </button>
-      ),
-    },
-    { key: 'description', header: '描述', width: 240, hideOnMobile: true, cell: (r) => (r.description ? <span className="block truncate" style={{ color: 'var(--fg-muted)' }}>{r.description}</span> : <span style={{ color: 'var(--fg-subtle)' }}>-</span>) },
-    {
-      key: 'variables', header: '变量', width: 250, hideOnMobile: true,
+      key: 'variables', header: '变量', minWidth: 220, hideOnMobile: true,
       cell: (r) => (r.variables.length
         ? (
-          <span className="inline-flex items-center gap-1 flex-wrap">
-            {r.variables.map((v) => <Badge key={v.name} tone="neutral">{v.name}{v.required ? ' *' : ''}</Badge>)}
+          <span className="inline-flex items-center gap-1" title={r.variables.map((v) => v.name + (v.required ? '（必填）' : '')).join('、')}>
+            {r.variables.slice(0, VISIBLE_VARIABLES).map((v) => <Badge key={v.name} tone="neutral">{v.name}{v.required ? ' *' : ''}</Badge>)}
+            {r.variables.length > VISIBLE_VARIABLES && <span className="text-[12px] text-muted-foreground">+{r.variables.length - VISIBLE_VARIABLES}</span>}
           </span>
         )
-        : <span style={{ color: 'var(--fg-subtle)' }}>无</span>),
+        : <span className="text-muted-foreground">无</span>),
     },
-    { key: 'version', header: '版本', width: 76, sortable: true, hideOnMobile: true, cell: (r) => `v${r.version}` },
+    { key: 'version', header: '版本', width: 88, sortable: true, hideOnMobile: true, cell: (r) => <span className="tabular-nums">v{r.version}</span> },
+    { key: 'agents_count', header: '智能体', width: 78, align: 'right', hideOnMobile: true, cell: (r) => <CountCell count={r.agents_count} to={`/agents?prompt_template_id=${r.id}`} /> },
+    { key: 'updated_at', header: '更新', width: 112, sortable: true, hideOnMobile: true, cell: (r) => <UpdatedCell at={r.updated_at} by={r.created_by_username} /> },
     {
-      key: 'agents_count', header: '智能体', width: 80, align: 'right', hideOnMobile: true,
-      cell: (r) => (r.agents_count
-        ? <Link to={`/agents?prompt_template_id=${r.id}`} onClick={(e) => e.stopPropagation()} style={{ color: 'var(--accent)' }}>{r.agents_count}</Link>
-        : <span style={{ color: 'var(--fg-subtle)' }}>0</span>),
-    },
-    { key: 'created_by_username', header: '创建人', width: 96, hideOnMobile: true, cell: (r) => r.created_by_username || <span style={{ color: 'var(--fg-subtle)' }}>-</span> },
-    { key: 'updated_at', header: '更新时间', width: 168, sortable: true, hideOnMobile: true, cell: (r) => <TimeCell value={r.updated_at} /> },
-    {
-      key: 'actions', header: '操作', width: 150, pinRight: true,
+      key: 'actions', header: '操作', width: 126, pinRight: true,
       cell: (r) => (
-        <span className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          <Button size="sm" variant="secondary" onClick={() => onEdit(r)}>编辑</Button>
-          {/* 仍被智能体绑定时后端 409，提示里带绑定数 */}
-          <InlineConfirm message="确定删除？仍被智能体绑定时会被拒绝" danger onConfirm={() => onDelete(r)}>
-            <Button size="sm" variant="danger">删除</Button>
-          </InlineConfirm>
-        </span>
+        <RowActions
+          actions={[{ key: 'edit', label: '编辑', icon: <Pencil />, onSelect: () => onEdit(r) }]}
+          // 仍被智能体绑定时后端 409，提示里带绑定数
+          more={[{ key: 'delete', label: '删除', icon: <Trash2 />, danger: true, confirm: `删除模板「${r.name}」？仍被智能体绑定时会被拒绝。`, onSelect: () => onDelete(r) }]}
+        />
       ),
     },
   ]

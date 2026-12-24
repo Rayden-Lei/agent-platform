@@ -187,7 +187,7 @@ function EditorInner() {
   // 空态提示浮在画布上且不接收鼠标事件。fitView 只给已有工作流：它会排队到节点加载并测量后才执行；
   // 新建时开着它，拖进第一个节点画布会放大居中到这一个节点上
   const canvas = (
-    <div ref={canvasRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border bg-secondary">
+    <div ref={canvasRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border bg-[var(--bg-soft-2)]">
       <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
         onNodeClick={onNodeClick} onEdgeClick={onEdgeClick} onPaneClick={onPaneClick} onDrop={onDrop}
         onBeforeDelete={deletion.confirmDelete} onDelete={onDeleted}
@@ -195,7 +195,7 @@ function EditorInner() {
         defaultEdgeOptions={{ style: { stroke: 'var(--border-strong)', strokeWidth: 1.5 }, markerEnd: { type: 'arrowclosed', color: 'var(--border-strong)' } }}>
         <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} color="var(--border)" />
         <Controls />
-        {!isMobile && <MiniMap pannable zoomable nodeColor="var(--bg-soft)" maskColor="rgba(241,245,249,0.7)" />}
+        {!isMobile && <MiniMap pannable zoomable />}
       </ReactFlow>
       {nodes.length === 0 && (
         <div className="pointer-events-none absolute left-0 right-0 top-20 text-center text-[13px] text-muted-foreground">

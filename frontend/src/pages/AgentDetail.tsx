@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Copy, MessageSquare, Pencil, Rocket, Share2, Trash2 } from 'lucide-react'
+import { Copy, MessageSquare, Pencil, PowerOff, Rocket, Share2, Trash2 } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { deleteAgent, duplicateAgent, getAgent, listApiKeys, offlineAgent, publishAgent } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
@@ -13,6 +13,7 @@ import AgentKeysCard from '../components/publish/AgentKeysCard'
 import ApiKeyForm from '../components/admin/ApiKeyForm'
 import CreatedKeyModal from '../components/admin/CreatedKeyModal'
 import DetailPage from '../components/layout/DetailPage'
+import HeaderActions from '../components/layout/HeaderActions'
 import StatusTag from '../components/common/StatusTag'
 import ResourceLink from '../components/common/ResourceLink'
 import PublishModal from '../components/agents/PublishModal'
@@ -23,8 +24,6 @@ import AgentConversationsTab from '../components/agents/AgentConversationsTab'
 import AgentFeedbackTab from '../components/agents/AgentFeedbackTab'
 import RunsTable from '../components/runs/RunsTable'
 import Badge from '../components/ui/Badge'
-import Button from '../components/ui/Button'
-import InlineConfirm from '../components/ui/InlineConfirm'
 import { errorText } from '../utils/errors'
 import { formatDateTime } from '../utils/time'
 
@@ -95,34 +94,25 @@ export default function AgentDetail() {
         onRetry={() => reload()}
         backTo="/agents"
         extra={agent && (
-          <>
-            <Button variant="primary" size="md" disabled={agent.status !== 'published'} onClick={() => navigate(`/agents/${agent.id}/chat`)}>
-              <MessageSquare className="size-3.5" />对话
-            </Button>
-            <Button variant="secondary" size="md" onClick={() => navigate('?tab=channels')}>
-              <Share2 className="size-3.5" />分享
-            </Button>
-            {(agent.status !== 'published' || agent.has_unpublished_changes) && (
-              <Button variant="secondary" size="md" onClick={() => setPublishOpen(true)}>
-                <Rocket className="size-3.5" />{agent.status === 'offline' && !agent.has_unpublished_changes ? '重新上线' : '发布'}
-              </Button>
-            )}
-            {agent.status === 'published' && (
-              <InlineConfirm message="下线后对话、API Key 与工作流都不能再调用它，重新发布即恢复。确定下线？" confirmLabel="下线" danger onConfirm={takeOffline}>
-                <Button variant="secondary" size="md">下线</Button>
-              </InlineConfirm>
-            )}
-            <Button variant="secondary" size="md" onClick={() => navigate(`/agents/${agent.id}/edit`)}>
-              <Pencil className="size-3.5" />编辑
-            </Button>
-            {/* 复制：只复制草稿配置，副本是草稿态（AG-13）。请求中禁用，防连点复制出多份 */}
-            <Button variant="secondary" size="md" disabled={duplicating} onClick={duplicate}>
-              <Copy className="size-3.5" />复制
-            </Button>
-            <InlineConfirm message="确定删除？会话、消息与运行记录会一并删除" danger onConfirm={remove}>
-              <Button variant="danger" size="md"><Trash2 className="size-3.5" />删除</Button>
-            </InlineConfirm>
-          </>
+          <HeaderActions
+            actions={[
+              { key: 'edit', label: '编辑', icon: <Pencil />, to: `/agents/${agent.id}/edit` },
+              // 已发布且没有改动时最常做的是去对话；还没发布或草稿有改动时，该做的是发布
+              agent.status === 'published' && { key: 'chat', label: '对话', icon: <MessageSquare />, primary: !agent.has_unpublished_changes, to: `/agents/${agent.id}/chat` },
+              (agent.status !== 'published' || agent.has_unpublished_changes) && {
+                key: 'publish', label: agent.status === 'offline' && !agent.has_unpublished_changes ? '重新上线' : '发布', icon: <Rocket />, primary: true, onSelect: () => setPublishOpen(true),
+              },
+            ]}
+            more={[
+              { key: 'share', label: '分享与接入', icon: <Share2 />, to: '?tab=channels' },
+              // 复制只复制草稿配置，副本是草稿态（AG-13）。请求中禁用，防连点复制出多份
+              { key: 'duplicate', label: duplicating ? '复制中…' : '复制一份', icon: <Copy />, disabled: duplicating, onSelect: duplicate },
+              agent.status === 'published' && {
+                key: 'offline', label: '下线', icon: <PowerOff />, danger: true, confirm: `下线「${agent.name}」？对话、API Key 与工作流都不能再调用它，重新发布即恢复。`, onSelect: takeOffline,
+              },
+              { key: 'delete', label: '删除', icon: <Trash2 />, danger: true, confirm: `删除智能体「${agent.name}」？会话、消息与运行记录会一并删除，无法恢复。`, onSelect: remove },
+            ]}
+          />
         )}
         tabs={agent ? [
           { key: 'overview', label: '概览', children: <AgentOverview agent={agent} /> },

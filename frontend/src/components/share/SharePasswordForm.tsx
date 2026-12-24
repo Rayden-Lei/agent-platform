@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Lock } from 'lucide-react'
-import { Alert, AlertDescription } from '@/components/shadcn/alert'
+import Notice from '../common/Notice'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
 import Button from '../ui/Button'
@@ -35,9 +35,7 @@ export default function SharePasswordForm({ agentName, error, submitting, onSubm
         <p className="mb-3 mt-1.5 text-[12.5px] leading-relaxed text-muted-foreground">请输入分享者提供的访问密码</p>
 
         {error && (
-          <Alert variant="destructive" className="mb-3">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <Notice tone="error" className="mb-3" title={error} />
         )}
 
         <form className="flex flex-col gap-3" onSubmit={submit}>

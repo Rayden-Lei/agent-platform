@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Plug, Clock, Database, FileText, History, KeyRound, Network, Bot, Users, Zap, Wrench, BookOpen, Blocks, MessagesSquare } from 'lucide-react'
+import { MessageSquare, Clock, Database, FileText, History, KeyRound, Network, Bot, Users, Zap, Wrench, BookOpen, Blocks, MessagesSquare } from 'lucide-react'
 
 // 资源注册表：关联跳转的唯一来源。详情页型资源跳 /xxx/:id；抽屉型资源跳列表页并带 ?open=:id 自动打开抽屉；
 // 会话跳对话页。审计日志的 resource 字段也按此映射成链接。
@@ -18,7 +18,7 @@ export const RESOURCES: Record<ResourceType, ResourceMeta> = {
   workflow: { label: '工作流', list: '/workflows', link: (id) => `/workflows/${id}`, icon: <Network /> },
   kb: { label: '知识库', list: '/knowledge-bases', link: (id) => `/knowledge-bases/${id}`, icon: <Database /> },
   run: { label: '运行记录', list: '/runs', link: (id) => `/runs/${id}`, icon: <History /> },
-  conversation: { label: '会话', list: '/chat', link: (id) => `/chat?conversation=${id}`, icon: <Plug /> },
+  conversation: { label: '会话', list: '/chat', link: (id) => `/chat?conversation=${id}`, icon: <MessageSquare /> },
   conversation_log: { label: '对话日志', list: '/conversation-logs', link: (id) => `/conversation-logs?open=${id}`, icon: <MessagesSquare /> },
   model: { label: '模型', list: '/models', link: (id) => `/models?open=${id}`, icon: <Zap /> },
   tool: { label: '工具', list: '/tools', link: (id) => `/tools?open=${id}`, icon: <Wrench /> },

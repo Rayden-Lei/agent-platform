@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Plug, Plus } from 'lucide-react'
+import { Blocks, Plus } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import {
   batchMcpServers, deleteMcpServer, disableAllMcpTools, enableAllMcpTools, getMcpServer, listMcpServers,
@@ -154,7 +154,7 @@ export default function McpServers() {
     <ListPage
       header={
         <PageHeader
-          icon={<Plug />}
+          icon={<Blocks />}
           title="MCP 连接器"
           description="登记外部 MCP server，把它的工具同步进平台。只支持 HTTP / SSE 传输；同步出的工具默认停用，需要人工启用后才对模型可见。"
           extra={<Button variant="primary" size="md" icon={<Plus />} onClick={openCreate}>新增服务器</Button>}

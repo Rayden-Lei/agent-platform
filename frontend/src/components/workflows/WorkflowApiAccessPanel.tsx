@@ -1,5 +1,5 @@
 import { Copy } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/shadcn/alert'
+import Notice from '../common/Notice'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import type { WorkflowParameters } from '../../api'
 import { copyText } from '../../utils/clipboard'
@@ -38,15 +38,10 @@ export default function WorkflowApiAccessPanel({ workflow, baseUrl, baseUrlConfi
 
       <div className="flex flex-col gap-3 p-3.5">
         {!published ? (
-          <Alert className="border-border-strong">
-            <AlertTitle>发布后才能调用：工作流还没有线上版本，现在按示例调用会返回 403「工作流未发布」</AlertTitle>
-            <AlertDescription>先在上方点"发布"，把当前草稿上线；接口示例与入参声明都按线上版本生成。</AlertDescription>
-          </Alert>
+          <Notice title="发布后才能调用：工作流还没有线上版本，现在按示例调用会返回 403「工作流未发布」">先在上方点"发布"，把当前草稿上线；接口示例与入参声明都按线上版本生成。</Notice>
         ) : (
           <>
-            <Alert className="border-border-strong">
-              <AlertDescription>API Key 只在服务端调用，不要放进浏览器、小程序或 App；Key 只能调用授权给它的工作流，且只能查询、取消、续跑本 Key 发起的运行</AlertDescription>
-            </Alert>
+            <Notice tone="info" title="API Key 只在服务端调用，不要放进浏览器、小程序或 App">Key 只能调用授权给它的工作流，且只能查询、取消、续跑本 Key 发起的运行。</Notice>
 
             <dl className="m-0 grid grid-cols-1 gap-y-2 rounded-lg border border-border p-3">
               <div className="flex flex-wrap items-center gap-2">

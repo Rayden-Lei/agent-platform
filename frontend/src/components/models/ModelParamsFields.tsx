@@ -22,8 +22,9 @@ const FIELDS = [
 export default function ModelParamsFields({ value, onChange, inherited }: Props) {
   const hint = (key: 'temperature' | 'top_p' | 'max_tokens') => {
     const v = inherited?.[key]
-    if (v !== undefined && v !== null) return `继承模型默认 ${v}`
-    return inherited ? '继承模型默认（未设置）' : '厂商默认'
+    // 三列并排时每个输入框只有一百来像素，占位文字要短；"留空继承模型默认"的说明在字段下方
+    if (v !== undefined && v !== null) return `默认 ${v}`
+    return inherited ? '模型默认' : '厂商默认'
   }
 
   // 留空即 undefined：提交时 compactParams 会把它去掉，表示"继承上一层"而不是显式 null

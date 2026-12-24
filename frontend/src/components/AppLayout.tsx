@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react'
+import { Fragment, Suspense, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ChevronDown, ChevronLeft, LogOut, Menu, User } from 'lucide-react'
 import { Outlet, useNavigate, useLocation } from 'react-router-dom'
@@ -8,7 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useAuth } from '../store/auth'
 import { useUnsaved } from '../store/unsaved'
 import { useTheme } from '../store/theme'
-import { mobileBackFallback, navTitle } from '../constants/nav'
+import { mobileBackFallback, navTitle, navTrail } from '../constants/nav'
 import { roleLabel } from '../constants/status'
 import SideNav from './layout/SideNav'
 import MobileNav from './layout/MobileNav'
@@ -41,6 +41,7 @@ export default function AppLayout() {
   const solidBg = glass ? 'transparent' : 'var(--bg-elev)'
   // 手机顶栏左侧给返回还是菜单：非空即返回，值为没有站内历史时的落点
   const backFallback = mobileBackFallback(location.pathname)
+  const trail = navTrail(location.pathname)
 
   // 视口宽度变化时切换移动端形态
   useEffect(() => {
@@ -105,7 +106,7 @@ export default function AppLayout() {
         {/* 顶栏 */}
         <header
           className="relative flex shrink-0 items-center"
-          style={{ height: 56, background: solidBg, borderWidth: '0 0 1px 0', borderStyle: 'solid', borderColor: 'var(--border)' }}
+          style={{ height: 52, background: solidBg, borderWidth: '0 0 1px 0', borderStyle: 'solid', borderColor: 'var(--border)' }}
         >
           <GlassSurface enabled={glass} />
           <div className="relative flex w-full items-center justify-between gap-3 px-4 sm:px-5">
@@ -124,9 +125,19 @@ export default function AppLayout() {
                 <Menu className="size-4" />
               </Button>
             ))}
-            <span className="truncate text-[15px] font-semibold" style={{ color: 'var(--fg)' }}>
-              {navTitle(location.pathname)}
-            </span>
+            {/* 桌面页面自己有大标题，顶栏只给小字位置；手机页面标题常被收起，顶栏就是标题 */}
+            {isMobile ? (
+              <span className="truncate text-[15px] font-semibold text-foreground">{navTitle(location.pathname)}</span>
+            ) : (
+              <span className="flex items-center gap-1.5 truncate text-[13px] text-muted-foreground">
+                {trail.map((label, i) => (
+                  <Fragment key={label}>
+                    {i > 0 && <span className="opacity-50" aria-hidden="true">/</span>}
+                    <span className={i === trail.length - 1 ? 'text-foreground' : undefined}>{label}</span>
+                  </Fragment>
+                ))}
+              </span>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">

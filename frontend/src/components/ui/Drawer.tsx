@@ -41,7 +41,8 @@ export default function Drawer({ open, title, description, onClose, footer, extr
           </div>
         </SheetHeader>
 
-        <div className={cn('min-h-0 flex-1 overflow-y-auto px-5 py-4', bodyClassName)}>
+        {/* 默认字号 13px：不写的话没包文字类的链接、列表会用浏览器的 16px，比标题还大 */}
+        <div className={cn('min-h-0 flex-1 overflow-y-auto px-5 py-4 text-[13px]', bodyClassName)}>
           {children}
         </div>
 

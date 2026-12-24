@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react'
 import { Copy, FileCode2 } from 'lucide-react'
 import { toast } from 'sonner'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
 import Badge from '../ui/Badge'
+import { InfoItem, InfoList } from '../ui/InfoList'
 import TimeCell from '../common/TimeCell'
 import { previewSkill, type SkillPreview, type SkillRow } from '../../api'
 import { errorText } from '../../utils/errors'
@@ -53,7 +54,6 @@ export default function SkillDrawer({ skill, onClose, onEdit }: Props) {
       title={skill.display_name}
       description={'v' + skill.version + ' · ' + (skill.always_on ? '常驻（正文每轮进提示词）' : '按需加载（模型调 load_skill 取正文）')}
       extra={<Button size="sm" variant="secondary" onClick={() => onEdit(skill)}>编辑</Button>}
-      footer={<Button variant="primary" size="md" onClick={onClose}>关闭</Button>}
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -63,18 +63,18 @@ export default function SkillDrawer({ skill, onClose, onEdit }: Props) {
           {resources.length > 0 && <Badge tone="info">{resources.length + ' 个附带资源'}</Badge>}
         </div>
 
-        <div className="flex flex-col gap-2 rounded-lg border border-border px-3 py-2.5">
-          <Field label="name">
+        <InfoList>
+          <InfoItem label="标识" wide>
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <code className="truncate" style={{ fontFamily: '"SF Mono",Consolas,monospace', fontSize: 12 }}>{skill.name}</code>
               <button type="button" onClick={copyName} className="rounded p-0.5 text-muted-foreground hover:bg-accent" aria-label="复制 name">
                 <Copy className="size-3.5" />
               </button>
             </span>
-          </Field>
-          <Field label="描述">{skill.description}</Field>
+          </InfoItem>
+          <InfoItem label="描述" wide>{skill.description}</InfoItem>
           {(skill.agents?.length ?? 0) > 0 && (
-            <Field label="被绑定">
+            <InfoItem label="被这些智能体绑定" wide>
               <span className="flex flex-wrap gap-1">
                 {skill.agents!.map((a) => (
                   <span key={a.id} className="rounded bg-[var(--bg-soft)] px-1.5 py-0.5 text-[11.5px]">
@@ -83,12 +83,12 @@ export default function SkillDrawer({ skill, onClose, onEdit }: Props) {
                   </span>
                 ))}
               </span>
-            </Field>
+            </InfoItem>
           )}
-          <Field label="创建人">{skill.created_by_username || (skill.created_by ? '#' + skill.created_by : '-')}</Field>
-          <Field label="创建时间"><TimeCell value={skill.created_at} /></Field>
-          <Field label="更新时间"><TimeCell value={skill.updated_at} /></Field>
-        </div>
+          <InfoItem label="创建人">{skill.created_by_username || (skill.created_by ? '#' + skill.created_by : '-')}</InfoItem>
+          <InfoItem label="创建时间"><TimeCell value={skill.created_at} /></InfoItem>
+          <InfoItem label="更新时间"><TimeCell value={skill.updated_at} /></InfoItem>
+        </InfoList>
 
         {resources.length > 0 && (
           <div className="flex flex-col gap-1.5">
@@ -163,15 +163,5 @@ export default function SkillDrawer({ skill, onClose, onEdit }: Props) {
         </div>
       </div>
     </Drawer>
-  )
-}
-
-// 详情里的一行「标签 : 值」，标签定宽保证多行对齐，行高与列表页一致（不留大间距）
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex items-start gap-3 text-[13px]">
-      <span className="w-[68px] shrink-0 text-[12px]" style={{ color: 'var(--fg-muted)' }}>{label}</span>
-      <span className="min-w-0 flex-1 break-words">{children}</span>
-    </div>
   )
 }
