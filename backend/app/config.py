@@ -127,6 +127,11 @@ class Settings(BaseSettings):
     RERANK_MIN_SCORE: float = 0.02
     RERANK_GAP_RATIO: float = 0.02
     CHAT_TITLE_MAX_LEN: int = 30
+    # 首轮回答结束后让模型起一个会话标题（docs/15 CH-20）。默认关：每个新会话多一次模型调用，本机单 GPU 的模型会和下一轮抢算力。
+    # 页面「系统设置 - 系统参数」可以直接开关，不用重启；这里是没在页面上改过时的默认值
+    CHAT_AUTO_TITLE_ENABLED: bool = False
+    # 追问建议（docs/15 CH-16，按智能体开）最多等模型这么多秒：等久了使用者已经开始打字，再冒出来只会打扰
+    CHAT_SUGGESTIONS_TIMEOUT_SECONDS: int = 15
     # 工作流 checkpointer 的连接池（docs/15 WF-12）。psycopg3 直连，与 SQLAlchemy 的 psycopg2 池分开：
     # 工作流执行线程最坏情况是"每个同时运行的工作流各占一个连接"，上限要挡住这个并发，不能按请求量拍。
     # 15 是折中：连云端共享库时一个进程多开 15 个连接会挤占 max_connections；超时给 10 秒，pool 耗尽要尽快暴露成失败，

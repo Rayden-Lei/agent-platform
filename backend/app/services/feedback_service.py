@@ -31,19 +31,10 @@ def _normalize_reasons(rating: str, reasons: list[str] | None) -> list[str]:
     return normalized
 
 
-def _owned_message(db: Session, conversation_id: int, message_id: int, caller: conversation_service.Caller) -> Message:
-    """会话归属 + 消息属于该会话；任一不满足都 404，不暴露别的消息是否存在。"""
-    conv = conversation_service.get_owned_conversation(db, conversation_id, caller)
-    message = db.get(Message, message_id)
-    if message is None or message.conversation_id != conv.id:
-        raise BizError(404, "消息不存在")
-    return message
-
-
 def upsert_feedback(db: Session, conversation_id: int, message_id: int, caller: conversation_service.Caller, rating: str,
                      reasons: list[str] | None = None, comment: str | None = None) -> dict:
     """提交 / 修改一条反馈（幂等 upsert）：只能评助手消息，评用户消息 400。"""
-    message = _owned_message(db, conversation_id, message_id, caller)
+    message = conversation_service.get_owned_message(db, conversation_id, message_id, caller)
     if message.role != "assistant":
         raise BizError(400, "只能评价助手的回答")
     if comment is not None and len(comment) > COMMENT_MAX_LENGTH:
@@ -65,7 +56,7 @@ def upsert_feedback(db: Session, conversation_id: int, message_id: int, caller: 
 
 def delete_feedback(db: Session, conversation_id: int, message_id: int, caller: conversation_service.Caller) -> None:
     """清除一条反馈：没有也返回成功（幂等），消息不属于该会话仍是 404。"""
-    _owned_message(db, conversation_id, message_id, caller)
+    conversation_service.get_owned_message(db, conversation_id, message_id, caller)
     db.query(MessageFeedback).filter(MessageFeedback.message_id == message_id).delete()
     db.commit()
 

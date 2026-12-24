@@ -61,19 +61,20 @@ export const getSystemStatus = () => get<SystemStatus>('/system/status')
 
 // ===== 运行时可调参数（docs/04 4.14）：页面上改、立刻生效，不用改 .env 重启 =====
 export interface SystemSettingGroup { key: string; label: string; description: string }
+export type SystemSettingValue = number | string | boolean | null
 export interface SystemSettingItem {
   key: string
   label: string
   description: string
   group: string
   unit: string
-  kind: 'int' | 'float' | 'str' | 'secret'
+  kind: 'int' | 'float' | 'bool' | 'str' | 'secret'
   step: number
   min: number
   max: number
   placeholder: string
-  default: number | string | null  // .env / 后端默认值；secret 类恒为 null（不回显）
-  value: number | string | null    // 当前生效值；secret 类恒为 null（只给 masked / configured）
+  default: SystemSettingValue  // .env / 后端默认值；secret 类恒为 null（不回显）
+  value: SystemSettingValue    // 当前生效值；secret 类恒为 null（只给 masked / configured）
   source: 'default' | 'db'  // db = 页面改过，default = 用的还是 .env 默认
   updated_at: string | null
   updated_by: string | null
@@ -85,5 +86,5 @@ export interface SystemSettings { groups: SystemSettingGroup[]; items: SystemSet
 export const getSystemSettings = () => get<SystemSettings>('/system/settings')
 // 值传 null 表示恢复默认（删掉库里的覆盖）；文本类传字符串，空串同 null。
 // 越界或未知键整批 400，不会只改一半
-export const updateSystemSettings = (values: Record<string, number | string | null>) =>
+export const updateSystemSettings = (values: Record<string, SystemSettingValue>) =>
   put<SystemSettings>('/system/settings', { values })

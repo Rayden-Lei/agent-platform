@@ -16,7 +16,7 @@ from tests.fakes import AnswerModel
 
 OPENING = "你好，我是**差旅助手**，可以帮你查标准、算报销。"
 QUESTIONS = ["一线城市住宿标准是多少？", "怎么提交报销？", "机票能订商务舱吗？"]
-UNSET = {"opening_statement": "", "starter_questions": [], "allow_attachments": False, "history_messages": None, "max_tool_iterations": None}
+UNSET = {"opening_statement": "", "starter_questions": [], "allow_attachments": False, "history_messages": None, "max_tool_iterations": None, "suggested_questions": False}
 
 
 def _config(**changes) -> dict:

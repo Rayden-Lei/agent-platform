@@ -29,6 +29,7 @@ SOURCE_DB = "db"
 KIND_INT = "int"
 KIND_FLOAT = "float"
 KIND_STR = "str"
+KIND_BOOL = "bool"
 # 密钥类：可以写、可以改，但**读不回来**。list_settings 只给 configured 与掩码，
 # 明文只活在 _values() 里供内部调用（security.md 第三节：密钥不能落到能被读回的接口上）。
 KIND_SECRET = "secret"
@@ -38,6 +39,7 @@ CACHE_TTL_SECONDS = 5.0
 GROUPS = {
     "ingest": {"key": "ingest", "label": "文档导入", "description": "对下一篇开始处理的文档生效，处理中的文档不受影响"},
     "retrieval": {"key": "retrieval", "label": "检索与重排", "description": "对之后的每次检索生效（最多 5 秒延迟）"},
+    "chat": {"key": "chat", "label": "对话", "description": "对之后的每次对话生效（最多 5 秒延迟）"},
 }
 
 
@@ -99,6 +101,12 @@ SPECS: dict = {
         "rerank_timeout", "重排超时",
         "重排服务调用超时秒数，超时退回词法重排并在系统状态里报降级。",
         "retrieval", "RERANK_TIMEOUT", 1, 60, unit="秒"),
+    # ---- 对话 ----
+    "chat_auto_title_enabled": SettingSpec(
+        "chat_auto_title_enabled", "自动起会话标题",
+        "第一轮回答结束后，用模型起一个简短标题，代替“首句前 30 字”。每个新会话多一次模型调用；"
+        "优先用系统默认的任务模型。使用者自己改过的标题不会被覆盖。",
+        "chat", "CHAT_AUTO_TITLE_ENABLED", kind=KIND_BOOL),
 }
 
 # 进程内缓存：{key: 值}，供检索热路径使用
@@ -132,6 +140,8 @@ def _coerce(spec: SettingSpec, raw):
         if raw is None:
             return ""
         return str(raw).strip()[:512]
+    if spec.kind == KIND_BOOL:
+        return raw if isinstance(raw, bool) else bool(getattr(settings, spec.default_attr))
     try:
         value = float(raw)
     except (TypeError, ValueError):
@@ -256,6 +266,11 @@ def update_settings(db: Session, user, values: dict) -> dict:
                 raise BizError(400, f"{spec.label} 不能超过 512 字符")
             # 空串 = 清掉覆盖、回到 .env 默认，与传 null 同义（前端清空输入框走这里）
             changes[key] = text or None
+            continue
+        if spec.kind == KIND_BOOL:
+            if not isinstance(raw, bool):
+                raise BizError(400, f"{spec.label} 只能是开或关")
+            changes[key] = raw
             continue
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             raise BizError(400, f"{spec.label} 必须是数字")

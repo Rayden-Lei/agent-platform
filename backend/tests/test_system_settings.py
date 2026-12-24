@@ -68,7 +68,7 @@ def _items(client, headers) -> dict:
 
 def test_list_returns_spec_and_default_source(client, auth_headers):
     body = client.get(PATH, headers=auth_headers).json()
-    assert {g["key"] for g in body["groups"]} == {"ingest", "retrieval"}
+    assert {g["key"] for g in body["groups"]} == {"ingest", "retrieval", "chat"}
     items = {i["key"]: i for i in body["items"]}
     assert set(items) == set(settings_service.SPECS)
     concurrency = items["ingest_embed_concurrency"]

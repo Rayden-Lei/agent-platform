@@ -1,6 +1,6 @@
 import type { AgentInput } from './agents'
 import client, { clearLoginAndRedirect } from './client'
-import { batchAction, del, downloadFile, get, put, type Page, type PageQuery } from './core'
+import { batchAction, del, downloadFile, get, post, put, type Page, type PageQuery } from './core'
 
 // ===== 会话与消息（docs/04 4.6）=====
 export interface ConversationRow {
@@ -11,6 +11,8 @@ export interface ConversationRow {
   target_id: number | null // 归属对象（智能体 / 模型 / 工作流）的 ID
   target_name: string | null // 归属对象当时的名字；对象删除后仍保留，列表里不至于只剩一个数字
   title: string | null
+  // 标题从哪来（docs/15 CH-20）：auto 首句截断 / model 首轮回答后由模型起的 / user 使用者改过。访客专用结构没有这一项
+  title_source?: 'auto' | 'model' | 'user'
   summary: string | null // 更早消息的持久化摘要，用于排查模型"记错上下文"
   last_message_preview?: string | null // 最后一条消息的纯文本预览（列表行展示用，超长已由后端截断）
   // 置顶（列表接口新增，服务端已把置顶排在最前）。可选：分享访客页的会话是访客专用结构，
@@ -44,6 +46,7 @@ export interface MessageRow {
   feedback?: MessageFeedback | null
   status: MessageStatus
   error: string | null
+  suggested_questions: string[] // 这条回答的追问建议（docs/15 CH-16），没生成过也是空数组
   // 被重新生成 / 编辑替换掉的时间。对话页只拿到有效消息（恒为 null），管理面对话日志才会有非空的
   superseded_at: string | null
   created_at: string
@@ -69,6 +72,9 @@ export const saveMessageFeedback = (conversationId: number, messageId: number, d
   put<MessageFeedback>(`/conversations/${conversationId}/messages/${messageId}/feedback`, data)
 export const clearMessageFeedback = (conversationId: number, messageId: number) =>
   del(`/conversations/${conversationId}/messages/${messageId}/feedback`)
+// 追问建议（docs/15 CH-16）：服务端要等模型几秒；signal 断开时服务端会一并取消那次模型调用
+export const suggestQuestions = (conversationId: number, messageId: number, signal: AbortSignal) =>
+  post<{ items: string[] }>(`/conversations/${conversationId}/messages/${messageId}/suggested-questions`, undefined, { signal })
 
 // ===== 对话附件（docs/15 CH-13）：先上传拿 id，发消息时带 attachment_ids =====
 export const getAttachmentPolicy = () => get<AttachmentPolicy>('/chat/attachments/policy')
@@ -141,9 +147,18 @@ export interface ChatStreamHandlers {
   onError?: (message: string, evt: { message_id?: number; user_message_id?: number; interrupted: boolean }) => void
   onPrompt?: (prompt: PromptInfo) => void // 仅调试
   onTrace?: (step: TraceStep) => void // 仅调试
-  // 流结束：回传会话 id、本轮运行记录 id（可跳到运行详情）、回答与问题的消息 id 与用量；调试不带会话与消息 id，多带 metrics
-  // fallback_from_model_id 非空 = 主模型当时不可用，这一轮由备用模型回答（docs/15 RS-03）
-  onDone?: (evt: { conversation_id?: number; run_id?: number; message_id?: number; user_message_id?: number; usage?: ChatTokenUsage; metrics?: DebugMetrics; fallback_from_model_id?: number }) => void
+  onDone?: (evt: ChatDone) => void
+}
+// 流结束：回传会话 id、本轮运行记录 id（可跳到运行详情）、回答与问题的消息 id 与用量；调试不带会话与消息 id，多带 metrics
+export interface ChatDone {
+  conversation_id?: number
+  run_id?: number
+  message_id?: number
+  user_message_id?: number
+  usage?: ChatTokenUsage
+  metrics?: DebugMetrics
+  fallback_from_model_id?: number // 非空 = 主模型当时不可用，这一轮由备用模型回答（docs/15 RS-03）
+  title_pending?: boolean // 服务端正在后台给这个会话起标题，过几秒来取（docs/15 CH-20）
 }
 
 // 只对智能体对话、模型对话与分享访客生效（docs/15 CH-06，2026-12-14 起），两者互斥、都必须带 conversation_id、不能与 client_message_id 同用：
@@ -293,7 +308,8 @@ export async function streamSse(url: string, body: ChatPayload | DebugChatPayloa
         case 'done':
           // 流结束：回传会话 id、运行 id 与 usage，新会话的 id 在此首次出现
           handlers.onDone?.({ conversation_id: evt.conversation_id, run_id: evt.run_id, message_id: evt.message_id,
-            user_message_id: evt.user_message_id ?? undefined, usage: evt.usage, metrics: evt.metrics, fallback_from_model_id: evt.fallback_from_model_id })
+            user_message_id: evt.user_message_id ?? undefined, usage: evt.usage, metrics: evt.metrics, fallback_from_model_id: evt.fallback_from_model_id,
+            title_pending: evt.title_pending })
           if (evt.conversation_id) newCid = evt.conversation_id
           break
       }

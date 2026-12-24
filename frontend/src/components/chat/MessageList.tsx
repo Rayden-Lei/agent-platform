@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown } from 'lucide-react'
 import AssistantMessage from './AssistantMessage'
+import SuggestedQuestions from './SuggestedQuestions'
 import UserMessage from './UserMessage'
 import ErrorBoundary from '../common/ErrorBoundary'
 import type { ChatCapabilities, FeedbackPayload, Msg } from './types'
@@ -31,6 +32,8 @@ interface Props {
   onClearFeedback?: (msg: Msg) => void
   /** 正在提交反馈的消息 id：只禁用这几条的赞 / 踩，别的回答不受影响 */
   feedbackPendingIds?: ReadonlySet<number>
+  /** 点了最后一条回答下面的追问建议（docs/15 CH-16）；不传就不显示建议 */
+  onPickSuggestion?: (question: string) => void
   /** 工作台版：助手回答直接排版（不套气泡卡片）、用户消息改用浅底气泡、阅读列收窄到 760px */
   plain?: boolean
 }
@@ -38,7 +41,7 @@ interface Props {
 // 距底部多少像素内算"还贴着底"：留一点余量，不然滚轮一格就掉出吸附
 const STICK_THRESHOLD = 48
 
-export default function MessageList({ messages, sending, isMobile, loading, emptyHint, capabilities, agentName, plain, onShowDetails, onRegenerate, onEdit, maxLength, onFeedback, onClearFeedback, feedbackPendingIds }: Props) {
+export default function MessageList({ messages, sending, isMobile, loading, emptyHint, capabilities, agentName, plain, onShowDetails, onRegenerate, onEdit, maxLength, onFeedback, onClearFeedback, feedbackPendingIds, onPickSuggestion }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   // 是否跟随底部；用户手动上滚后置 false，回到底部附近恢复
   const stickRef = useRef(true)
@@ -187,6 +190,9 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
                     speechId={m.id ?? -(i + 1)}
                   />
                 </ErrorBoundary>
+                {onPickSuggestion && !sending && i === messages.length - 1 && !!m.suggestions?.length && (
+                  <SuggestedQuestions questions={m.suggestions} onPick={onPickSuggestion} />
+                )}
               </div>
             )
           })}

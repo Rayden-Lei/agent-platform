@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { listLlmCalls, type LlmCallRow } from '../../api'
+import { LLM_PURPOSE_LABEL } from '../../constants/llmPurpose'
 import { errorText } from '../../utils/errors'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
@@ -61,7 +62,7 @@ export default function RunLlmCalls({ runId }: Props) {
                 {r.status === 'success' ? '成功' : '失败'}
               </Badge>
               <span className="text-[12.5px] font-medium">{r.model_name || '-'}</span>
-              <span className="text-[11.5px] text-muted-foreground">{r.purpose}</span>
+              <span className="text-[11.5px] text-muted-foreground">{LLM_PURPOSE_LABEL[r.purpose] || r.purpose}</span>
               <span className="text-[11.5px] tabular-nums text-muted-foreground">
                 {r.prompt_tokens} / {r.completion_tokens} token · {(r.duration_ms / 1000).toFixed(1)}s
               </span>

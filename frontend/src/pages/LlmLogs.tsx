@@ -23,16 +23,12 @@ import { InfoItem, InfoList } from '../components/ui/InfoList'
 import TimeCell from '../components/common/TimeCell'
 import type { DataColumn } from '../components/table/DataTable'
 import { CodeCell, StackCell } from '../components/table/cells'
+import { LLM_PURPOSE_LABEL } from '../constants/llmPurpose'
 import { errorText } from '../utils/errors'
 import { formatDuration } from '../utils/time'
 
 type Filters = { q?: string; status?: string; purpose?: string }
 const DEFAULTS: Filters = { q: undefined, status: undefined, purpose: undefined }
-
-const PURPOSE_LABEL: Record<string, string> = {
-  chat: '对话', workflow: '工作流', debug: '调试', summary: '摘要',
-  rewrite: '检索改写', probe: '连通测试', embedding: '向量化',
-}
 
 // 模型调用日志：每次请求的**完整报文**。
 // 为什么需要它：调用链只记"回答多少字、用了哪些工具"，排查"模型为什么这么答"
@@ -57,7 +53,7 @@ export default function LlmLogs() {
   const columns = useMemo<DataColumn<LlmCallRow>[]>(() => [
     {
       key: 'model_name', header: '模型', minWidth: 180, primary: true,
-      cell: (r) => <StackCell sub={PURPOSE_LABEL[r.purpose] || r.purpose}><span className="font-medium" title={r.model_name}>{r.model_name || '-'}</span></StackCell>,
+      cell: (r) => <StackCell sub={LLM_PURPOSE_LABEL[r.purpose] || r.purpose}><span className="font-medium" title={r.model_name}>{r.model_name || '-'}</span></StackCell>,
     },
     {
       key: 'status', header: '状态', width: 110,
@@ -125,7 +121,7 @@ export default function LlmLogs() {
             <SelectTrigger size="sm" className="h-8 w-[110px] text-[13px]" aria-label="用途"><SelectValue placeholder="用途" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">全部用途</SelectItem>
-              {Object.entries(PURPOSE_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+              {Object.entries(LLM_PURPOSE_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
             </SelectContent>
           </Select>
         </FilterBar>
@@ -158,7 +154,7 @@ function CallDetailDrawer({ call, onClose }: { call: LlmCallDetail | null; onClo
   return (
     <Drawer open={!!call} onClose={onClose} width={960}
       title={`调用 #${call.id} · ${call.model_name || '未知模型'}`}
-      description={PURPOSE_LABEL[call.purpose] || call.purpose}
+      description={LLM_PURPOSE_LABEL[call.purpose] || call.purpose}
     >
       <div className="flex flex-col gap-4">
         <InfoList cols={3}>

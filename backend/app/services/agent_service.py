@@ -176,9 +176,11 @@ def agent_ids_using_models(db: Session, model_ids: set) -> dict[int, set]:
 
 
 def _dialog_profile(chat_config: dict | None, api_key: ApiKey | None) -> dict:
-    """可对话智能体资料里与对话侧配置有关的部分：开场白两项 + 能否上传文件。
+    """可对话智能体资料里与对话侧配置有关的部分：开场白两项 + 能否上传文件 + 有没有追问建议。
     API Key 请求恒为不能上传（附件只对登录用户开放，docs/15 CH-13），免得对接方照着这个标志去调一个必被拒的接口。"""
-    return {**public_opening(chat_config), "allow_attachments": api_key is None and normalize_chat_config(chat_config)["allow_attachments"]}
+    config = normalize_chat_config(chat_config)
+    return {**public_opening(chat_config), "allow_attachments": api_key is None and config["allow_attachments"],
+            "suggested_questions": config["suggested_questions"]}
 
 
 def list_available_agents(db: Session, params: PageParams, q: str | None = None, api_key: ApiKey | None = None) -> dict:

@@ -1,8 +1,9 @@
 import { Info, RotateCcw } from 'lucide-react'
 import { Input } from '@/components/shadcn/input'
 import { Skeleton } from '@/components/shadcn/skeleton'
+import { Switch } from '@/components/shadcn/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/tooltip'
-import type { SystemSettingItem, SystemSettings } from '../../api'
+import type { SystemSettingItem, SystemSettings, SystemSettingValue } from '../../api'
 import ErrorState from '../common/ErrorState'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
@@ -11,26 +12,29 @@ import Button from '../ui/Button'
 // 草稿态与已保存值分开，改动先落 draft、点保存才提交；null 表示"恢复默认"（删掉库里的覆盖，回到 .env）。
 // 2026-12-08：从"每项一张纵向大卡片"改成分组内的参数列表：参数 / 当前值 / 说明 / 操作四列，
 // 行高收到一行输入控件的高度，一屏能扫完全部参数；窄屏（< xl）退化为标签、控件、说明依次堆叠。
-type Draft = Record<string, number | string | null>
+type Draft = Record<string, SystemSettingValue>
+
+const shownDefault = (item: SystemSettingItem) => (typeof item.default === 'boolean' ? (item.default ? '开启' : '关闭') : item.default)
 
 // 桌面列表的列宽：表头与数据行共用同一套，保证列纵向对齐。
 // 操作列固定 96px：恢复默认按钮只在"页面改过 / 待保存"的行出现，固定宽度避免各行说明列宽跳动。
 const ROW_GRID = 'xl:grid xl:grid-cols-[180px_320px_minmax(0,1fr)_96px] xl:items-center xl:gap-x-4'
 
 // 参数一行：参数名（含来源 / 待保存徽章）、输入控件与范围、参数用途说明、恢复默认。
-// 按 kind 分三种控件：int/float 用数字框并按范围夹取；str 用文本框；
+// 按 kind 分四种控件：int/float 用数字框并按范围夹取；bool 用开关；str 用文本框；
 // secret 用密码框——值永远读不回来（后端只给 masked），所以"已配置"时显示掩码占位，
 // 输入新值即覆盖，留空保存即清除。
 function SettingRow({ item, draft, canEdit, onEdit }: {
   item: SystemSettingItem
   draft: Draft
   canEdit: boolean
-  onEdit: (item: SystemSettingItem, value: number | string | null) => void
+  onEdit: (item: SystemSettingItem, value: SystemSettingValue) => void
 }) {
   const pending = item.key in draft
   const value = pending ? draft[item.key] : item.value
   const isSecret = item.kind === 'secret'
   const isText = item.kind === 'str' || isSecret
+  const isBool = item.kind === 'bool'
   const shown = value === null ? item.default : value
   const clamp = () => {
     if (isText || typeof shown !== 'number') return
@@ -46,14 +50,19 @@ function SettingRow({ item, draft, canEdit, onEdit }: {
             <TooltipTrigger asChild>
               <span><Badge tone="info">已调整</Badge></span>
             </TooltipTrigger>
-            <TooltipContent>{`${item.updated_by || '未知'} 于 ${item.updated_at?.slice(0, 19).replace('T', ' ')} 改的，默认值 ${item.default}`}</TooltipContent>
+            <TooltipContent>{`${item.updated_by || '未知'} 于 ${item.updated_at?.slice(0, 19).replace('T', ' ')} 改的，默认值 ${shownDefault(item)}`}</TooltipContent>
           </Tooltip>
         )}
         {pending && <Badge tone="warning">{draft[item.key] === null ? '待恢复默认' : '待保存'}</Badge>}
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-2 xl:mt-0">
-        {isText ? (
+        {isBool ? (
+          <>
+            <Switch checked={shown === true} disabled={!canEdit} aria-label={item.label} onCheckedChange={(on) => onEdit(item, on)} />
+            <span className="text-[12.5px] text-muted-foreground">{shown === true ? '开启' : '关闭'}，默认{shownDefault(item)}</span>
+          </>
+        ) : isText ? (
           <Input
             type={isSecret ? 'password' : 'text'}
             // secret 的值读不回来：已配置时输入框留空，用 placeholder 显示掩码，
@@ -82,7 +91,7 @@ function SettingRow({ item, draft, canEdit, onEdit }: {
           />
         )}
         {item.unit && <span className="text-[12.5px] text-muted-foreground">{item.unit}</span>}
-        {!isText && <span className="whitespace-nowrap text-[12px] text-muted-foreground">范围 {item.min}～{item.max}，默认 {item.default}</span>}
+        {!isText && !isBool && <span className="whitespace-nowrap text-[12px] text-muted-foreground">范围 {item.min}～{item.max}，默认 {item.default}</span>}
         {isSecret && !pending && item.configured && (
           <Badge tone="success">已配置</Badge>
         )}
@@ -131,7 +140,7 @@ interface Props {
   error: string | null
   draft: Draft
   canEdit: boolean
-  onEdit: (item: SystemSettingItem, value: number | string | null) => void
+  onEdit: (item: SystemSettingItem, value: SystemSettingValue) => void
   onRetry: () => void
 }
 

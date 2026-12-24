@@ -28,6 +28,7 @@ def normalize_chat_config(value: dict | None) -> dict:
         "allow_attachments": bool(raw.get("allow_attachments")),
         "history_messages": raw.get("history_messages"),  # 空 = 跟随全局；0 是有效值，不能用 or 兜
         "max_tool_iterations": raw.get("max_tool_iterations"),
+        "suggested_questions": bool(raw.get("suggested_questions")),
     }
 
 

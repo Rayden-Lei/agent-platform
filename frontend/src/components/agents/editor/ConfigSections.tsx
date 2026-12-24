@@ -212,7 +212,7 @@ export function toFormValues(a: AgentDetail) {
 export function toPayload(values: Record<string, unknown>): AgentInput {
   const {
     use_template: useTemplate, opening_statement: opening, starter_questions: questions, allow_attachments: allowAttachments,
-    history_messages: historyMessages, max_tool_iterations: maxToolIterations, ...rest
+    history_messages: historyMessages, max_tool_iterations: maxToolIterations, suggested_questions: suggestedQuestions, ...rest
   } = values
   const chatConfig: AgentChatConfig = {
     opening_statement: ((opening as string | undefined) ?? '').trim(),
@@ -220,6 +220,7 @@ export function toPayload(values: Record<string, unknown>): AgentInput {
     allow_attachments: !!allowAttachments,
     history_messages: (historyMessages as number | null | undefined) ?? null,
     max_tool_iterations: (maxToolIterations as number | null | undefined) ?? null,
+    suggested_questions: !!suggestedQuestions,
   }
   const base = { ...rest, chat_config: chatConfig } as unknown as AgentInput
   const payload: AgentInput = useTemplate

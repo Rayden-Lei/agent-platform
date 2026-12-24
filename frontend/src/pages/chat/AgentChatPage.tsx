@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { MessagesSquare } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import Button from '../../components/ui/Button'
@@ -10,7 +10,9 @@ import { useAttachmentDraft } from '../../components/chat/useAttachmentDraft'
 import { useChatStream } from '../../components/chat/useChatStream'
 import { useConversationActions } from '../../components/chat/useConversationActions'
 import { useMessageFeedback } from '../../components/chat/useMessageFeedback'
+import { useSuggestions } from '../../components/chat/useSuggestions'
 import { useConversations } from '../../hooks/useConversations'
+import { useTitleWatch } from '../../hooks/useTitleWatch'
 import { useConversationMessages } from '../../components/chat/useConversationMessages'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useQueryState } from '../../hooks/useQueryState'
@@ -44,6 +46,8 @@ export default function AgentChatPage() {
 
   const list = useConversations({ kind: 'agent', targetId: agentId, enabled: Number.isFinite(agentId) })
   const { messages, setMessages, loading, adopt } = useConversationMessages(conversationId)
+  const watchTitle = useTitleWatch(list.replace)
+  const { request: requestSuggestions, cancel: cancelSuggestions } = useSuggestions(setMessages)
 
   const transport = useMemo<ChatTransport | undefined>(
     () => (agent ? (payload, handlers, signal) => chatAgentStream(agentId, payload, handlers, signal) : undefined),
@@ -54,7 +58,14 @@ export default function AgentChatPage() {
     conversationId,
     // 先 adopt 再写地址栏：新会话的消息已经在内存里，id 变化时不要清空重拉
     onConversationCreated: (id) => { adopt(id); setQuery({ conversation: String(id) }); list.reload() },
+    onAnswered: (evt) => {
+      if (!evt.conversation_id) return
+      if (evt.title_pending) watchTitle(evt.conversation_id)
+      if (agent?.suggested_questions && evt.message_id) void requestSuggestions(evt.conversation_id, evt.message_id)
+    },
   })
+  // 又发了新消息：上一条回答的追问建议不用再等了
+  useEffect(() => { if (stream.sending) cancelSuggestions() }, [stream.sending, cancelSuggestions])
 
   const attachments = useAttachmentDraft(agentId, !!agent?.allow_attachments)
 
@@ -169,6 +180,7 @@ export default function AgentChatPage() {
       attachments={attachments}
       onSend={stream.send} onStop={stream.stop} onRegenerate={stream.regenerate} onEdit={stream.edit}
       onFeedback={feedback.submit} onClearFeedback={feedback.clear} feedbackPendingIds={feedback.pendingIds}
+      onPickSuggestion={agent?.suggested_questions ? (question) => stream.send(question) : undefined}
     />
   )
 

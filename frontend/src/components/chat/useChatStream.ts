@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { toast } from "sonner"
-import type { ChatAttachment, ChatPayload, ChatTransport } from '../../api'
+import type { ChatAttachment, ChatDone, ChatPayload, ChatTransport } from '../../api'
 import type { Msg } from './types'
 
 // 对话发送的状态机：追加占位消息 → SSE 流式 patch 最后一条 assistant → 结束后回传会话 id；支持停止、重新生成与编辑重答。
@@ -9,13 +9,15 @@ interface Options {
   transport?: ChatTransport
   conversationId: number | null
   onConversationCreated: (id: number) => void
+  /** 正常答完一轮：回答已落库，页面据此去取追问建议、新标题（docs/15 CH-16、CH-20） */
+  onAnswered?: (evt: ChatDone) => void
 }
 
 // 一次发送的三种形态（docs/15 CH-06）：普通发送；重新生成最后一轮（服务端不新增问题、旧回答打失效标记）；
 // 编辑某个问题后重答（服务端把它和之后的消息打失效标记、落一条新问题）
 type SendMode = { kind: 'send'; attachments?: ChatAttachment[] } | { kind: 'regenerate' } | { kind: 'edit'; messageId: number }
 
-export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React.SetStateAction<Msg[]>>, { transport, conversationId, onConversationCreated }: Options) {
+export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React.SetStateAction<Msg[]>>, { transport, conversationId, onConversationCreated, onAnswered }: Options) {
   const [sending, setSending] = useState(false)
   // 当前流式请求的 AbortController："停止"按钮通过它中断整个 SSE 流
   const abortRef = useRef<AbortController | null>(null)
@@ -125,6 +127,7 @@ export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React
             last.byFallback = evt.fallback_from_model_id != null
           })
           setQuestionId(evt.user_message_id)
+          onAnswered?.(evt)
         },
       }, controller.signal)
       handOverConversation(newCid)

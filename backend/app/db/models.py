@@ -388,7 +388,7 @@ class Conversation(Base, TimestampMixin):
     end_user: Mapped[str | None] = mapped_column(String(64), nullable=True)  # Key 背后的终端用户标识（调用方传），或分享公开模式的访客 id；不传为空
     share_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("agent_shares.id", ondelete="CASCADE"), nullable=True)  # channel=share 时的分享链接
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # 标题来源（docs/15 CH-11）：auto = 建会话时自动取首句；user = 用户在对话页改过，之后自动起标题不覆盖
+    # 标题来源（docs/15 CH-11、CH-20）：auto = 建会话时自动取首句；model = 首轮回答后由模型起的；user = 用户在对话页改过，之后不再自动改
     title_source: Mapped[str] = mapped_column(String(16), nullable=False, default="auto", server_default="auto")
     # 置顶时间（docs/15 CH-11）：非空即置顶，列表按它倒序排在最前；取消置顶置空
     pinned_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
@@ -426,6 +426,8 @@ class Message(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="complete", server_default="complete")
     # failed 时给使用者看的错误文案（chat_runner.public_error 脱敏后的，不含堆栈与内部地址）；内部原因只在 runs.error
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 追问建议（docs/15 CH-16）：NULL = 还没生成过，[] = 生成过但没有合适的。存在这里，刷新与重复请求都不再调一次模型
+    suggested_questions: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False, index=True)
 
 
@@ -718,7 +720,7 @@ class LlmCall(Base):
     run_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
     model_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
     model_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
-    # 调用方：chat / workflow / debug / summary / rewrite / probe / embedding
+    # 调用方：chat / workflow / debug / summary / rewrite / title（起会话标题）/ suggest（追问建议）/ probe / embedding
     purpose: Mapped[str] = mapped_column(String(24), nullable=False, default="chat", index=True)
     # 实际请求地址（完整 URL，含 base_url 与路径）——
     # 排查"配错 base_url""打到了哪个上游"全靠它

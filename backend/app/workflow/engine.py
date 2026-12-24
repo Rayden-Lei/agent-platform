@@ -23,7 +23,7 @@ from app.core.exceptions import BizError
 from app.db.models import ModelConfig, RunNode, Tool
 from app.db.session import SessionLocal
 from app.model_gateway import breaker
-from app.model_gateway.gateway import ModelCall, build_llm, guarded_invoke, log_switch
+from app.model_gateway.gateway import ModelCall, build_llm, guarded_invoke, log_switch, usage_of
 from app.rag.retriever import retrieve
 from app.runtime import sandbox
 from app.runtime.agent_config import resolve_live_config, usable_model
@@ -364,23 +364,6 @@ def _make_agent_node(config: dict, run_id: int, node_id: str, role: str | None =
     return run
 
 
-def _usage_of(message: Any) -> dict:
-    """从一次模型返回里取 token 用量，统一成 {prompt_tokens, completion_tokens, total_tokens}。
-
-    取不到就返回空字典（例如打桩的模型、某些厂商不回 usage）：宁可不记，也不编一个 0 出来
-    —— 0 会被当成"确实没花 token"，而缺失能被看出来是没采集到。
-    """
-    um = getattr(message, "usage_metadata", None) or getattr(message, "response_metadata", {}).get("token_usage")
-    if not um:
-        return {}
-    prompt = int(um.get("input_tokens") or um.get("prompt_tokens") or 0)
-    completion = int(um.get("output_tokens") or um.get("completion_tokens") or 0)
-    total = int(um.get("total_tokens") or 0) or prompt + completion
-    if not (prompt or completion or total):
-        return {}
-    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
-
-
 class _FirstReply(BaseCallbackHandler):
     """记住模型有没有成功返回过一次。工具循环里第一次返回之后工具可能已经执行，这时再换模型重来会把工具又执行一遍。"""
 
@@ -416,7 +399,7 @@ def _call_agent_model(db, live, call: ModelCall, skills: list, messages: list, r
         return _invoke_with_tools(db, live, call.model, call.llm, skills, messages, run_id, first_reply)
     # 经熔断包装：打开期直接抛 503，节点按失败收尾，错误文本含"熔断中"
     resp = guarded_invoke(call.model, call.llm, messages, purpose="workflow", run_id=run_id)
-    return resp.content, _usage_of(resp)
+    return resp.content, usage_of(resp)
 
 
 class _ToolLoop:
@@ -454,7 +437,7 @@ def _invoke_with_tools(db, live, model, llm, skills: list, messages: list, run_i
     replies = [m for m in result["messages"] if isinstance(m, AIMessage)]
     usage: dict = {}
     for reply in replies:
-        for key, value in _usage_of(reply).items():
+        for key, value in usage_of(reply).items():
             usage[key] = usage.get(key, 0) + value
     return (replies[-1].content if replies else ""), usage
 

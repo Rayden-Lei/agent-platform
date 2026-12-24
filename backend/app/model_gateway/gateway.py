@@ -3,6 +3,7 @@
 集中处理 API Key 解密、base_url 归一化、流式开关与调用参数合并（模型默认 ← 智能体覆盖），
 上层（对话、工作流 agent 节点、连通测试）只面对 ChatOpenAI 实例与三个 guarded_* 包装。
 """
+import asyncio
 import logging
 import threading
 from collections import OrderedDict
@@ -168,11 +169,30 @@ def guarded_invoke(model: ModelConfig, llm, input_value, *, purpose: str = "chat
     return resp
 
 
+def usage_of(message: Any) -> dict:
+    """从一次模型返回里取 token 用量，统一成 {prompt_tokens, completion_tokens, total_tokens}。
+
+    取不到就返回空字典（例如打桩的模型、某些厂商不回 usage）：宁可不记，也不编一个 0 出来
+    —— 0 会被当成"确实没花 token"，而缺失能被看出来是没采集到。
+    """
+    um = getattr(message, "usage_metadata", None) or getattr(message, "response_metadata", {}).get("token_usage")
+    if not um:
+        return {}
+    prompt = int(um.get("input_tokens") or um.get("prompt_tokens") or 0)
+    completion = int(um.get("output_tokens") or um.get("completion_tokens") or 0)
+    total = int(um.get("total_tokens") or 0) or prompt + completion
+    if not (prompt or completion or total):
+        return {}
+    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
+
+
 async def guarded_ainvoke(model: ModelConfig, llm, input_value, *, probe: bool = False,
                          purpose: str = "probe", run_id: int | None = None):
     """异步调用 + 熔断。probe=True 跳过打开期判定（连通测试用作人工恢复手段），结果照常记录。
 
     同样绑采集器：非流式调用（摘要、检索改写、连通测试）的请求与响应也要留全貌。
+    被取消（追问建议等到一半来了新消息，docs/15 CH-16）不是上游的错，不计入熔断。
+    调用日志：还没收到响应就取消的在这里注明；已经开始吐字的由传输层按收到的部分记，与点"停止"同一口径。
     """
     if not probe:
         breaker.before_call(model.id, model.name)
@@ -181,6 +201,10 @@ async def guarded_ainvoke(model: ModelConfig, llm, input_value, *, probe: bool =
     token = llm_log.bind(recorder) if recorder is not None else None
     try:
         resp = await llm.ainvoke(input_value)
+    except asyncio.CancelledError:
+        if recorder is not None:
+            recorder.finish(status="error", error="调用方已取消，没有等到结果")
+        raise
     except Exception as e:
         breaker.record_failure(model.id, model.name, e)
         if recorder is not None:

@@ -24,7 +24,7 @@ def list_calls(
     sort: SortParams = Depends(sort_params),
     run_id: int | None = Query(None, description="只看某次运行"),
     model_id: int | None = Query(None),
-    purpose: Literal["chat", "workflow", "debug", "summary", "rewrite", "probe", "embedding"] | None = Query(None),
+    purpose: Literal["chat", "workflow", "debug", "summary", "rewrite", "title", "suggest", "probe", "embedding"] | None = Query(None),
     status: Literal["success", "error"] | None = Query(None),
     q: str | None = Query(None, max_length=128, description="地址 / 模型名 / 错误信息模糊匹配"),
     start: datetime | None = Query(None, description="起始时间（含），必须带时区"),

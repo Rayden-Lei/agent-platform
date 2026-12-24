@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { RefreshCw, Save, Settings } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
-import { getSystemSettings, updateSystemSettings, type SystemSettingItem } from '../api'
+import { getSystemSettings, updateSystemSettings, type SystemSettingItem, type SystemSettingValue } from '../api'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { useQueryState } from '../hooks/useQueryState'
 import { useAuth } from '../store/auth'
@@ -51,7 +51,7 @@ export default function SystemSettings() {
   const changed = useMemo(() => Object.keys(draft), [draft])
   useEffect(() => { setDirty(changed.length > 0); return () => setDirty(false) }, [changed.length, setDirty])
 
-  const edit = (item: SystemSettingItem, value: number | string | null) => {
+  const edit = (item: SystemSettingItem, value: SystemSettingValue) => {
     setDraft((prev) => {
       const next = { ...prev }
       const restoring = value === null
@@ -75,7 +75,7 @@ export default function SystemSettings() {
     setSaving(true)
     try {
       await updateSystemSettings(draft)
-      toast.success('已保存，导入参数对下一篇文档生效，检索参数几秒内生效')
+      toast.success('已保存，导入参数对下一篇文档生效，其余几秒内生效')
       setDraft({})
       reload(true)
     } catch (e) { toast.error(errorText(e, '保存失败')) } finally { setSaving(false) }
@@ -86,7 +86,7 @@ export default function SystemSettings() {
       title={tab === 'params' ? '系统参数' : tab === 'status' ? '系统状态' : '通知'}
       icon={<Settings />}
       description={tab === 'params'
-        ? '导入、检索与内置工具的运行参数，改完立刻生效，不用改配置文件重启后端。模型地址与密钥仍在服务端配置文件里。'
+        ? '导入、检索与对话的运行参数，改完立刻生效，不用改配置文件重启后端。模型地址与密钥仍在服务端配置文件里。'
         : tab === 'status'
           ? '当前正在降级的能力、依赖的连通性与调度器注册情况。打开本页签时取一次，需要最新数据点刷新。'
           : '把站内告警同时推送到飞书 / 钉钉 / 企业微信或自定义 Webhook。新告警（含超过静默期重新打开）推送一次，静默期内的重复只累加次数。'}

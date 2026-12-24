@@ -1,7 +1,7 @@
 import type { AgentConfigValues } from './ConfigSections'
 import { OptionalNumberField, Section, SwitchField } from './SectionParts'
 
-// 装配页「对话设置」（docs/15 AG-08、CH-13）：带几条历史、一轮最多调几次工具、能不能上传文件。
+// 装配页「对话设置」（docs/15 AG-08、CH-13、CH-16）：带几条历史、一轮最多调几次工具、能不能上传文件、要不要追问建议。
 // 取值范围与后端 schemas.ChatConfig 一致；数字留空 = 跟随全局
 export const HISTORY_MAX = 50
 export const TOOL_ROUNDS_MAX = 10
@@ -41,6 +41,13 @@ export default function ChatSettingsSection({ values, errors, onChange }: Props)
         hint="在对话里上传文档、表格后就着内容提问。只对登录用户开放，API Key 与分享链接的访客不能上传。"
         checked={values.allow_attachments}
         onChange={(allow_attachments) => onChange({ allow_attachments })}
+      />
+      <SwitchField
+        id="agent-suggestions"
+        label="回答后给出追问建议"
+        hint="答完后给最多 3 个可以接着问的问题，点一下就发送。每轮多一次模型调用，费用计入这个智能体；分享链接的访客看不到。"
+        checked={values.suggested_questions}
+        onChange={(suggested_questions) => onChange({ suggested_questions })}
       />
     </Section>
   )

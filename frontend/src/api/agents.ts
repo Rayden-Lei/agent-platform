@@ -7,13 +7,15 @@ import type { ModelParams } from './models'
 export type AgentStatus = 'draft' | 'published' | 'offline' // 从未发布 / 线上可用 / 有线上版本但已下线
 // 对话侧配置（docs/15 AG-06）：开场白（Markdown）与开场问题只在新会话首屏展示，不写进消息、不发给模型；没配是空串与空数组。
 // allow_attachments：登录用户能否在对话里上传文件（docs/15 CH-13），默认关。
-// history_messages / max_tool_iterations：带几条历史、一轮最多调几次工具（docs/15 AG-08），null = 跟随全局
+// history_messages / max_tool_iterations：带几条历史、一轮最多调几次工具（docs/15 AG-08），null = 跟随全局。
+// suggested_questions：回答后要不要给追问建议（docs/15 CH-16），默认关
 export interface AgentChatConfig {
   opening_statement: string
   starter_questions: string[]
   allow_attachments: boolean
   history_messages: number | null
   max_tool_iterations: number | null
+  suggested_questions: boolean
 }
 export interface AgentRow {
   id: number
@@ -88,6 +90,7 @@ export interface AgentBrief {
   opening_statement: string | null
   starter_questions: string[]
   allow_attachments: boolean // 对话里能否上传文件（docs/15 CH-13）
+  suggested_questions: boolean // 答完后能否再要几个追问建议（docs/15 CH-16）
   published_at: string | null
 }
 export interface AgentVersionRow {

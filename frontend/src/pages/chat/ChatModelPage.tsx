@@ -10,6 +10,7 @@ import { useChatStream } from '../../components/chat/useChatStream'
 import { useConversationActions } from '../../components/chat/useConversationActions'
 import { useMessageFeedback } from '../../components/chat/useMessageFeedback'
 import { useConversations } from '../../hooks/useConversations'
+import { useTitleWatch } from '../../hooks/useTitleWatch'
 import { useConversationMessages } from '../../components/chat/useConversationMessages'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useQueryState } from '../../hooks/useQueryState'
@@ -47,6 +48,7 @@ export default function ChatModelPage() {
 
   const list = useConversations({ kind: 'model', targetId: modelId, enabled: !!modelId })
   const { messages, setMessages, loading, adopt } = useConversationMessages(conversationId)
+  const watchTitle = useTitleWatch(list.replace)
 
   const transport = useMemo<ChatTransport | undefined>(
     () => (modelId ? (payload, handlers, signal) => chatModelStream(modelId, payload, handlers, signal) : undefined),
@@ -57,6 +59,7 @@ export default function ChatModelPage() {
     conversationId,
     // 先 adopt 再写地址栏：新会话的消息已经在内存里，id 变化时不要清空重拉
     onConversationCreated: (id) => { adopt(id); setQuery({ conversation: String(id) }); list.reload() },
+    onAnswered: (evt) => { if (evt.title_pending && evt.conversation_id) watchTitle(evt.conversation_id) },
   })
 
   const newConversation = () => { setQuery({ conversation: undefined }); setMessages([]) }

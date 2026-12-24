@@ -26,7 +26,7 @@ from app.db.models import Run, User
 from app.db.session import SessionLocal
 from app.model_gateway.gateway import ModelCall, astream_with_fallback
 from app.runtime.fallback import record_model_switch
-from app.services import chat_service, run_service
+from app.services import chat_extras, chat_service, run_service
 from app.services.chat_events import EventStream, StreamState, apply_event
 from app.services.middleware import RoundGuardMiddleware, ToolRoundsExceeded, TraceMiddleware, apply_system_prompt, chain_hooks
 from app.workflow import cancel as run_cancel
@@ -291,6 +291,17 @@ def _switch_info(ctx: chat_service.ChatContext) -> dict:
     return {"model_id": ctx.model.id, "fallback_from_model_id": ctx.fallback_from_model_id}
 
 
+def _title_info(db, conversation_id: int, model_id: int, run_id: int, answer: str) -> dict:
+    """done 里的 title_pending（docs/15 CH-20）：正在后台起标题时才有这个键，前端据此过几秒来取新标题。
+    回答已经落库、运行记录已收尾，这一步出错只记日志，不能把答完的一轮改记成失败。"""
+    try:
+        return {"title_pending": True} if chat_extras.schedule_title(db, conversation_id, model_id, run_id, answer) else {}
+    except Exception:
+        db.rollback()
+        logger.warning("安排自动标题失败 conversation_id=%s", conversation_id, exc_info=True)
+        return {}
+
+
 def _cancelled_event(events: EventStream, state: StreamState, user_message_id: int | None = None) -> dict:
     """运行记录页取消了这一轮（run_service.cancel_run）时告诉还连着的客户端。落库不在这里做：
     调用方保持 finished=False，由 finally 里的中断收尾补上已生成的部分，与使用者自己点停止走同一条路。"""
@@ -352,8 +363,9 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
             await run_in_threadpool(chat_service.finalize_run, db, turn.run_id, "success", content=state.content, usage=usage)
             finished = True
             logger.info("对话完成 run_id=%s 首字节 %sms 总 %dms", turn.run_id, state.first_token_ms if state.first_token_ms is not None else "-", int((time.perf_counter() - started) * 1000))
+            title_info = await run_in_threadpool(_title_info, db, turn.conversation_id, ctx.model.id, turn.run_id, state.content)
             done = events.emit("done", message_id=assistant_msg.id, run_id=turn.run_id, conversation_id=turn.conversation_id,
-                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id, **_switch_info(ctx))
+                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id, **_switch_info(ctx), **title_info)
             apply_event(state, done)
             yield done
             if ctx.summary_pending:
@@ -434,8 +446,9 @@ async def stream_model(turn: ModelTurn) -> AsyncGenerator[dict, None]:
                                                     usage, [], turn.run_id, reasoning=state.reasoning)
             await run_in_threadpool(chat_service.finalize_run, db, turn.run_id, "success", content=state.content, usage=usage)
             finished = True
+            title_info = await run_in_threadpool(_title_info, db, turn.conversation_id, ctx.model.id, turn.run_id, state.content)
             done = events.emit("done", message_id=assistant_msg.id, run_id=turn.run_id, conversation_id=turn.conversation_id,
-                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id)
+                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id, **title_info)
             apply_event(state, done)
             yield done
         except run_cancel.RunCancelled:

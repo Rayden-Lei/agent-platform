@@ -173,7 +173,7 @@ def open_turn(db: Session, caller: Caller, kind: str, target_id: int, message: s
     if attachments:
         input_data = {**input_data, "attachments": attachments}
     if conversation is None:
-        title = message.strip()[:settings.CHAT_TITLE_MAX_LEN] or "新对话"  # 标题取首条消息开头
+        title = message.strip()[:settings.CHAT_TITLE_MAX_LEN] or "新对话"  # 先取首条消息开头；开了自动标题时，首轮答完由 chat_extras 换成概括性的
         conversation = Conversation(kind=kind, user_id=caller.user_id, title=title, channel=caller.channel,
                                     api_key_id=caller.api_key_id, end_user=caller.end_user, share_id=caller.share_id,
                                     **{TARGET_COLUMN[kind]: target_id})

@@ -211,7 +211,7 @@ def test_available_list_reads_live_snapshot_not_draft(client, auth_headers, make
     mine = [i for i in items if i["id"] == agent["id"]]
     assert len(mine) == 1 and mine[0]["name"] == agent["name"] and mine[0]["description"] == ""
     # 不暴露草稿的编辑时间
-    assert set(mine[0]) == {"id", "name", "description", "opening_statement", "starter_questions", "allow_attachments", "published_at"}
+    assert set(mine[0]) == {"id", "name", "description", "opening_statement", "starter_questions", "allow_attachments", "suggested_questions", "published_at"}
 
 
 def test_workflow_agent_node_refuses_unpublished_agent(client, auth_headers, make_agent):

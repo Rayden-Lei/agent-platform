@@ -191,6 +191,25 @@ def _cost(token_usage: dict, model: ModelConfig | None):
     return round(prompt / 1000000 * (model.price_input or 0) + completion / 1000000 * (model.price_output or 0), 6)
 
 
+def add_extra_usage(db: Session, run_id: int, usage: dict, model: ModelConfig) -> None:
+    """把回答之后的附加调用（起标题、追问建议，docs/15 D-25）计进那一轮运行：用量与成本累加，按实际调用的模型折算。
+
+    不新建运行记录，所以不算一次对话；回答消息自己的用量不变，界面上"这条回答用了多少 token"仍然只指回答。
+    行锁防的是两个附加调用同时收尾、后写的覆盖先写的。运行记录已被清理时没有可记的地方，直接返回（调用日志里仍有）。
+    """
+    if not usage:
+        return
+    run = db.query(Run).filter(Run.id == run_id).with_for_update().one_or_none()
+    if run is None:
+        db.rollback()
+        return
+    run.token_usage = aggregate_usage({"answer": run.token_usage or {}, "extra": usage})
+    extra_cost = _cost(usage, model)
+    if extra_cost is not None:
+        run.cost = round(float(run.cost or 0) + extra_cost, 6)
+    db.commit()
+
+
 def stuck_cutoff(now: datetime | None = None) -> datetime:
     """卡住运行的判定线：早于这个时刻仍处于 running 的运行，视为进程被杀后没收尾的幽灵记录。
 

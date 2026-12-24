@@ -100,6 +100,15 @@ def get_owned_conversation(db: Session, conversation_id: int, caller: Caller) ->
     return conv
 
 
+def get_owned_message(db: Session, conversation_id: int, message_id: int, caller: Caller) -> Message:
+    """会话归属 + 消息属于该会话；任一不满足都 404，不暴露别的消息是否存在。反馈与追问建议共用。"""
+    conv = get_owned_conversation(db, conversation_id, caller)
+    message = db.get(Message, message_id)
+    if message is None or message.conversation_id != conv.id:
+        raise BizError(404, "消息不存在")
+    return message
+
+
 def owned_conversations(db: Session, caller: Caller, kind: str | None = None, target_id: int | None = None, q: str | None = None):
     """属于该调用方的会话查询（按更新时间倒序，id 作副键），列表与分享访客的会话列表共用。
 
@@ -201,7 +210,7 @@ def _serialize(db: Session, rows: list[Conversation]) -> list[dict]:
     return [{
         "id": c.id, "kind": c.kind, "target_id": getattr(c, TARGET_COLUMN[c.kind], None),
         "target_name": names.get((c.kind, getattr(c, TARGET_COLUMN[c.kind], None))),
-        "title": c.title, "summary": c.summary, "last_message_preview": previews.get(c.id),
+        "title": c.title, "title_source": c.title_source, "summary": c.summary, "last_message_preview": previews.get(c.id),
         "pinned": c.pinned_at is not None, "pinned_at": c.pinned_at.isoformat() if c.pinned_at else None,
         "message_count": int(counts.get(c.id, 0)),
         "created_at": c.created_at.isoformat(), "updated_at": c.updated_at.isoformat(),
@@ -284,6 +293,7 @@ def serialize_messages(db: Session, conversation_id: int, full_tool_results: boo
             "feedback": feedbacks.get(m.id),
             "status": m.status,
             "error": m.error,
+            "suggested_questions": m.suggested_questions or [],  # 追问建议（docs/15 CH-16）：没生成过也是空列表
             "superseded_at": m.superseded_at.isoformat() if m.superseded_at else None,
             "created_at": m.created_at.isoformat(),
         }

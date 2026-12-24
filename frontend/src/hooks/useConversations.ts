@@ -58,5 +58,7 @@ export function useConversations({ kind, targetId, enabled = true }: Options) {
     conversations, total, q, setQ, error, loading,
     reload: () => load(1),
     loadMore: () => load(page + 1, true),
+    /** 就地换掉一行（后台起好标题时用），不重排、不丢已加载的页 */
+    replace: (row: ConversationRow) => setConversations((prev) => prev.map((c) => (c.id === row.id ? row : c))),
   }
 }

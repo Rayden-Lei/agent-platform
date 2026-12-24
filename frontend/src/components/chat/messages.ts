@@ -21,6 +21,6 @@ export function toChatMessages(rows: MessageRow[]): Msg[] {
     // 思维链随历史回放：刷新/切会话后"思考过程"折叠行才不丢（2026-11-05 补）
     reasoning: m.reasoning || undefined, feedback: m.feedback ?? null, createdAt: m.created_at,
     // 结束状态随历史回放（docs/15 CH-06）：刷新后失败的回答仍显示"生成失败 + 原因"，停止的仍显示"已停止"
-    status: m.status, error: m.error ?? undefined,
+    status: m.status, error: m.error ?? undefined, suggestions: m.suggested_questions,
   }))
 }

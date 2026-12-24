@@ -80,6 +80,8 @@ export interface Msg {
   metrics?: DebugMetrics
   // 助手回答的赞 / 踩（仅登录对话页有；分享页与调试面板不显示）
   feedback?: MessageFeedback | null
+  // 追问建议（docs/15 CH-16）：答完后另取，只显示在最后一条回答下面
+  suggestions?: string[]
 }
 
 // 回答反馈的一次提交：rating 必填，dislike 可带原因与补充说明

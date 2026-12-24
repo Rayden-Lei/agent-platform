@@ -5,7 +5,7 @@ import { get, type Page, type PageQuery } from './core'
 // 响应原文（含流式 SSE 帧）、解析出的正文与思考过程、工具调用、用量、耗时、错误原文。
 // 打码口径：**只有凭据打码**，地址、报文、错误原文全部原样保存 —— 排查全靠它们。
 // 列表不返回报文大字段（上百条几 MB 会让页面卡死），点开详情才取。
-export type LlmCallPurpose = 'chat' | 'workflow' | 'debug' | 'summary' | 'rewrite' | 'probe' | 'embedding'
+export type LlmCallPurpose = 'chat' | 'workflow' | 'debug' | 'summary' | 'rewrite' | 'title' | 'suggest' | 'probe' | 'embedding'
 export type LlmCallStatus = 'success' | 'error'
 
 export interface LlmCallRow {

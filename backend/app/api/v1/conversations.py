@@ -18,7 +18,7 @@ from app.core.pagination import PageParams, page_params
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas import CALLER_ID_PATTERN
-from app.services import conversation_service, feedback_service
+from app.services import chat_extras, conversation_service, feedback_service
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -106,6 +106,16 @@ def delete_message_feedback(conversation_id: int, message_id: int, request: Requ
     """清除助手回答的反馈：没有也返回成功（幂等）。"""
     feedback_service.delete_feedback(db, conversation_id, message_id, _caller(request, user, end_user))
     return {"code": 0, "message": "ok"}
+
+
+@router.post("/{conversation_id}/messages/{message_id}/suggested-questions")
+async def suggest_questions(conversation_id: int, message_id: int, request: Request, end_user: str | None = EndUser,
+                            db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """最后一条回答的追问建议（docs/15 CH-16），最多 3 个；已经生成过的直接返回，不再调模型。
+    会多花一次模型调用，所以要智能体开了才能用（没开 400）；超时、模型报错都返回空列表。断开这个请求即取消生成。"""
+    items = await chat_extras.suggest_questions(db, conversation_id, message_id, _caller(request, user, end_user),
+                                                current_api_key(request), request.is_disconnected)
+    return {"items": items}
 
 
 @router.get("")

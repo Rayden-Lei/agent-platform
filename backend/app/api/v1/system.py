@@ -1,7 +1,7 @@
 """系统管理路由：运行状态查询、运行时可调参数。本模块仅允许 admin / developer 角色访问，改参数仅 admin。"""
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, StrictFloat, StrictInt
+from pydantic import BaseModel, StrictBool, StrictFloat, StrictInt
 from sqlalchemy.orm import Session
 
 from app.core.deps import require_roles
@@ -14,13 +14,14 @@ router = APIRouter(prefix="/system", tags=["system"])
 
 
 class SystemSettingsIn(BaseModel):
-    """`{values: {key: 数字 | null}}`，null 表示删掉覆盖值、回到 .env 默认。
+    """`{values: {key: 数字 | 布尔 | null}}`，null 表示删掉覆盖值、回到 .env 默认。
 
-    用严格数字类型：不接受 `"4"` 这类字符串，也不接受 true/false —— 参数被写成字符串却静默生效，
-    比直接报错更难查（值会走 _coerce 被夹成默认值，表现是"我明明改了却没变"）。整数 / 小数由各参数的 kind 再校验。
+    用严格类型：不接受 `"4"` 这类字符串 —— 参数被写成字符串却静默生效，比直接报错更难查
+    （值会走 _coerce 被夹成默认值，表现是"我明明改了却没变"）。
+    数字类参数收到 true/false、开关类参数收到数字，由服务层按各参数的 kind 拒绝（400）。
     """
 
-    values: dict[str, StrictInt | StrictFloat | None]
+    values: dict[str, StrictBool | StrictInt | StrictFloat | None]
 
 
 @router.get("/status")

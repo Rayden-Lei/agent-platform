@@ -40,12 +40,14 @@ interface Props {
   onFeedback?: (msg: Msg, payload: FeedbackPayload) => void
   onClearFeedback?: (msg: Msg) => void
   feedbackPendingIds?: ReadonlySet<number>
+  /** 点了追问建议（docs/15 CH-16，仅智能体对话页传） */
+  onPickSuggestion?: (question: string) => void
 }
 
 export default function ChatPanel({
   header, messages, sending, loading, emptyHint, isMobile, surface = 'default', frameless, inputDisabled, inputPlaceholder,
   maxLength, capabilities, agentName, modelName, tools, attachments, onSend, onStop, onRegenerate, onEdit, onShowDetails,
-  onFeedback, onClearFeedback, feedbackPendingIds,
+  onFeedback, onClearFeedback, feedbackPendingIds, onPickSuggestion,
 }: Props) {
   const caps = { ...MINIMAL_CAPABILITIES, ...capabilities }
   const workspace = surface === 'workspace'
@@ -107,6 +109,7 @@ export default function ChatPanel({
         onFeedback={onFeedback}
         onClearFeedback={onClearFeedback}
         feedbackPendingIds={feedbackPendingIds}
+        onPickSuggestion={onPickSuggestion}
       />
       <ChatInput
         disabled={inputDisabled}

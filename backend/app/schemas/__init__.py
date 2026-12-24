@@ -292,6 +292,7 @@ class ChatConfig(BaseModel):
     allow_attachments：对话里能否上传文件（docs/15 CH-13），默认关；只对登录用户的对话生效。
     history_messages：每轮带给模型的历史条数（docs/15 AG-08），0 = 每个问题单独回答，空 = 跟随全局 CHAT_HISTORY_MAX_MESSAGES。
     max_tool_iterations：一轮回答里最多请求几轮工具，空 = 跟随全局 TOOL_CALL_MAX_ROUNDS。
+    suggested_questions：回答之后要不要再给几个追问建议（docs/15 CH-16），默认关；每开一个智能体，每轮多一次模型调用。
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -300,6 +301,7 @@ class ChatConfig(BaseModel):
     allow_attachments: bool = False
     history_messages: Optional[int] = Field(None, ge=0, le=50)
     max_tool_iterations: Optional[int] = Field(None, ge=1, le=10)
+    suggested_questions: bool = False
 
     @field_validator("starter_questions")
     @classmethod
@@ -419,4 +421,5 @@ class AgentBriefOut(BaseModel):
     opening_statement: Optional[str] = None  # Markdown；没配置为空
     starter_questions: list[str] = Field(default_factory=list)
     allow_attachments: bool = False  # 登录用户的对话能否上传文件；API Key 与分享访客始终不能（docs/15 CH-13）
+    suggested_questions: bool = False  # 回答结束后能否再要几个追问建议（docs/15 CH-16）
     published_at: Optional[datetime] = None

@@ -16,7 +16,8 @@ import pytest
 from app.db.models import ModelConfig, Run, User
 from app.db.session import SessionLocal
 from app.services import run_service
-from app.workflow.engine import _merge_usage, _usage_of
+from app.model_gateway.gateway import usage_of
+from app.workflow.engine import _merge_usage
 
 
 # --------------------------------------------------------------------------- 引擎侧：用量采集与累加
@@ -29,7 +30,7 @@ class _Msg:
 
 
 def test_usage_of_reads_usage_metadata():
-    assert _usage_of(_Msg({"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})) == {
+    assert usage_of(_Msg({"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})) == {
         "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
 
 
@@ -38,14 +39,14 @@ def test_usage_of_falls_back_to_response_metadata():
     class _Msg2:
         usage_metadata = None
         response_metadata = {"token_usage": {"prompt_tokens": 7, "completion_tokens": 3}}
-    assert _usage_of(_Msg2()) == {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+    assert usage_of(_Msg2()) == {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
 
 
 def test_usage_of_returns_empty_when_absent():
     """取不到就返回空：宁可不记，也不编一个 0（0 会被当成"确实没花 token"，缺失能看出是没采集到）。"""
-    assert _usage_of(_Msg(None)) == {}
-    assert _usage_of(_Msg({})) == {}
-    assert _usage_of(object()) == {}
+    assert usage_of(_Msg(None)) == {}
+    assert usage_of(_Msg({})) == {}
+    assert usage_of(object()) == {}
 
 
 def test_merge_usage_sums_per_model():
