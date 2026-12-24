@@ -208,17 +208,19 @@ def embedding_status() -> dict:
     这里报的是全局默认配置的状态，用于健康检查与系统状态自检；各知识库实际用的模型见 embedding_models 表。
     """
     spec = spec_from_settings()
-    if not is_configured(spec):
-        return {
-            "mode": MODE_HASH, "model": HASH_MODEL_NAME, "dim": spec.dim, "configured": False,
-            "reason": "未配置 EMBEDDING_API_KEY，检索使用本地 hash 向量，语义召回能力有限",
-            "last_error": None,
-        }
+    configured = is_configured(spec)
+    # 真实的调用失败要先报：失败的可能是知识库绑定的模型，与 .env 配没配无关，放在后面会被"未配置"盖住
     if _last_failure is not None:
         return {
-            "mode": MODE_HASH, "model": HASH_MODEL_NAME, "dim": spec.dim, "configured": True,
+            "mode": MODE_HASH, "model": HASH_MODEL_NAME, "dim": spec.dim, "configured": configured,
             "reason": f"向量模型 {_last_failure.get('model') or spec.model} 调用失败，已降级为 hash 向量",
             "last_error": _last_failure,
+        }
+    if not configured:
+        return {
+            "mode": MODE_HASH, "model": HASH_MODEL_NAME, "dim": spec.dim, "configured": False,
+            "reason": "没有可用的向量模型，检索只能用本地 hash 向量，语义召回能力有限",
+            "last_error": None,
         }
     return {
         "mode": MODE_MODEL, "model": spec.model, "dim": spec.dim, "configured": True,

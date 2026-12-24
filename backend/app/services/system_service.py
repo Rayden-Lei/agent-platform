@@ -7,7 +7,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -134,6 +134,26 @@ def _unsearchable_kbs(db: Session) -> list[dict]:
     return broken
 
 
+def _embedding_status(db: Session) -> dict:
+    """向量后端状态，按"知识库实际用得到什么"来报。
+
+    知识库各自绑定 embedding_models 里的一行（embedding_model_id 非空），.env 的全局配置没填并不影响它们；
+    此前只看 .env，页面上配好了向量模型、检索完全正常，仍一直提示"正在用 hash 兜底向量"。
+    调用失败（last_error 非空）与一个模型都没有时照样如实报降级。
+    """
+    status = embedding_status()
+    if status["configured"] or status["last_error"] is not None:
+        return status
+    try:
+        model = db.execute(select(EmbeddingModel).where(EmbeddingModel.is_enabled.is_(True)).order_by(EmbeddingModel.id).limit(1)).scalar_one_or_none()
+    except SQLAlchemyError as e:
+        logger.warning("查询向量模型失败，按未配置上报：%s", e)
+        return status
+    if model is None:
+        return status
+    return {"mode": MODE_MODEL, "model": model.model_name, "dim": model.dim, "configured": True, "reason": None, "last_error": None}
+
+
 def _client_ip_status(real_ip_header: bool) -> dict:
     """来源 IP 是否可信（docs/15 PB-07）：开了 TRUSTED_PROXY_ENABLED 却没收到合法的 X-Real-IP，说明代理没有覆写来源，
     后端会退到 X-Forwarded-For 首项（客户端能伪造），按 IP 的限流、登录尝试次数与 Key 来源白名单都可能被绕过。
@@ -146,7 +166,7 @@ def get_system_status(db: Session, real_ip_header: bool = False) -> dict:
     """汇总运行状态。degraded 非空即代表当前有能力在降级运行，前端据此提示。
     real_ip_header：本次请求是否带了合法的 X-Real-IP（路由层判定），用于来源 IP 自检。"""
     database = _database_status(db)
-    embedding = embedding_status()
+    embedding = _embedding_status(db)
     login_guard = auth_service.login_guard_status()
     rate_limit = rate_limiter.status()
     model_breakers = breaker.status()

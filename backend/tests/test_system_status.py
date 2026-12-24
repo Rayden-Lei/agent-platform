@@ -1,8 +1,10 @@
 """降级可见：向量后端模式、登录限流状态、切片 meta 里的向量后端快照。"""
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import delete
+
 from app.config import settings
-from app.db.models import Document, DocumentChunk
+from app.db.models import Document, DocumentChunk, EmbeddingModel
 from app.db.session import SessionLocal
 from app.rag import embeddings, pipeline
 
@@ -153,6 +155,34 @@ def test_embedding_status_without_key_is_configuration_degradation(monkeypatch):
     assert status["configured"] is False
     assert status["mode"] == "hash"
     assert status["last_error"] is None
+
+
+def test_registered_embedding_model_is_not_reported_as_hash_fallback(client, auth_headers, monkeypatch):
+    """.env 没配全局向量模型、但页面上登记了启用的向量模型：知识库用的是后者，不能报"正在用 hash 兜底"。"""
+    monkeypatch.setattr(embeddings.settings, "EMBEDDING_API_KEY", "")
+    monkeypatch.setattr(embeddings, "_last_failure", None)
+    with SessionLocal() as db:
+        model = EmbeddingModel(name="pytest-status-embedding", provider="openai", api_base="http://127.0.0.1:9/v1",
+                               api_key_enc="x", model_name="pytest-embedding", dim=1024, is_enabled=True)
+        db.add(model)
+        db.commit()
+        model_id = model.id
+    try:
+        body = client.get("/api/v1/system/status", headers=auth_headers).json()
+        assert body["embedding"]["mode"] == "model"
+        assert body["embedding"]["reason"] is None
+        assert "embedding" not in [d["item"] for d in body["degraded"]]
+
+        # 知识库绑定的模型真的调用失败时必须报出来，不能因为 .env 没配就被"未配置"盖住
+        monkeypatch.setattr(embeddings, "_last_failure", {"at": "2026-12-25T00:00:00+00:00", "error": "连接被拒绝", "model": "pytest-embedding"})
+        body = client.get("/api/v1/system/status", headers=auth_headers).json()
+        assert body["embedding"]["mode"] == "hash"
+        assert "pytest-embedding" in body["embedding"]["reason"]
+        assert "embedding" in [d["item"] for d in body["degraded"]]
+    finally:
+        with SessionLocal() as db:
+            db.execute(delete(EmbeddingModel).where(EmbeddingModel.id == model_id))
+            db.commit()
 
 
 def _make_kb(client, auth_headers, name: str, model_id: int) -> dict:
