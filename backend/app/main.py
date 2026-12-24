@@ -69,6 +69,10 @@ async def lifespan(_app: FastAPI):
     if status["mode"] != "model":
         # 启动即暴露降级：否则"检索不准"要排查很久才发现根本没在用向量模型
         logger.warning("向量检索处于降级状态：%s", status["reason"])
+    # 上次进程被杀时没跑完的运行（只认本机、且执行进程已经不在的）收成失败；要用 checkpointer 清检查点，所以在它之后。
+    # 放在调度器之前：调度器一起来就会评估"运行超时"，先收尾才不会为这些已知结局的运行再报一次警
+    from app.services.run_recovery import recover_interrupted_runs
+    recover_interrupted_runs()
     from app.core.scheduler import get_scheduler
     get_scheduler()
     if settings.INGEST_AUTO_RESUME:

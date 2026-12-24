@@ -443,13 +443,22 @@ def finalize_cancelled_chat(db: Session, run_id: int, conversation_id: int, part
     一个字都没生成也落（正文为空，docs/15 CH-06）：刷新后界面上仍是"一问 + 已停止"，能就地重新生成，
     而不是只剩一条孤零零的用户消息。空正文的回答不进模型上下文（conversation_service.context_messages）。
     幂等：运行已是终态（正常 done 或 failed）则什么都不做，不会重复写消息。返回是否实际收尾。
+
+    例外是"运行记录页点了取消"（run_service.cancel_run）：那边先把运行改成 cancelled，这里随后才停下来，
+    回答还没落——补上回答与用量；回答已经在了就是重复收尾，照样什么都不做。
     """
-    run = db.get(Run, run_id)
-    if run is None or run.status in run_service.FINAL_STATUSES:
+    run = db.get(Run, run_id, populate_existing=True)  # 取消发生在别的会话里，不能用本会话缓存的状态判断
+    if run is None:
+        return False
+    cancelled_elsewhere = run.status == "cancelled" and not db.query(Message.id).filter(Message.run_id == run_id, Message.role == "assistant").first()
+    if run.status in run_service.FINAL_STATUSES and not cancelled_elsewhere:
         return False
     save_assistant_message(db, conversation_id, partial_content, citations, usage or {}, tool_calls, run_id=run_id,
                            reasoning=reasoning, status="cancelled")
-    run_service.finalize_run(db, run, "cancelled", output={"content": partial_content}, usage=usage or None)
+    if cancelled_elsewhere:
+        run_service.attach_cancelled_result(db, run, {"content": partial_content}, usage or None)
+    else:
+        run_service.finalize_run(db, run, "cancelled", output={"content": partial_content}, usage=usage or None)
     return True
 
 

@@ -15,7 +15,7 @@ from app.core.deps import require_roles
 from app.core.pagination import PageParams, SortParams, page_params, sort_params, time_range
 from app.db.models import User
 from app.db.session import get_db
-from app.services import run_service
+from app.services import run_service, workflow_service
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 _time_range = time_range
@@ -26,8 +26,8 @@ RunStatus = Literal["running", "success", "failed", "cancelled", "awaiting_revie
 RunSource = Literal["chat", "ui", "api_key", "schedule", "debug", "share"]
 
 
-class RunBatchIn(BatchIn[Literal["mark_failed"]]):
-    """批量处置卡住的运行：action 只接受 "mark_failed"，其余值 422（docs/15 OP-10）。"""
+class RunBatchIn(BatchIn[Literal["mark_failed", "cancel"]]):
+    """批量处置运行：mark_failed 标记卡住的为失败，cancel 取消运行中的；其余值 422（docs/15 OP-10）。"""
 
 
 @router.get("")
@@ -83,7 +83,7 @@ def summarize_runs(
 # 批量处置同样是固定路径，必须声明在 /{run_id} 之前（否则 "batch" 会被当成 run_id 解析失败）
 @router.post("/batch")
 def batch_fail_runs(data: RunBatchIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
-    """批量把卡住的运行标记为失败：逐条独立执行并返回成功与失败清单（docs/15 OP-10）。
+    """批量标记失败 / 取消：逐条独立执行并返回成功与失败清单（docs/15 OP-10）。
     某一条不满足前置条件（未超阈值、已终态）只进 failed 清单，不影响其余条目。"""
     return run_batch(db, data.unique_ids(), lambda run_id: run_service.apply_batch_action(db, run_id, data.action, user))
 
@@ -137,3 +137,22 @@ def mark_run_failed(run_id: int, db: Session = Depends(get_db), user: User = Dep
     **本接口只改数据库状态，不会中断仍在执行的线程** —— 页面按钮文案必须写清这一点。
     """
     return run_service.fail_stuck_run(db, run_id, user)
+
+
+@router.post("/{run_id}/cancel")
+def cancel_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """取消一条运行中的运行，对话与工作流都可以（docs/15 OP-10）。返回 {run_id, status}。
+
+    对话在下一段内容到来时停下、已生成的部分保留；工作流在下一个节点开始前停下。**正在进行的外部调用不会被强行中断**。
+    重复取消已取消的 200 且状态不变；已结束或在等待审核的 409；不存在 404。
+    """
+    return run_service.cancel_run(db, run_id, user)
+
+
+@router.post("/{run_id}/rerun", status_code=202)
+async def rerun_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """用这条工作流运行的入参再跑一次（docs/15 OP-10）：建一条新运行后台执行，返回 202 {run_id, status}。
+
+    跑当前线上版本；对话运行 400、还没结束 409、没有记录入参 400、工作流未发布 403、执行槽位已满 429。
+    """
+    return (await workflow_service.rerun_workflow_run(db, run_id, user)).payload

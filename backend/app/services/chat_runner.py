@@ -28,6 +28,7 @@ from app.model_gateway.gateway import guarded_astream
 from app.services import chat_service, run_service
 from app.services.chat_events import EventStream, StreamState, apply_event
 from app.services.middleware import RoundGuardMiddleware, ToolRoundsExceeded, TraceMiddleware, apply_system_prompt, chain_hooks
+from app.workflow import cancel as run_cancel
 from app.workflow.checkpointer import delete_thread_safely
 
 warnings.filterwarnings("ignore", message=".*create_react_agent.*")
@@ -37,6 +38,7 @@ DEBUG_TOOL_RESULT_CHARS = 4000  # 调试放宽，便于看完整结果（docs/15
 # 检索审计里提问的保留字数（docs/15 OP-18）：够定位是哪一问，又不把整段提问（可能含个人信息）长期存进审计表
 RETRIEVAL_AUDIT_QUERY_CHARS = 200
 PROMPT_EVENT_MAX_CHARS = 20000  # prompt 事件里的系统提示词截断长度（含注入的参考片段）
+CANCELLED_MESSAGE = "这条回答已被停止"  # 分享访客也会看到，share_service.GUEST_SAFE_ERRORS 里有同一句
 
 
 @dataclass(frozen=True)
@@ -178,6 +180,7 @@ async def _agent_events(ctx: chat_service.ChatContext, state: StreamState, event
     llm_stream = guarded_astream(ctx.model, graph.astream({"messages": ctx.history_messages}, config=config, stream_mode="messages"),
                                  purpose="debug" if source == "debug" else "chat", run_id=run_id)
     async for chunk, _meta in llm_stream:
+        run_cancel.raise_if_cancelled(run_id)  # 运行记录页点了取消：在下一段内容到来时停下
         if isinstance(chunk, AIMessageChunk):
             call_id = chunk.id or "_"
 
@@ -264,8 +267,17 @@ async def _agent_events(ctx: chat_service.ChatContext, state: StreamState, event
             yield event
             if tracer:
                 yield events.emit("trace", step=tracer.tool_step(tool_name, args, result))
+    run_cancel.raise_if_cancelled(run_id)  # 取消恰好落在最后一段之后：不要再把这一轮记成正常答完
     if tracer and (step := tracer.close_call(state)):
         yield events.emit("trace", step=step)
+
+
+def _cancelled_event(events: EventStream, state: StreamState, user_message_id: int | None = None) -> dict:
+    """运行记录页取消了这一轮（run_service.cancel_run）时告诉还连着的客户端。落库不在这里做：
+    调用方保持 finished=False，由 finally 里的中断收尾补上已生成的部分，与使用者自己点停止走同一条路。"""
+    event = events.emit("error", message=CANCELLED_MESSAGE, finished_reason="interrupted", message_id=None, user_message_id=user_message_id)
+    apply_event(state, event)
+    return event
 
 
 async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
@@ -328,6 +340,8 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
             if ctx.summary_pending:
                 # 摘要压缩是一次完整的模型调用，放到响应之后的后台线程，下一轮对话用到新摘要
                 chat_service.schedule_summary_refresh(ctx.model.id, turn.conversation_id)
+        except run_cancel.RunCancelled:
+            yield _cancelled_event(events, state, turn.user_message_id)
         except Exception as e:
             _log_failure(e, turn.run_id, f"agent={turn.agent_id}")
             failed_id = _fail_turn(db, turn.run_id, turn.conversation_id, state, e, citations=state.citations, tool_calls=state.tool_calls)
@@ -343,6 +357,7 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
                                                      state.tool_calls, reasoning=state.reasoning)
             except Exception:
                 logger.exception("对话中断收尾失败 run_id=%s", turn.run_id)
+        run_cancel.discard(turn.run_id)
         db.close()
 
 
@@ -404,6 +419,8 @@ async def stream_model(turn: ModelTurn) -> AsyncGenerator[dict, None]:
                                usage=usage, finished_reason="completed", user_message_id=turn.user_message_id)
             apply_event(state, done)
             yield done
+        except run_cancel.RunCancelled:
+            yield _cancelled_event(events, state, turn.user_message_id)
         except Exception as e:
             _log_failure(e, turn.run_id, f"model={turn.model_id}")
             failed_id = _fail_turn(db, turn.run_id, turn.conversation_id, state, e, citations=[], tool_calls=[])
@@ -419,6 +436,7 @@ async def stream_model(turn: ModelTurn) -> AsyncGenerator[dict, None]:
                                                      reasoning=state.reasoning)
             except Exception:
                 logger.exception("模型对话中断收尾失败 run_id=%s", turn.run_id)
+        run_cancel.discard(turn.run_id)
         db.close()
 
 
@@ -498,6 +516,7 @@ async def stream_workflow(turn: WorkflowTurn) -> AsyncGenerator[dict, None]:
                     yield result_event
                     if isinstance(node_output, dict) and "output" in node_output:
                         outputs.append(node_output["output"])
+            run_cancel.raise_if_cancelled(turn.run_id)  # 取消落在最后一个节点执行期间：引擎的节点检查点已经过了，在这里补判一次
             answer = workflow_chat.answer_of(outputs, interrupted)
             if answer:
                 delta = events.emit("delta", content=answer)
@@ -524,6 +543,10 @@ async def stream_workflow(turn: WorkflowTurn) -> AsyncGenerator[dict, None]:
             apply_event(state, done)
             yield done
         except Exception as e:
+            # RunCancelled 在节点里抛出后可能被图框架包装成别的异常，按标记判断而不是按类型（与 execute_workflow 同一口径）
+            if run_cancel.is_cancelled(turn.run_id):
+                yield _cancelled_event(events, state, turn.user_message_id)
+                return
             _log_failure(e, turn.run_id, f"workflow={turn.workflow_id}")
             failed_id = _fail_turn(db, turn.run_id, turn.conversation_id, state, e, citations=[], tool_calls=state.tool_calls)
             finished = failed_id is not None
@@ -543,6 +566,7 @@ async def stream_workflow(turn: WorkflowTurn) -> AsyncGenerator[dict, None]:
             # 客户端断开 / 生成器被关闭：这一轮同样是终态（cancelled），检查点要清。
             # 放在 finished 判定之内：awaiting_review 那条路径已置 finished=True 后 return，走不到这里。
             delete_thread_safely(str(turn.run_id))
+        run_cancel.discard(turn.run_id)
         db.close()
 
 
@@ -591,6 +615,9 @@ async def stream_debug(turn: chat_service.DebugTurn) -> AsyncIterator[dict]:
             async for event in _agent_events(ctx, state, events, started, run_id=turn.run_id,
                                              tool_result_chars=DEBUG_TOOL_RESULT_CHARS, trace=True):
                 yield event
+        except run_cancel.RunCancelled:
+            yield _cancelled_event(events, state)
+            return
         except Exception as e:
             _log_failure(e, turn.run_id, f"agent={turn.agent_id}")
             chat_service.finalize_run(db, turn.run_id, "failed", content=state.content or None, usage=state.usage() or None,
@@ -615,4 +642,5 @@ async def stream_debug(turn: chat_service.DebugTurn) -> AsyncIterator[dict]:
                 chat_service.finalize_run(db, turn.run_id, "cancelled", content=state.content, usage=state.usage() or None)
             except Exception:
                 logger.exception("调试中断收尾失败 run_id=%s", turn.run_id)
+        run_cancel.discard(turn.run_id)
         db.close()

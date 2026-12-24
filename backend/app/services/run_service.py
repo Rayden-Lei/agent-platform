@@ -9,10 +9,12 @@ from app.config import settings
 from app.core.audit import record_audit
 from app.core.csv_export import CSV_BOM, csv_line
 from app.core.exceptions import BizError
+from app.core.node import process_tag
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.core.sql_like import contains_pattern
 from app.db.session import SessionLocal, rows_to_dict
 from app.db.models import Agent, ApiKey, ModelConfig, Run, RunNode, User, Workflow
+from app.workflow import cancel as run_cancel
 from app.workflow.checkpointer import delete_thread_safely
 
 # 运行记录的终态。awaiting_review 不是终态：它不写 finished_at，等待 resume 后再收尾。
@@ -25,6 +27,7 @@ RUN_SOURCES = ("chat", "ui", "api_key", "schedule", "debug", "share")  # share�
 # 卡住运行被人工终止时写进 runs.error 的原因（docs/15 OP-10）。
 # 写成固定文案而不是让调用方自由输入：运行记录页要能按它区分"真的执行失败"与"没人收尾被清理掉"。
 STUCK_RUN_REASON = "运行超时未收尾，已人工终止"
+CANCELLED_REASON = "运行已取消"
 
 # 关键词检索（docs/15 OP-09b）：input / output / error 任一包含即可，但必须带发起时间区间。
 # 不带区间时 ILIKE 会全表扫 runs（含大 JSONB），区间上限 90 天把这个代价钉住。
@@ -73,7 +76,7 @@ def create_run(db: Session, run_type: str, user_id: int, agent_id: int | None = 
         run_type=run_type, agent_id=agent_id, workflow_id=workflow_id, user_id=user_id,
         model_id=model_id, conversation_id=conversation_id, source=source, agent_version=agent_version,
         workflow_version=workflow_version, api_key_id=api_key_id, schedule_id=schedule_id, share_id=share_id,
-        status="running", input=input_data or {}, started_at=_now(),
+        status="running", input=input_data or {}, started_at=_now(), node=process_tag(),
     )
     db.add(run)
     if not commit:
@@ -246,10 +249,70 @@ def fail_stuck_run(db: Session, run_id: int, user: User | None = None) -> dict:
     return {"id": run.id, "status": run.status, "error": run.error, "finished_at": _iso(run.finished_at)}
 
 
+def cancel_run(db: Session, run_id: int, user: User | None = None) -> dict:
+    """取消一条运行中的运行，对话与工作流共用（docs/15 OP-10、WF-05）。返回 {run_id, status}。
+
+    用**带前置条件的 UPDATE**（id + status='running'）并按影响行数判断，而不是"先读后写"：两个并发取消请求只有一个
+    能把 running 改成 cancelled，另一个按 rowcount=0 走下面的区分分支，不会互相覆盖，也不会把已经 success 的运行
+    改成 cancelled（那个竞态会凭空造出一条"取消成功"的假记录）。
+
+    rowcount=0 时再查一次区分三种情况（按 docs/15 的裁决）：
+    - 已 cancelled：200，状态不变（重复取消是幂等的，客户端重试不该报错）；
+    - 其它状态（success / failed / awaiting_review）：409；
+    - 不存在：404。
+
+    双写：库里是唯一可靠的终态（重启、别的进程也认），进程内标记让正在跑的对话在下一段内容、工作流在下一个节点边界停下。
+    **不会强行中断正在进行的外部调用**（一次模型请求、一次 HTTP 工具）；运行在别的机器上时只有状态会变。
+    """
+    run = db.get(Run, run_id)
+    if run is None:
+        raise BizError(404, "运行记录不存在")
+    now = _now()
+    # 耗时在这里一起算：裸 UPDATE 绕过了 finalize_run，不补的话被取消的运行 latency_ms 恒为 0，
+    # 监控页会把它算成"0 耗时"而不是"跑了 N 秒后被取消"。
+    values: dict = {Run.status: "cancelled", Run.finished_at: now, Run.error: CANCELLED_REASON}
+    if run.started_at is not None:
+        values[Run.latency_ms] = max(0, int((now - run.started_at).total_seconds() * 1000))
+    cancelled = db.query(Run).filter(Run.id == run_id, Run.status == "running").update(values, synchronize_session=False)
+    db.commit()
+    if cancelled:
+        if run.node == process_tag():
+            # 只给本进程在跑的打标记：标记由执行方跑完时清掉，别的进程的、早已没人执行的打了就永远留在内存里
+            run_cancel.mark(run_id)
+        if user is not None:
+            record_audit(db, user, "cancel", "run", run_id, detail={
+                "run_type": run.run_type, "workflow_id": run.workflow_id, "agent_id": run.agent_id, "source": run.source,
+            })
+        return {"run_id": run_id, "status": "cancelled"}
+    # UPDATE 用了 synchronize_session=False，会话里可能还留着旧的 Run 对象，重新读一次拿准确状态
+    db.expire_all()
+    status = db.query(Run.status).filter(Run.id == run_id).scalar()
+    if status == "cancelled":
+        return {"run_id": run_id, "status": "cancelled"}
+    if status == "awaiting_review":
+        raise BizError(409, "运行在等待人工审核，无法取消；不想继续请在审核里拒绝")
+    raise BizError(409, f"运行已结束（{status}），无法取消")
+
+
+def attach_cancelled_result(db: Session, run: Run, output: dict, usage: dict | None) -> None:
+    """运行先被人取消、执行方随后才停下来时，把已经生成的内容与已经花掉的 token 补记到这条 cancelled 运行上。
+
+    状态、结束时间、耗时以取消那一刻为准，不改；不补的话这部分模型消耗会从成本里凭空消失。"""
+    run.output = output
+    if usage:
+        run.token_usage = usage
+        if run.model_id:
+            run.cost = _cost(usage, db.get(ModelConfig, run.model_id))
+    db.commit()
+
+
 def apply_batch_action(db: Session, run_id: int, action: str, user: User) -> None:
-    """批量操作的单条执行（mark_failed）；被 core.batch.run_batch 逐条调用，失败进失败清单。"""
+    """批量操作的单条执行（mark_failed / cancel）；被 core.batch.run_batch 逐条调用，失败进失败清单。"""
     if action == "mark_failed":
         fail_stuck_run(db, run_id, user)
+        return
+    if action == "cancel":
+        cancel_run(db, run_id, user)
         return
     # 路由用 Literal 收窄过 action，走到这里说明调用方绕过了路由（脚本/内部调用）：显式报错，不静默成功
     raise BizError(400, f"不支持的批量操作：{action}")
@@ -292,6 +355,8 @@ def _run_dict(r: Run) -> dict:
         "status": r.status, "error": r.error, "output": r.output, "latency_ms": r.latency_ms,
         "token_usage": r.token_usage, "cost": r.cost,
         "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at),
+        # 超过阈值仍 running：页面据此给"标记失败"，不让前端自己拿时间差去猜阈值（docs/15 OP-10）
+        "stuck": r.status == "running" and (r.started_at is None or r.started_at < stuck_cutoff()),
     }
 
 

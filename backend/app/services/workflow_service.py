@@ -605,7 +605,7 @@ def _execute_in_background(run_id: int, workflow_id: int, version: int, initial:
 
 
 async def run_workflow(db: Session, workflow_id: int, inputs: dict | None, user, api_key: ApiKey | None = None,
-                       response_mode: str = "blocking") -> dict | AcceptedRun:
+                       response_mode: str = "blocking", rerun_of: int | None = None) -> dict | AcceptedRun:
     """接口触发工作流：建运行记录后交给工作流专用线程池执行（不阻塞请求线程）。图结构或入参不合法 400 且不建运行记录。
 
     **读线上发布版本，不读草稿**（FR-075）：未发布 403「工作流未发布」且不建运行记录；
@@ -621,6 +621,8 @@ async def run_workflow(db: Session, workflow_id: int, inputs: dict | None, user,
       刻意不用 asyncio.wait_for 包 to_thread：wait_for 超时会 cancel 任务，图被中断在半路，
       运行记录永远停在 running（结果丢了，取消也取消不掉）。
     - async：建完运行记录立刻返回 AcceptedRun，后台继续跑。
+
+    rerun_of：从哪条运行重跑来的（rerun_workflow_run），记进 input，运行详情据此给出来源链接。
     """
     api_key_service.check_workflow_scope(api_key, workflow_id)
     live = resolve_live_config(db, workflow_id)
@@ -631,7 +633,8 @@ async def run_workflow(db: Session, workflow_id: int, inputs: dict | None, user,
     slot = workflow_runner.acquire()
     try:
         # 记声明层面的入参字典（initial["vars"]），不是"主输入"——运行记录要能回答"这次填了什么"
-        run = run_service.create_run(db, "workflow", user.id, workflow_id=workflow_id, input_data={"inputs": initial["vars"]},
+        run = run_service.create_run(db, "workflow", user.id, workflow_id=workflow_id,
+                                     input_data={"inputs": initial["vars"], **({"rerun_of": rerun_of} if rerun_of else {})},
                                      source="api_key" if api_key else "ui", api_key_id=api_key.id if api_key else None,
                                      workflow_version=live.version)
     except BaseException:
@@ -718,41 +721,32 @@ def _load_owned_run(db: Session, workflow_id: int, run_id: int, api_key: ApiKey 
 
 
 def cancel_workflow_run(db: Session, workflow_id: int, run_id: int, api_key: ApiKey | None = None) -> dict:
-    """取消一条运行中的工作流（docs/15 WF-05）。
+    """取消一条运行中的工作流（docs/15 WF-05）：先做行级校验（不存在 / 不属于该工作流 / 不属于本 Key 一律 404，
+    不暴露存在性），取消本身与运行记录页共用 run_service.cancel_run（带前置条件的 UPDATE、重复取消 200、其他状态 409）。"""
+    _load_owned_run(db, workflow_id, run_id, api_key)
+    return run_service.cancel_run(db, run_id)
 
-    用**带前置条件的 UPDATE**（id + workflow_id + status='running'）并按影响行数判断，而不是
-    "先读后写"：两个并发取消请求只有一个能把 running 改成 cancelled，另一个按 rowcount=0 走下面的区分分支，
-    不会互相覆盖，也不会把已经 success 的运行改成 cancelled（那个竞态会凭空造出一条"取消成功"的假记录）。
 
-    rowcount=0 时再查一次区分三种情况（按 docs/15 的裁决）：
-    - 已 cancelled：200，状态不变（重复取消是幂等的，客户端重试不该报错）；
-    - 其它终态（success / failed / awaiting_review）：409，运行已经结束，取消没有意义；
-    - 不存在 / 不属于该工作流 / 不属于本 Key：404，不暴露存在性。
+async def rerun_workflow_run(db: Session, run_id: int, user: User) -> AcceptedRun:
+    """用一条已结束的工作流运行的入参再跑一次（docs/15 OP-10），建一条新运行、后台执行，立即返回新的 run_id。
+
+    跑的是**当前线上版本**，不是当初那一版：重跑通常发生在"改好了再试一次"之后。入参按当前版本的声明重新校验，
+    对不上 400。只限工作流：对话有上下文，重跑要在会话里点"重新生成"。运行还没结束 409。
     """
-    run = _load_owned_run(db, workflow_id, run_id, api_key)
-    now = datetime.now(timezone.utc)
-    started_at = run.started_at
-    # 耗时在这里一起算：带前置条件的 UPDATE 绕过了 finalize_run，不补的话被取消的运行 latency_ms 恒为 0，
-    # 监控页会把它算成"0 耗时"而不是"跑了 N 秒后被取消"。
-    values = {Run.status: "cancelled", Run.finished_at: now, Run.error: "运行已取消"}
-    if started_at is not None:
-        values[Run.latency_ms] = max(0, int((now - started_at).total_seconds() * 1000))
-    cancelled = (
-        db.query(Run)
-        .filter(Run.id == run_id, Run.workflow_id == workflow_id, Run.status == "running")
-        .update(values, synchronize_session=False)
-    )
-    db.commit()
-    if cancelled:
-        # 双写：库里是唯一可靠的终态（重启/多 worker 也认），进程内标记让正在跑的图在下一个节点边界就停
-        workflow_cancel.mark(run_id)
-        logger.info("工作流运行已取消 run_id=%s workflow_id=%s", run_id, workflow_id)
-    # UPDATE 用了 synchronize_session=False，会话里可能还留着旧的 Run 对象，重新读一次拿准确状态
-    db.expire_all()
-    run = _load_owned_run(db, workflow_id, run_id, api_key)
-    if cancelled or run.status == "cancelled":
-        return {"run_id": run.id, "status": "cancelled"}
-    raise BizError(409, f"运行已结束（{run.status}），无法取消")
+    source = db.get(Run, run_id)
+    if source is None:
+        raise BizError(404, "运行记录不存在")
+    if source.run_type != "workflow" or source.workflow_id is None:
+        raise BizError(400, "只有工作流运行可以重跑，对话请在会话里重新生成")
+    if source.status not in run_service.FINAL_STATUSES:
+        raise BizError(409, "运行还没有结束，不能重跑")
+    inputs = (source.input or {}).get("inputs")
+    if not isinstance(inputs, dict):
+        raise BizError(400, "这条运行没有记录入参，无法重跑")
+    accepted = await run_workflow(db, source.workflow_id, inputs, user, response_mode="async", rerun_of=run_id)
+    assert isinstance(accepted, AcceptedRun)  # async 模式只会返回受理结果
+    record_audit(db, user, "rerun", "run", run_id, detail={"workflow_id": source.workflow_id, "new_run_id": accepted.payload["run_id"]})
+    return accepted
 
 
 def list_workflow_runs(db: Session, workflow_id: int, params: PageParams, status: str | None = None,

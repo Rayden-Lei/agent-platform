@@ -484,6 +484,8 @@ class Run(Base):
     api_key_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)
     schedule_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("scheduled_jobs.id", ondelete="SET NULL"), nullable=True, index=True)
     share_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("agent_shares.id", ondelete="SET NULL"), nullable=True)  # source=share 时的分享链接
+    # 执行它的进程，"主机名/进程号"（docs/15 OP-10）：重启后据此收尾自己留下的运行；2026-12-25 之前的记录为空
+    node: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class ScheduledJob(Base):
