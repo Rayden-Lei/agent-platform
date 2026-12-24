@@ -24,7 +24,8 @@ from app.core.limits import TOOL_RESULT_STORE_CHARS
 from app.core.request_context import get_client_ip, get_request_id
 from app.db.models import Run, User
 from app.db.session import SessionLocal
-from app.model_gateway.gateway import guarded_astream
+from app.model_gateway.gateway import ModelCall, astream_with_fallback
+from app.runtime.fallback import record_model_switch
 from app.services import chat_service, run_service
 from app.services.chat_events import EventStream, StreamState, apply_event
 from app.services.middleware import RoundGuardMiddleware, ToolRoundsExceeded, TraceMiddleware, apply_system_prompt, chain_hooks
@@ -156,11 +157,6 @@ async def _agent_events(ctx: chat_service.ChatContext, state: StreamState, event
     # pre_model_hook 现在没有实现者，chain_hooks 返回 None，create_react_agent 不建那个节点——
     # 所以这一步与搬迁前行为完全一致；trace 与工具闸门仍在原位，等后续步骤再搬。
     middlewares = [RoundGuardMiddleware(max_rounds)]
-    graph = create_react_agent(
-        ctx.llm, ctx.tools, prompt=apply_system_prompt(middlewares, ctx.system_prompt),
-        pre_model_hook=chain_hooks(middlewares, "pre_model_hook"),
-        post_model_hook=chain_hooks(middlewares, "post_model_hook"),
-    )
     # 工具参数按 (模型调用 id, 分块序号) 累积：每次模型调用的序号都从 0 开始，只按序号累积会把第二轮的参数拼到第一轮后面
     #（2026-09-29 前第二轮起的 tool_call 事件参数显示成 _raw 乱码；实际执行用的是模型解析好的参数，不受影响）
     tool_call_acc: dict[tuple, dict] = {}
@@ -177,8 +173,24 @@ async def _agent_events(ctx: chat_service.ChatContext, state: StreamState, event
     # 熔断包装：打开期直接抛 503；首个 chunk 视为成功，建立流之前的异常计入失败
     # 带上 run_id：模型调用日志靠它归到某次运行上（运行详情的「模型调用」页签按它查）。
     # 不带的话日志只能靠时间猜，一次运行里有多次调用时分不清谁是谁。
-    llm_stream = guarded_astream(ctx.model, graph.astream({"messages": ctx.history_messages}, config=config, stream_mode="messages"),
-                                 purpose="debug" if source == "debug" else "chat", run_id=run_id)
+    # 主模型在第一个分块之前失败时切到备用模型重来（docs/15 RS-03）：图随模型重建，此时还没有任何事件下发
+    def _open_stream(llm):
+        graph = create_react_agent(
+            llm, ctx.tools, prompt=apply_system_prompt(middlewares, ctx.system_prompt),
+            pre_model_hook=chain_hooks(middlewares, "pre_model_hook"),
+            post_model_hook=chain_hooks(middlewares, "post_model_hook"),
+        )
+        return graph.astream({"messages": ctx.history_messages}, config=config, stream_mode="messages")
+
+    async def _on_switch(_reason: BaseException) -> None:
+        primary_id = ctx.model.id
+        ctx.switch_to_fallback()
+        if tracer:
+            tracer.model = ctx.model
+        await run_in_threadpool(record_model_switch, run_id, primary_id, ctx.model.id)
+
+    llm_stream = astream_with_fallback(ModelCall(ctx.model, ctx.llm), ctx.fallback, _open_stream, on_switch=_on_switch,
+                                       purpose="debug" if source == "debug" else "chat", run_id=run_id)
     async for chunk, _meta in llm_stream:
         run_cancel.raise_if_cancelled(run_id)  # 运行记录页点了取消：在下一段内容到来时停下
         if isinstance(chunk, AIMessageChunk):
@@ -272,6 +284,13 @@ async def _agent_events(ctx: chat_service.ChatContext, state: StreamState, event
         yield events.emit("trace", step=step)
 
 
+def _switch_info(ctx: chat_service.ChatContext) -> dict:
+    """done 里的切换信息（docs/15 RS-03）：只有这一轮由备用模型回答时才有这两个键。"""
+    if ctx.fallback_from_model_id is None:
+        return {}
+    return {"model_id": ctx.model.id, "fallback_from_model_id": ctx.fallback_from_model_id}
+
+
 def _cancelled_event(events: EventStream, state: StreamState, user_message_id: int | None = None) -> dict:
     """运行记录页取消了这一轮（run_service.cancel_run）时告诉还连着的客户端。落库不在这里做：
     调用方保持 finished=False，由 finally 里的中断收尾补上已生成的部分，与使用者自己点停止走同一条路。"""
@@ -334,7 +353,7 @@ async def stream_chat(turn: ChatTurn) -> AsyncGenerator[dict, None]:
             finished = True
             logger.info("对话完成 run_id=%s 首字节 %sms 总 %dms", turn.run_id, state.first_token_ms if state.first_token_ms is not None else "-", int((time.perf_counter() - started) * 1000))
             done = events.emit("done", message_id=assistant_msg.id, run_id=turn.run_id, conversation_id=turn.conversation_id,
-                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id)
+                               usage=usage, finished_reason="completed", user_message_id=turn.user_message_id, **_switch_info(ctx))
             apply_event(state, done)
             yield done
             if ctx.summary_pending:
@@ -633,7 +652,7 @@ async def stream_debug(turn: chat_service.DebugTurn) -> AsyncIterator[dict]:
         run = db.get(Run, turn.run_id)
         metrics = {"first_token_ms": state.first_token_ms, "latency_ms": int((time.perf_counter() - started) * 1000), "retrieval_ms": ctx.retrieval_ms,
                    "cost": run.cost if run else None, "model_id": ctx.model.id, "model_name": ctx.model.name, "config_source": turn.config_source}
-        done = events.emit("done", run_id=turn.run_id, usage=usage, metrics=metrics, finished_reason="completed")
+        done = events.emit("done", run_id=turn.run_id, usage=usage, metrics=metrics, finished_reason="completed", **_switch_info(ctx))
         apply_event(state, done)
         yield done
     finally:

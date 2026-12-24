@@ -18,7 +18,7 @@ from app.services import chat_service
 from app.tools.langchain_tools import build_tools
 
 # 熔断器按模型 id 计数：桩用负数 id，碰不到真实模型的熔断状态
-FAKE_MODEL = SimpleNamespace(id=-20260925, name="pytest-fake-model")
+FAKE_MODEL = SimpleNamespace(id=-20260925, name="pytest-fake-model", fallback_model_id=None)
 # 导入时记住真正的实现：同一用例里多次 use_llm 时，模块属性已是上一次换进去的桩，不能再从那里取
 _REAL_BUILD_CHAT_CONTEXT = chat_service.build_chat_context
 

@@ -10,6 +10,7 @@ import { compactParams, createModel, updateModel, type ModelInput, type ModelPar
 import { MODEL_CAPABILITIES, type ModelCapability } from '../../constants/modelCapabilities'
 import { statusOptions } from '../../constants/status'
 import { errorText } from '../../utils/errors'
+import FallbackModelField from './FallbackModelField'
 import ModelParamsFields from './ModelParamsFields'
 
 // 模型新增 / 编辑：字段多（名称、提供商、地址、密钥、模型名、参数、价格）—— 用抽屉，不用弹窗。
@@ -23,6 +24,7 @@ interface FormValues {
   api_base: string
   api_key: string
   model_name: string
+  fallback_model_id: number | null
   capabilities: ModelCapability[]
   context_window: string
   thinking: '' | 'disabled' | 'enabled'
@@ -34,7 +36,7 @@ interface FormValues {
 type Errors = Partial<Record<keyof FormValues, string>>
 
 const EMPTY: FormValues = {
-  name: '', provider: 'openai', api_base: '', api_key: '', model_name: '',
+  name: '', provider: 'openai', api_base: '', api_key: '', model_name: '', fallback_model_id: null,
   capabilities: [], context_window: '',
   thinking: '', params: {}, price_input: '', price_output: '',
 }
@@ -60,6 +62,7 @@ export default function ModelForm({ open, editing, onClose, onSaved }: Props) {
       api_base: editing.api_base,
       api_key: '',
       model_name: editing.model_name,
+      fallback_model_id: editing.fallback_model_id,
       capabilities: editing.capabilities ?? [],
       context_window: editing.context_window === null || editing.context_window === undefined ? '' : String(editing.context_window),
       thinking: p.thinking ?? '',
@@ -95,6 +98,7 @@ export default function ModelForm({ open, editing, onClose, onSaved }: Props) {
       api_base: values.api_base.trim(),
       model_name: values.model_name.trim(),
       default_params,
+      fallback_model_id: values.fallback_model_id,
       capabilities: values.capabilities,
       context_window: contextWindowOf(values.context_window),
       price_input: priceOf(values.price_input),
@@ -174,6 +178,14 @@ export default function ModelForm({ open, editing, onClose, onSaved }: Props) {
           <Input id="model-model-name" value={values.model_name} onChange={(e) => set('model_name', e.target.value)} placeholder="deepseek-v4-pro-0813" aria-invalid={!!errors.model_name} />
           {errors.model_name && <p className="m-0 text-[12.5px] text-destructive">{errors.model_name}</p>}
         </div>
+
+        <FallbackModelField
+          key={editing?.id ?? 'new'}
+          selfId={editing?.id}
+          value={values.fallback_model_id}
+          saved={editing?.fallback_model_id ? { id: editing.fallback_model_id, name: editing.fallback_model_name ?? `#${editing.fallback_model_id}` } : null}
+          onChange={(id) => set('fallback_model_id', id)}
+        />
 
         <div className="flex flex-col gap-3.5 border-t border-border pt-3.5">
           <h3 className="m-0 text-[13px] font-medium text-foreground">能力与上下文（只用于展示与选型，不影响调用参数）</h3>

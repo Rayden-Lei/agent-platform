@@ -56,6 +56,14 @@ export default function RunOverview({ run }: Props) {
         <Panel title="关联信息">
           <InfoList bare cols={1}>
             {run.model_id && <InfoItem label="模型"><ResourceLink type="model" id={run.model_id} name={run.model_name} /></InfoItem>}
+            {run.fallback_from_model_id && (
+              <InfoItem label="切换自">
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <ResourceLink type="model" id={run.fallback_from_model_id} name={run.fallback_from_model_name} />
+                  <span className="text-[12px] text-muted-foreground">当时不可用，由备用模型回答</span>
+                </span>
+              </InfoItem>
+            )}
             {run.conversation_id && (
               <InfoItem label="会话"><ResourceLink type={conversationResource(run, userId)} id={run.conversation_id} name={`会话 #${run.conversation_id}`} /></InfoItem>
             )}

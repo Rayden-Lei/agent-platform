@@ -62,13 +62,23 @@ def counts_as_failure(exc: BaseException) -> bool:
     return False
 
 
+class ModelUnavailable(BizError):
+    """熔断打开期的快速失败（503）。单独成类：切换备用模型要认出"是模型不可用"，而不是别处抛的 503。"""
+
+
+def can_fail_over(exc: BaseException) -> bool:
+    """换一个模型有可能成功的失败（docs/15 RS-03）：熔断中，以及计入连续失败的那些（连接、超时、429、5xx）。
+    401 / 400 是配置或参数写错了，换模型只会把问题盖住，不切。"""
+    return isinstance(exc, ModelUnavailable) or counts_as_failure(exc)
+
+
 def _retry_after(b: ModelBreaker, now: float) -> int:
     remaining = settings.MODEL_BREAKER_OPEN_SECONDS - (now - (b.opened_at or now))
     return max(math.ceil(remaining), 1)
 
 
-def _unavailable(b: ModelBreaker, retry_after: int) -> BizError:
-    return BizError(
+def _unavailable(b: ModelBreaker, retry_after: int) -> ModelUnavailable:
+    return ModelUnavailable(
         503,
         f"模型「{b.name}」暂时不可用（熔断中，{retry_after} 秒后自动重试）",
         headers={"Retry-After": str(retry_after)},

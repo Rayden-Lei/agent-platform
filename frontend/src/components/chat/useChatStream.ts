@@ -122,6 +122,7 @@ export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React
             if (evt.usage) last.usage = evt.usage
             last.runId = evt.run_id; last.id = evt.message_id; last.metrics = evt.metrics; last.createdAt = new Date().toISOString()
             last.status = 'complete'
+            last.byFallback = evt.fallback_from_model_id != null
           })
           setQuestionId(evt.user_message_id)
         },

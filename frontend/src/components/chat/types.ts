@@ -67,6 +67,8 @@ export interface Msg {
   tools?: ToolStep[]
   usage?: ChatUsage
   runId?: number
+  // 这一轮由备用模型回答（docs/15 RS-03）。只在当场回答时有，历史里看运行记录
+  byFallback?: boolean
   createdAt?: string
   // 回答的结束状态（docs/15 CH-06）：缺省按 complete。failed 时 error 是给使用者看的原因（服务端落库的那句，
   // 或建流前就被拒的 HTTP 错误文案）；调试把历史带给下一轮时跳过 failed 的一问一答

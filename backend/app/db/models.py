@@ -33,6 +33,9 @@ class User(Base, TimestampMixin):
 
 class ModelConfig(Base, TimestampMixin):
     __tablename__ = "models"
+    __table_args__ = (
+        CheckConstraint("fallback_model_id IS NULL OR fallback_model_id <> id", name="ck_models_fallback_not_self"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     provider: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
@@ -45,6 +48,9 @@ class ModelConfig(Base, TimestampMixin):
     # 上下文窗口上限（token，1～2000000）；未配置为空，表示"未知 / 不展示"
     context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # 备用模型（docs/15 RS-03，D-37）：智能体回答时本模型连不上 / 超时 / 限流 / 5xx / 熔断中，且还没吐字，就切到它重来一次。
+    # 只用一层，不顺着备用的备用往下找；备用被停用时不切
+    fallback_model_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("models.id", ondelete="SET NULL"), nullable=True)
     price_input: Mapped[float | None] = mapped_column(Float, nullable=True)
     price_output: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True)
@@ -477,6 +483,8 @@ class Run(Base):
         Index("ix_runs_share_started_at", "share_id", "started_at"),  # 分享链接的每日总量按它计数（docs/15 3.6）
         # 工作台"卡住的运行""今日失败数"按 状态 + 时间窗 查；Alembic 接入前由历史脚本建，这里补声明免得模型与库漂移
         Index("ix_runs_status_started_at", "status", "started_at"),
+        # 只含切换过的少数几行：删模型时外键置空要按它找引用
+        Index("ix_runs_fallback_from_model_id", "fallback_from_model_id", postgresql_where=text("fallback_from_model_id IS NOT NULL")),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     run_type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
@@ -498,6 +506,8 @@ class Run(Base):
     # cost 在收尾时按当时单价折算落库，改单价不追溯，趋势图不会被重写；conversation_id 让运行记录能跳回会话
     model_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("models.id", ondelete="SET NULL"), nullable=True, index=True)
     conversation_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True)
+    # 原本该用、但不可用的模型（docs/15 RS-03）：非空说明这次切到了备用模型，model_id 是实际回答的那个
+    fallback_from_model_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("models.id", ondelete="SET NULL"), nullable=True)
     cost: Mapped[float | None] = mapped_column(Float, nullable=True)
     # 触发来源（2026-09-25 从 input.source 提成列，docs/15 OP-09a）：chat / ui / api_key / schedule / debug。
     # 运营指标按它排除调试流量；server_default 让部署窗口里旧代码的写入不失败，迁移回填可重复执行纠正

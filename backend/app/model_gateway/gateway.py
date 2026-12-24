@@ -3,8 +3,11 @@
 集中处理 API Key 解密、base_url 归一化、流式开关与调用参数合并（模型默认 ← 智能体覆盖），
 上层（对话、工作流 agent 节点、连通测试）只面对 ChatOpenAI 实例与三个 guarded_* 包装。
 """
+import logging
 import threading
 from collections import OrderedDict
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_openai import ChatOpenAI
@@ -16,6 +19,7 @@ from app.db.models import ModelConfig
 from app.model_gateway import breaker, llm_log
 from app.model_gateway.reasoning import ReasoningChatOpenAI
 
+logger = logging.getLogger(__name__)
 
 # 按 (模型 id, updated_at, 生效参数) 缓存 ChatOpenAI 实例：底层 httpx 连接池得以复用，省掉每次对话的 TLS 握手；
 # 模型配置任何改动都会刷新 updated_at，自然换新实例。实例本身线程安全，流式状态是每次调用私有的。
@@ -100,6 +104,42 @@ def _new_llm(model: ModelConfig, params: dict):
         kwargs["extra_body"] = {"thinking": {"type": params["thinking"]}}
     # 用子类而不是 ChatOpenAI：1.6.0 起它不再提取 reasoning_content（见 reasoning.py 顶部说明）
     return ReasoningChatOpenAI(**kwargs)
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    """一个可以发起调用的模型：配置行（熔断、日志、计费按它归属）与按它构建的 LLM 实例。"""
+
+    model: ModelConfig
+    llm: Any
+
+
+async def astream_with_fallback(primary: ModelCall, fallback: ModelCall | None, open_stream: Callable[[Any], AsyncIterator], *,
+                                on_switch: Callable[[BaseException], Awaitable[None]], purpose: str = "chat", run_id: int | None = None):
+    """带备用模型的流式调用（docs/15 RS-03，D-37 选 A）：主模型在第一个分块出来之前失败、且换模型可能有用时，切到备用模型重来一次。
+
+    只在首个分块之前切：已经吐出内容再换，会拼出两段不同模型的回答。只切一次：备用也失败就把备用的错误抛出去，
+    不顺着备用的备用往下找。open_stream(llm) 用给定的 LLM 打开流；on_switch 在切换那一刻、备用开始之前调用一次。
+    """
+    started = False
+    try:
+        async for item in guarded_astream(primary.model, open_stream(primary.llm), purpose=purpose, run_id=run_id):
+            started = True
+            yield item
+        return
+    except Exception as e:
+        if started or fallback is None or not breaker.can_fail_over(e):
+            raise
+        log_switch(primary.model, fallback.model, e, run_id)
+        await on_switch(e)
+    async for item in guarded_astream(fallback.model, open_stream(fallback.llm), purpose=purpose, run_id=run_id):
+        yield item
+
+
+def log_switch(primary: ModelConfig, fallback: ModelConfig, reason: BaseException, run_id: int | None) -> None:
+    """切换是"异常但已自愈"，记 WARN（docs/06 第 13.3 节）；对话与工作流节点两处共用一种写法，便于检索。"""
+    logger.warning("主模型不可用，切换到备用模型 run_id=%s 主模型=%s（%s） 备用=%s（%s） 原因=%s: %s",
+                   run_id, primary.id, primary.name, fallback.id, fallback.name, type(reason).__name__, str(reason)[:200])
 
 
 def guarded_invoke(model: ModelConfig, llm, input_value, *, purpose: str = "chat", run_id: int | None = None):

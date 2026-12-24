@@ -166,6 +166,8 @@ export default function AssistantMessage({ msg, streaming, plain, capabilities, 
             <span className="usage-meta inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
               {/* 停止时已生成了一部分：正文照常显示，元信息最前面标一句，读者知道这段是半截 */}
               {msg.status === 'cancelled' && <><span>已停止</span><Dot /></>}
+              {/* 只给能看运行记录的角色：是哪个模型、为什么切，点运行记录能查到；调用者不需要知道内部换了模型 */}
+              {msg.byFallback && capabilities.showRunLink && <><span title="主模型当时不可用，原因见运行记录">备用模型回答</span><Dot /></>}
               {debugText && <span className="tabular-nums">{debugText}</span>}
               {debugText && usageText && <Dot />}
               {usageText && <span className="tabular-nums" title={usageTitle}>{usageText}</span>}

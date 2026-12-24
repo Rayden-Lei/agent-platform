@@ -332,7 +332,7 @@ class _Related:
 
     def __init__(self, db: Session, runs: list):
         agent_ids = {r.agent_id for r in runs if r.agent_id}
-        model_ids = {r.model_id for r in runs if r.model_id}
+        model_ids = {mid for r in runs for mid in (r.model_id, r.fallback_from_model_id) if mid}
         workflow_ids = {r.workflow_id for r in runs if r.workflow_id}
         user_ids = {r.user_id for r in runs if r.user_id}
         self.agents = rows_to_dict(db.query(Agent.id, Agent.name).filter(Agent.id.in_(agent_ids)).all()) if agent_ids else {}
@@ -345,6 +345,7 @@ class _Related:
             **_run_dict(run),
             "agent_name": self.agents.get(run.agent_id) if run.agent_id else None,
             "model_name": self.models.get(run.model_id) if run.model_id else None,
+            "fallback_from_model_name": self.models.get(run.fallback_from_model_id) if run.fallback_from_model_id else None,
             "workflow_name": self.workflows.get(run.workflow_id) if run.workflow_id else None,
             "username": self.users.get(run.user_id) if run.user_id else None,
         }
@@ -358,7 +359,7 @@ def _run_dict(r: Run) -> dict:
     """运行记录 → 对外字典。来源、定时任务、API Key、智能体版本都是列，方便追溯触发来源与回答用的配置。"""
     return {
         "id": r.id, "run_type": r.run_type, "agent_id": r.agent_id, "workflow_id": r.workflow_id, "user_id": r.user_id,
-        "model_id": r.model_id, "conversation_id": r.conversation_id,
+        "model_id": r.model_id, "fallback_from_model_id": r.fallback_from_model_id, "conversation_id": r.conversation_id,
         "source": r.source, "schedule_id": r.schedule_id, "api_key_id": r.api_key_id, "share_id": r.share_id,
         "agent_version": r.agent_version, "workflow_version": r.workflow_version,
         "status": r.status, "error": r.error, "output": r.output, "latency_ms": r.latency_ms,

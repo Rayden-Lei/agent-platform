@@ -84,6 +84,9 @@ export default function ModelDrawer({ model, breaker, testing, canManage, onClos
             <InfoItem label="上下文长度">
               {model.context_window ? <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatNumber(model.context_window)} token</span> : <span className="text-muted-foreground">未配置</span>}
             </InfoItem>
+            <InfoItem label="备用模型">
+              {model.fallback_model_name ?? <span className="text-muted-foreground">未配置</span>}
+            </InfoItem>
             <InfoItem label="思考模式">
               {model.default_params?.thinking
                 ? <StatusTag domain="thinking" value={String(model.default_params.thinking)} />

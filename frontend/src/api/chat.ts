@@ -142,7 +142,8 @@ export interface ChatStreamHandlers {
   onPrompt?: (prompt: PromptInfo) => void // 仅调试
   onTrace?: (step: TraceStep) => void // 仅调试
   // 流结束：回传会话 id、本轮运行记录 id（可跳到运行详情）、回答与问题的消息 id 与用量；调试不带会话与消息 id，多带 metrics
-  onDone?: (evt: { conversation_id?: number; run_id?: number; message_id?: number; user_message_id?: number; usage?: ChatTokenUsage; metrics?: DebugMetrics }) => void
+  // fallback_from_model_id 非空 = 主模型当时不可用，这一轮由备用模型回答（docs/15 RS-03）
+  onDone?: (evt: { conversation_id?: number; run_id?: number; message_id?: number; user_message_id?: number; usage?: ChatTokenUsage; metrics?: DebugMetrics; fallback_from_model_id?: number }) => void
 }
 
 // 只对智能体对话、模型对话与分享访客生效（docs/15 CH-06，2026-12-14 起），两者互斥、都必须带 conversation_id、不能与 client_message_id 同用：
@@ -292,7 +293,7 @@ export async function streamSse(url: string, body: ChatPayload | DebugChatPayloa
         case 'done':
           // 流结束：回传会话 id、运行 id 与 usage，新会话的 id 在此首次出现
           handlers.onDone?.({ conversation_id: evt.conversation_id, run_id: evt.run_id, message_id: evt.message_id,
-            user_message_id: evt.user_message_id ?? undefined, usage: evt.usage, metrics: evt.metrics })
+            user_message_id: evt.user_message_id ?? undefined, usage: evt.usage, metrics: evt.metrics, fallback_from_model_id: evt.fallback_from_model_id })
           if (evt.conversation_id) newCid = evt.conversation_id
           break
       }

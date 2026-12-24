@@ -15,9 +15,10 @@ from app.core.exceptions import BizError
 from app.db.models import Agent, ApiKey, Conversation, KnowledgeBase, Message, ModelConfig, Run, Tool
 from app.db.session import SessionLocal, rows_to_dict
 from app.model_gateway import breaker
-from app.model_gateway.gateway import build_llm, guarded_invoke
+from app.model_gateway.gateway import ModelCall, build_llm, guarded_invoke
 from app.runtime import chat_trace
 from app.runtime.agent_config import AgentRunConfig, load_version_config, resolve_live_config, run_config_from_snapshot, snapshot_of, usable_model
+from app.runtime.fallback import fallback_call_of
 from app.runtime.retrieval import EMPTY_RETRIEVAL, kb_context_block, retrieve_all
 from app.runtime.skills import enabled_skills, skills_block
 from app.schemas import AgentIn
@@ -47,6 +48,16 @@ class ChatContext:
     retrieval_ms: int = 0
     # 本轮是否检索过知识库（智能体绑了知识库）：没绑的对话不写 rag_retrieve 审计（docs/15 OP-18 降噪）
     kb_searched: bool = False
+    # 备用模型（docs/15 RS-03）：None 即不切换。模型对话不带它 —— 那是"试这个模型"的入口，换一个答就失去意义了
+    fallback: ModelCall | None = None
+    # 切换之后：model / llm 已换成备用的，这里记原本该用的那个模型的 id
+    fallback_from_model_id: int | None = None
+
+    def switch_to_fallback(self) -> None:
+        """改用备用模型：之后的计费、调用链、摘要都按实际回答的模型算。"""
+        assert self.fallback is not None  # 只在配了备用时调用
+        self.fallback_from_model_id = self.model.id
+        self.model, self.llm, self.fallback = self.fallback.model, self.fallback.llm, None
 
 
 def _user_content(text: str, attachment_block: str | None) -> str:
@@ -347,7 +358,8 @@ def _context_from_config(db: Session, cfg: AgentRunConfig, message_text: str, ro
     system_prompt = cfg.system_prompt + skills_block(skills) + (("\n\n" + kb_context) if kb_context else "")
     return ChatContext(model=model, llm=llm, tools=tools, system_prompt=system_prompt, citations=retrieval.citations, history_messages=[],
                        acl_rejected=retrieval.acl_rejected, rerank_mode=retrieval.rerank_mode, kb_unsearchable=retrieval.kb_unsearchable,
-                       trace=steps if trace else [], retrieval_ms=retrieval_ms, kb_searched=bool(cfg.kb_ids))
+                       trace=steps if trace else [], retrieval_ms=retrieval_ms, kb_searched=bool(cfg.kb_ids),
+                       fallback=fallback_call_of(db, model, cfg.params))
 
 
 def build_chat_context(db: Session, agent_id: int, message_text: str, conversation_id: int, role: str | None = None,

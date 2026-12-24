@@ -242,6 +242,7 @@ class ModelIn(BaseModel):
     # 能力标签（docs/15 RS-02）：集合外的值 422；重复值去重保序后落库
     capabilities: list[Literal["vision", "tools", "reasoning"]] = Field(default_factory=list)
     context_window: Optional[int] = Field(None, ge=1, le=2000000)
+    fallback_model_id: Optional[int] = None  # 备用模型（docs/15 RS-03）；空 = 不切换。存在性与"不能是自己"由服务层判（400）
 
     @field_validator("capabilities")
     @classmethod
@@ -267,6 +268,8 @@ class ModelOut(BaseModel):
     default_params: dict
     capabilities: list[str] = Field(default_factory=list)
     context_window: Optional[int] = None
+    fallback_model_id: Optional[int] = None
+    fallback_model_name: Optional[str] = None
     is_enabled: bool
     price_input: Optional[float] = None
     price_output: Optional[float] = None

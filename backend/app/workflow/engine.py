@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Callable, TypedDict
 
 import httpx
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphInterrupt, GraphRecursionError
 from langgraph.graph import END, START, StateGraph
@@ -18,12 +20,14 @@ from langgraph.types import interrupt
 
 from app.config import settings
 from app.core.exceptions import BizError
-from app.db.models import RunNode, Tool
+from app.db.models import ModelConfig, RunNode, Tool
 from app.db.session import SessionLocal
-from app.model_gateway.gateway import build_llm, guarded_invoke
+from app.model_gateway import breaker
+from app.model_gateway.gateway import ModelCall, build_llm, guarded_invoke, log_switch
 from app.rag.retriever import retrieve
 from app.runtime import sandbox
 from app.runtime.agent_config import resolve_live_config, usable_model
+from app.runtime.fallback import fallback_call_of, record_model_switch
 from app.runtime.retrieval import kb_context_block, retrieve_all
 from app.runtime.skills import enabled_skills, skills_block
 from app.tools.executor import execute_tool
@@ -335,7 +339,6 @@ def _make_agent_node(config: dict, run_id: int, node_id: str, role: str | None =
         try:
             live = resolve_live_config(db, agent_id)
             model = usable_model(db, live.model_id)
-            llm = build_llm(model, live.params)  # 与对话同一口径：智能体参数覆盖模型默认（FR-042）
             question = str(input_val)
             skills = enabled_skills(db, live.skill_ids)
             system_prompt = (prompt_override or live.system_prompt) + skills_block(skills)
@@ -343,17 +346,13 @@ def _make_agent_node(config: dict, run_id: int, node_id: str, role: str | None =
                 # 工作流里没有对话历史可改写，直接以节点输入作查询
                 system_prompt += "\n\n" + kb_context_block(retrieve_all(live.kb_ids, [question], role).citations)
             messages = [SystemMessage(content=system_prompt), HumanMessage(content=question)]
-            if live.tool_ids or skills:
-                content, usage = _invoke_with_tools(db, live, model, llm, skills, messages, run_id)
-            else:
-                # 经熔断包装：打开期直接抛 503，节点按失败收尾，错误文本含"熔断中"
-                resp = guarded_invoke(model, llm, messages, purpose="workflow", run_id=run_id)
-                content, usage = resp.content, _usage_of(resp)
+            content, usage, answered_by = _agent_answer(db, live, ModelCall(model, build_llm(model, live.params)),
+                                                        fallback_call_of(db, model, live.params), skills, messages, run_id)
             out = _finalize_node_output(node_id, content, config)
             out["steps"] = [f"agent:{live.name}"]
             if usage:
                 # 记到运行上：工作流的 token 与成本原先一直是 0（2026-11-18 审计）
-                out["usage_by_model"] = {str(model.id): usage}
+                out["usage_by_model"] = {str(answered_by.id): usage}
             _finish_node(rn_id, "success", out["output"])
             return out
         except Exception as e:
@@ -382,6 +381,44 @@ def _usage_of(message: Any) -> dict:
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
 
 
+class _FirstReply(BaseCallbackHandler):
+    """记住模型有没有成功返回过一次。工具循环里第一次返回之后工具可能已经执行，这时再换模型重来会把工具又执行一遍。"""
+
+    def __init__(self) -> None:
+        self.seen = False
+
+    def on_llm_end(self, response, **kwargs) -> None:  # noqa: ARG002（签名由 LangChain 定）
+        self.seen = True
+
+
+def _agent_answer(db, live, primary: ModelCall, backup: ModelCall | None, skills: list, messages: list,
+                  run_id: int | None) -> tuple[Any, dict, ModelConfig]:
+    """智能体节点的一次回答，返回 (正文, 用量, 实际回答的模型)。
+
+    备用模型（docs/15 RS-03）与对话同一口径：主模型一次都没答成、且换模型可能有用时切一次，备用也失败就把它的错误抛出去。
+    """
+    first_reply = _FirstReply()
+    try:
+        content, usage = _call_agent_model(db, live, primary, skills, messages, run_id, first_reply)
+        return content, usage, primary.model
+    except Exception as e:
+        if backup is None or first_reply.seen or not breaker.can_fail_over(e):
+            raise
+        log_switch(primary.model, backup.model, e, run_id)
+    if run_id is not None:  # 编辑器试跑没有运行记录
+        record_model_switch(run_id, primary.model.id, backup.model.id)
+    content, usage = _call_agent_model(db, live, backup, skills, messages, run_id, _FirstReply())
+    return content, usage, backup.model
+
+
+def _call_agent_model(db, live, call: ModelCall, skills: list, messages: list, run_id: int | None, first_reply: _FirstReply) -> tuple[Any, dict]:
+    if live.tool_ids or skills:
+        return _invoke_with_tools(db, live, call.model, call.llm, skills, messages, run_id, first_reply)
+    # 经熔断包装：打开期直接抛 503，节点按失败收尾，错误文本含"熔断中"
+    resp = guarded_invoke(call.model, call.llm, messages, purpose="workflow", run_id=run_id)
+    return resp.content, _usage_of(resp)
+
+
 class _ToolLoop:
     """把工具循环包成 guarded_invoke 能调的对象：轮数超限不是模型故障，不能记进熔断。
 
@@ -389,18 +426,18 @@ class _ToolLoop:
     GraphRecursionError 是"模型一直要调工具、停不下来"，在这里转成 None，由调用方按节点失败收尾。
     """
 
-    def __init__(self, graph, recursion_limit: int):
+    def __init__(self, graph, recursion_limit: int, first_reply: _FirstReply):
         self.graph = graph
-        self.recursion_limit = recursion_limit
+        self.config: RunnableConfig = {"recursion_limit": recursion_limit, "callbacks": [first_reply]}
 
     def invoke(self, input_value):
         try:
-            return self.graph.invoke(input_value, {"recursion_limit": self.recursion_limit})
+            return self.graph.invoke(input_value, self.config)
         except GraphRecursionError:
             return None
 
 
-def _invoke_with_tools(db, live, model, llm, skills: list, messages: list, run_id: int | None) -> tuple[str, dict]:
+def _invoke_with_tools(db, live, model, llm, skills: list, messages: list, run_id: int | None, first_reply: _FirstReply) -> tuple[Any, dict]:
     """绑了工具或技能的智能体节点：与对话同一个工具循环（create_react_agent），同步跑完取最终回答。
 
     工具装配与对话同一口径（build_tools：内置 current_time / calculator 恒有，停用的工具不暴露，
@@ -411,7 +448,7 @@ def _invoke_with_tools(db, live, model, llm, skills: list, messages: list, run_i
     tool_dbs = db.query(Tool).filter(Tool.id.in_(live.tool_ids)).all() if live.tool_ids else []
     tools = build_tools(tool_dbs, source="workflow", agent_id=live.agent_id, run_id=run_id, skills=skills)
     max_rounds = settings.TOOL_CALL_MAX_ROUNDS
-    loop = _ToolLoop(create_react_agent(llm, tools), 2 * max_rounds + 1)
+    loop = _ToolLoop(create_react_agent(llm, tools), 2 * max_rounds + 1, first_reply)
     result = guarded_invoke(model, loop, {"messages": messages}, purpose="workflow", run_id=run_id)
     if result is None:
         raise ValueError(f"智能体工具调用超过 {max_rounds} 轮上限，已终止")

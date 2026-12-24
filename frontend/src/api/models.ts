@@ -23,6 +23,9 @@ export interface ModelRow {
   default_params: ModelParams
   capabilities: ModelCapability[]
   context_window: number | null
+  // 备用模型（docs/15 RS-03）：智能体回答时本模型不可用、且还没开始回答，就切到它一次
+  fallback_model_id: number | null
+  fallback_model_name: string | null
   is_enabled: boolean
   price_input: number | null
   price_output: number | null
@@ -41,6 +44,7 @@ export interface ModelInput {
   default_params?: ModelParams
   capabilities?: ModelCapability[]
   context_window?: number | null
+  fallback_model_id?: number | null // 整体覆盖：不传等于清空
   price_input?: number | null
   price_output?: number | null
 }

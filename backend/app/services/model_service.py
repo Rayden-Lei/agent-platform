@@ -31,25 +31,42 @@ SYSTEM_TASK_KEY = "system_task_model_id"
 DEFAULT_MODEL_KEYS = {DEFAULT_CHAT_KEY: "默认对话模型", SYSTEM_TASK_KEY: "系统任务模型"}
 
 
-def _to_dict(m: ModelConfig, agents_count: int = 0, creator: str | None = None) -> dict:
-    """模型配置 → 对外字典（永不带密钥），附引用智能体数与创建人。"""
-    return {
-        "id": m.id, "name": m.name, "provider": m.provider, "api_base": m.api_base, "model_name": m.model_name,
-        "default_params": m.default_params or {}, "is_enabled": m.is_enabled,
-        "capabilities": m.capabilities or [], "context_window": m.context_window,
-        "price_input": m.price_input, "price_output": m.price_output,
-        "agents_count": agents_count, "created_by": m.created_by, "created_by_username": creator,
-        "created_at": m.created_at.isoformat() if m.created_at else None,
-        "updated_at": m.updated_at.isoformat() if m.updated_at else None,
-    }
+class _Related:
+    """一页模型的关联信息（引用智能体数、创建人、备用模型名）：各一次查询，内存装配，不逐行查库。"""
+
+    def __init__(self, db: Session, models: list):
+        self.counts = {mid: len(agent_ids) for mid, agent_ids in agent_service.agent_ids_using_models(db, {m.id for m in models}).items()}
+        creator_ids = {m.created_by for m in models if m.created_by}
+        self.creators = rows_to_dict(db.query(User.id, User.username).filter(User.id.in_(creator_ids)).all()) if creator_ids else {}
+        fallback_ids = {m.fallback_model_id for m in models if m.fallback_model_id}
+        self.fallbacks = rows_to_dict(db.query(ModelConfig.id, ModelConfig.name).filter(ModelConfig.id.in_(fallback_ids)).all()) if fallback_ids else {}
+
+    def to_dict(self, m: ModelConfig) -> dict:
+        """模型配置 → 对外字典（永不带密钥）。"""
+        return {
+            "id": m.id, "name": m.name, "provider": m.provider, "api_base": m.api_base, "model_name": m.model_name,
+            "default_params": m.default_params or {}, "is_enabled": m.is_enabled,
+            "capabilities": m.capabilities or [], "context_window": m.context_window,
+            "fallback_model_id": m.fallback_model_id, "fallback_model_name": self.fallbacks.get(m.fallback_model_id),
+            "price_input": m.price_input, "price_output": m.price_output,
+            "agents_count": int(self.counts.get(m.id, 0)), "created_by": m.created_by, "created_by_username": self.creators.get(m.created_by),
+            "created_at": m.created_at.isoformat() if m.created_at else None,
+            "updated_at": m.updated_at.isoformat() if m.updated_at else None,
+        }
 
 
-def _related(db: Session, models: list) -> tuple[dict, dict]:
-    ids = {m.id for m in models}
-    counts = {mid: len(agent_ids) for mid, agent_ids in agent_service.agent_ids_using_models(db, ids).items()}
-    creator_ids = {m.created_by for m in models if m.created_by}
-    creators = rows_to_dict(db.query(User.id, User.username).filter(User.id.in_(creator_ids)).all()) if creator_ids else {}
-    return counts, creators
+def _check_fallback(db: Session, fallback_id: int | None, *, model_id: int | None = None, current: int | None = None) -> None:
+    """备用模型的合法性：不能是自己，必须存在且启用（400）。没改动就不查：备用后来被停用时，改别的字段照样能保存。
+
+    允许互为备用（A 的备用是 B、B 的备用是 A）：运行时只切一次、不顺着往下找，不会来回切。
+    """
+    if fallback_id is None or fallback_id == current:
+        return
+    if fallback_id == model_id:
+        raise BizError(400, "备用模型不能是自己")
+    fallback = db.get(ModelConfig, fallback_id)
+    if fallback is None or not fallback.is_enabled:
+        raise BizError(400, "备用模型不存在或已停用")
 
 
 def list_models(db: Session, params: PageParams, q: str | None = None, provider: str | None = None, is_enabled: bool | None = None, sort: SortParams | None = None) -> dict:
@@ -67,8 +84,8 @@ def list_models(db: Session, params: PageParams, q: str | None = None, provider:
     if is_enabled is not None:
         query = query.filter(ModelConfig.is_enabled.is_(is_enabled))
     page = paginate(apply_sort(query, sort, SORTABLE, [ModelConfig.id.asc()]), params)
-    counts, creators = _related(db, page["items"])
-    page["items"] = [_to_dict(m, int(counts.get(m.id, 0)), creators.get(m.created_by)) for m in page["items"]]
+    related = _Related(db, page["items"])
+    page["items"] = [related.to_dict(m) for m in page["items"]]
     return page
 
 
@@ -76,6 +93,7 @@ def create_model(db: Session, data: ModelIn, user: User) -> dict:
     """新建模型配置：API Key 加密后落库（库中不存明文），并写审计。"""
     if not data.api_key:
         raise BizError(400, "新建模型必须填写 API Key")
+    _check_fallback(db, data.fallback_model_id)
     m = ModelConfig(
         name=data.name,
         provider=data.provider,
@@ -85,6 +103,7 @@ def create_model(db: Session, data: ModelIn, user: User) -> dict:
         default_params=data.default_params.to_dict(),
         capabilities=data.capabilities,
         context_window=data.context_window,
+        fallback_model_id=data.fallback_model_id,
         price_input=data.price_input,
         price_output=data.price_output,
         created_by=user.id,
@@ -93,7 +112,7 @@ def create_model(db: Session, data: ModelIn, user: User) -> dict:
     db.commit()
     db.refresh(m)
     record_audit(db, user, "create", "model", m.id, detail={"name": m.name})
-    return _to_dict(m, 0, user.username)
+    return _Related(db, [m]).to_dict(m)
 
 
 def get_model(db: Session, model_id: int) -> ModelConfig:
@@ -109,8 +128,7 @@ def get_model_detail(db: Session, model_id: int) -> dict:
     m = get_model(db, model_id)
     agent_ids = agent_service.agent_ids_using_models(db, {model_id})[model_id]
     agents = [{"id": a.id, "name": a.name, "status": a.status} for a in db.query(Agent).filter(Agent.id.in_(agent_ids)).order_by(Agent.id).all()] if agent_ids else []
-    _, creators = _related(db, [m])
-    return {**_to_dict(m, len(agents), creators.get(m.created_by)), "agents": agents}
+    return {**_Related(db, [m]).to_dict(m), "agents": agents}
 
 
 # ---------- 系统默认模型（docs/15 RS-02）----------
@@ -228,8 +246,9 @@ def update_model(db: Session, model_id: int, data: ModelIn, user: User) -> dict:
     """覆盖式更新模型配置；api_key 为空表示沿用已有密钥，仅当提交了新的非空 Key 时才重新加密覆盖。
     写审计 update（2026-09-29 起，docs/15 RS-06；此前改地址、换密钥都不留痕）：detail 只记改了哪些字段，密钥只记"已更换"。"""
     m = get_model(db, model_id)
+    _check_fallback(db, data.fallback_model_id, model_id=m.id, current=m.fallback_model_id)
     fields = ("name", "provider", "api_base", "model_name", "default_params", "capabilities", "context_window",
-              "price_input", "price_output")
+              "fallback_model_id", "price_input", "price_output")
     before = {f: getattr(m, f) for f in fields}
     m.name = data.name
     m.provider = data.provider
@@ -240,6 +259,7 @@ def update_model(db: Session, model_id: int, data: ModelIn, user: User) -> dict:
     m.default_params = data.default_params.to_dict()
     m.capabilities = data.capabilities
     m.context_window = data.context_window
+    m.fallback_model_id = data.fallback_model_id
     m.price_input = data.price_input
     m.price_output = data.price_output
     changed = [f for f in fields if before[f] != getattr(m, f)]
@@ -247,8 +267,7 @@ def update_model(db: Session, model_id: int, data: ModelIn, user: User) -> dict:
     db.refresh(m)
     if changed or data.api_key:
         record_audit(db, user, "update", "model", m.id, detail={"name": m.name, "changed": changed, **({"api_key": "已更换"} if data.api_key else {})})
-    counts, creators = _related(db, [m])
-    return _to_dict(m, int(counts.get(m.id, 0)), creators.get(m.created_by))
+    return _Related(db, [m]).to_dict(m)
 
 
 def set_model_enabled(db: Session, model_id: int, enabled: bool, user: User) -> dict:

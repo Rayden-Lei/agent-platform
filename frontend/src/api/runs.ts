@@ -15,6 +15,9 @@ export interface RunRow {
   username: string | null
   model_id: number | null
   model_name: string | null
+  // 非空 = 原本该用的模型当时不可用，这次由备用模型回答（model_id 是实际回答的那个，docs/15 RS-03）
+  fallback_from_model_id: number | null
+  fallback_from_model_name: string | null
   conversation_id: number | null
   source: RunSource // runs.source 列，2026-09-25 起必有值（此前从 input 推算、可能为空）
   schedule_id: number | null
