@@ -27,7 +27,7 @@ from app.core.request_context import get_client_ip, get_request_id
 from app.core.security import GUEST_TOKEN_TYPE, create_guest_token, decode_token, hash_password, verify_password
 from app.db.models import Agent, AgentShare, KnowledgeBase, Message, ModelConfig, ShareQuotaUsage, Tool, User
 from app.rag.retriever import kb_allows
-from app.runtime.agent_config import load_version_config
+from app.runtime.agent_config import load_version_config, public_opening
 from app.services import chat_turn, conversation_service
 
 logger = logging.getLogger(__name__)
@@ -187,10 +187,10 @@ def _published_version(agent: Agent) -> int:
 
 
 def public_info(db: Session, code: str) -> dict:
-    """访客页的资料：只有名称、简介、访问方式与是否要密码（开场白类字段第 2 批起有值）。名称与简介取线上版本。"""
+    """访客页的资料：只有名称、简介、开场白与开场问题、访问方式与是否要密码。前四项取线上版本，草稿改了不影响访客看到的。"""
     share, agent, _ = _available(db, code)
     cfg = load_version_config(db, agent.id, _published_version(agent))
-    return {"agent_name": cfg.name, "description": cfg.description, "opening_statement": None, "starter_questions": [],
+    return {"agent_name": cfg.name, "description": cfg.description, **public_opening(cfg.chat_config),
             "access_mode": share.access_mode, "password_required": bool(share.password_hash), "show_citations": share.show_citations}
 
 

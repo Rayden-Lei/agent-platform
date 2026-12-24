@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
+import { MessagesSquare } from 'lucide-react'
 import { useParams } from 'react-router-dom'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/shadcn/sheet'
 import { useShareAccess } from '../hooks/useShareAccess'
 import { useShareChat } from '../hooks/useShareChat'
 import { useVisualViewportHeight } from '../hooks/useVisualViewportHeight'
 import ChatPanel from '../components/chat/ChatPanel'
+import ChatWelcome from '../components/chat/ChatWelcome'
 import ConversationList from '../components/chat/ConversationList'
 import { CHAT_MESSAGE_MAX_CHARS } from '../components/chat/types'
 import ErrorBoundary from '../components/common/ErrorBoundary'
@@ -74,7 +76,18 @@ export default function SharePage() {
           <ChatPanel
             header={<ShareHeader name={info.agent_name} description={info.description} onOpenList={() => setListOpen(true)} onNew={newConversation} />}
             messages={chat.messages} sending={chat.stream.sending} loading={chat.loadingMessages} isMobile={isMobile}
-            emptyHint={`向「${info.agent_name}」提问，开始对话`} maxLength={CHAT_MESSAGE_MAX_CHARS}
+            emptyHint={(
+              <ChatWelcome
+                compact
+                title={info.opening_statement ? info.agent_name : `向「${info.agent_name}」提问，开始对话`}
+                opening={info.opening_statement}
+                icon={<MessagesSquare className="size-6" />}
+                starters={info.starter_questions}
+                onPickStarter={chat.stream.send}
+                disabled={chat.stream.sending}
+              />
+            )}
+            maxLength={CHAT_MESSAGE_MAX_CHARS}
             // 重新生成与编辑重答走服务端语义（docs/15 CH-06）：访客改问题、点重答都不会在会话里留下重复的问答
             capabilities={{ showCitations: info.show_citations, allowRegenerate: true, allowEdit: true }}
             onSend={chat.stream.send} onStop={chat.stream.stop} onRegenerate={chat.stream.regenerate} onEdit={chat.stream.edit}

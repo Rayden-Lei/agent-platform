@@ -67,7 +67,7 @@ def list_available_agents(
     user: User = Depends(get_current_user),
 ):
     """可对话的智能体（本模块唯一不限角色的接口）：任何登录身份都可调，含 caller 与 API Key（只列 Key 作用域内的）。
-    只返回已发布的，且只带 id / 名称 / 描述 / 发布时间，名称与描述取线上快照。对话页下拉用它，外部系统也用它发现可调的智能体。"""
+    只返回已发布的，且只带 id / 名称 / 描述 / 开场白 / 开场问题 / 发布时间，除发布时间外都取线上快照。对话页下拉用它，外部系统也用它发现可调的智能体。"""
     return agent_service.list_available_agents(db, params, q, api_key=current_api_key(request))
 
 

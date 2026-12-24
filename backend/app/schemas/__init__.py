@@ -1,8 +1,8 @@
 import re
 from datetime import datetime
-from typing import Generic, Literal, Optional, TypeVar
+from typing import Annotated, Generic, Literal, Optional, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 T = TypeVar("T")
 
@@ -278,6 +278,29 @@ class ModelOut(BaseModel):
     updated_at: Optional[str] = None
 
 
+STARTER_QUESTIONS_MAX = 6  # 首屏按钮位有限，再多就把输入框挤出屏幕（docs/15 1.2 冲突裁决）
+
+
+class ChatConfig(BaseModel):
+    """智能体的对话侧配置（agents.chat_config，docs/15 AG-06，FR-053）。只认这些键，未知键 422。
+
+    开场白（Markdown）与开场问题只在新会话首屏展示：不写进消息表，也不进模型上下文（D-24）。
+    首尾空白先去掉再量长度；开场问题去掉空的与重复的之后再数条数 —— 编辑时留着的空行不该占名额。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    opening_statement: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
+    starter_questions: list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = Field(default_factory=list)
+
+    @field_validator("starter_questions")
+    @classmethod
+    def _clean_questions(cls, value: list[str]) -> list[str]:
+        cleaned = [q for q in dict.fromkeys(value) if q]
+        if len(cleaned) > STARTER_QUESTIONS_MAX:
+            raise ValueError(f"开场问题最多 {STARTER_QUESTIONS_MAX} 条")
+        return cleaned
+
+
 class AgentIn(BaseModel):
     """创建 / 更新智能体。system_prompt 与 prompt_template_id 二选一（FR-028）：
     绑定模板时 system_prompt 必须省略或为空，服务端用模板 + prompt_variables 渲染写入。"""
@@ -294,6 +317,7 @@ class AgentIn(BaseModel):
     skill_ids: list[int] = Field(default_factory=list, max_length=20)
     prompt_template_id: Optional[int] = None
     prompt_variables: dict = Field(default_factory=dict)
+    chat_config: ChatConfig = Field(default_factory=ChatConfig)  # 开场白与开场问题（FR-053）
 
     @field_validator("kb_ids", "tool_ids", "skill_ids")
     @classmethod
@@ -334,6 +358,7 @@ class AgentOut(BaseModel):
     prompt_template_id: Optional[int] = None
     prompt_template_version: Optional[int] = None
     prompt_variables: dict = Field(default_factory=dict)
+    chat_config: ChatConfig = Field(default_factory=ChatConfig)
     # 模板当前版本高于绑定时版本；模板改版不自动传播，由开发者重新保存
     prompt_template_outdated: bool = False
     # 列表附带的关联信息（页面深度优化）：模型名、模板名、创建人、时间、最近 7 天运行数与最近运行时间
@@ -376,10 +401,12 @@ class AgentDetailOut(AgentOut):
 class AgentBriefOut(BaseModel):
     """可对话智能体的对外资料（GET /agents/available）。caller 与 API Key 都拿得到，
     字段白名单靠这个模型保证：提示词、模型、工具、知识库、模板变量一律不出。
-    名称与描述取线上快照；时间是发布时间 —— 不能用 updated_at，那是草稿的编辑时间（2026-09-25 一次切换）。"""
+    名称、描述、开场白与开场问题取线上快照；时间是发布时间 —— 不能用 updated_at，那是草稿的编辑时间（2026-09-25 一次切换）。"""
 
     model_config = ConfigDict(from_attributes=True)
     id: int
     name: str
     description: Optional[str] = None
+    opening_statement: Optional[str] = None  # Markdown；没配置为空
+    starter_questions: list[str] = Field(default_factory=list)
     published_at: Optional[datetime] = None

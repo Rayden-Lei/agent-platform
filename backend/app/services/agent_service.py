@@ -9,7 +9,7 @@ from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.core.prompt_render import render
 from app.db.session import rows_to_dict
 from app.db.models import Agent, AgentVersion, ApiKey, KnowledgeBase, ModelConfig, PromptTemplate, Run, Skill, Tool, User
-from app.runtime.agent_config import SNAPSHOT_FIELDS, normalize_snapshot, resolve_live_config, snapshot_of
+from app.runtime.agent_config import SNAPSHOT_FIELDS, normalize_chat_config, normalize_snapshot, public_opening, resolve_live_config, snapshot_of
 from app.schemas import AgentIn, AgentUpdateIn
 from app.services import api_key_service, kb_service, run_service
 
@@ -52,6 +52,7 @@ class _Related:
             "status": a.status, "version": a.version,
             "prompt_template_id": a.prompt_template_id, "prompt_template_version": a.prompt_template_version,
             "prompt_variables": a.prompt_variables or {}, "prompt_template_outdated": outdated,
+            "chat_config": normalize_chat_config(a.chat_config),
             "model_name": self.models.get(a.model_id), "prompt_template_name": template.name if template else None,
             "created_by": a.created_by, "created_by_username": self.creators.get(a.created_by),
             "created_at": a.created_at.isoformat() if a.created_at else None,
@@ -123,7 +124,8 @@ def inline_snapshot(db: Session, data: AgentIn) -> dict:
     校验与保存同一口径（引用 404 / 400、模板渲染），不写 agents 行（docs/15 3.4）。"""
     validate_agent_config(db, data.model_id, data.tool_ids, data.kb_ids, data.skill_ids)
     return {"name": data.name, "description": data.description, "model_id": data.model_id, "params": data.params.to_dict(),
-            "kb_ids": data.kb_ids, "tool_ids": data.tool_ids, "skill_ids": data.skill_ids, **_prompt_fields(db, data)}
+            "kb_ids": data.kb_ids, "tool_ids": data.tool_ids, "skill_ids": data.skill_ids, "chat_config": data.chat_config.model_dump(),
+            **_prompt_fields(db, data)}
 
 
 def list_agents(db: Session, params: PageParams, q: str | None = None, status: str | None = None, model_id: int | None = None,
@@ -174,7 +176,7 @@ def agent_ids_using_models(db: Session, model_ids: set) -> dict[int, set]:
 
 
 def list_available_agents(db: Session, params: PageParams, q: str | None = None, api_key: ApiKey | None = None) -> dict:
-    """可对话的智能体：只列已发布且有线上版本的，名称与描述取线上快照（草稿改名不影响对外展示），
+    """可对话的智能体：只列已发布且有线上版本的，名称、描述与开场白取线上快照（草稿改名不影响对外展示），
     q 按线上名称模糊，按 id 升序（与对话页原来的默认选中口径一致）。字段白名单由路由的 AgentBriefOut 保证。
     API Key 请求只列作用域内的（docs/15 3.7.1）。"""
     query = (
@@ -187,19 +189,20 @@ def list_available_agents(db: Session, params: PageParams, q: str | None = None,
     if q:
         query = query.filter(AgentVersion.snapshot["name"].astext.ilike(f"%{q}%"))
     return paginate(query.order_by(Agent.id.asc()), params, lambda r: {
-        "id": r.id, "name": (r.snapshot or {}).get("name"), "description": (r.snapshot or {}).get("description"), "published_at": r.published_at,
+        "id": r.id, "name": (r.snapshot or {}).get("name"), "description": (r.snapshot or {}).get("description"),
+        **public_opening((r.snapshot or {}).get("chat_config")), "published_at": r.published_at,
     })
 
 
 def get_available_agent(db: Session, agent_id: int, api_key: ApiKey | None = None) -> dict:
-    """单个可对话智能体（与列表同一口径）：名称与描述取线上快照；不存在 404、未发布 403「智能体未发布」、已下线 403「智能体已下线」；
+    """单个可对话智能体（与列表同一口径）：名称、描述与开场白取线上快照；不存在 404、未发布 403「智能体未发布」、已下线 403「智能体已下线」；
     API Key 请求另须在作用域内（403，与对话同一句）。"""
     api_key_service.check_agent_scope(api_key, agent_id)
     live = resolve_live_config(db, agent_id)
     agent = db.get(Agent, agent_id)
     if agent is None:  # resolve_live_config 上面已按 404 拦过，这里重复判断只为让检查器收窄
         raise BizError(404, "智能体不存在")
-    return {"id": agent_id, "name": live.name, "description": live.description, "published_at": agent.published_at}
+    return {"id": agent_id, "name": live.name, "description": live.description, **public_opening(live.chat_config), "published_at": agent.published_at}
 
 
 def _check_ids(db: Session, model_cls, ids: list, label: str) -> None:
@@ -254,6 +257,7 @@ def create_agent(db: Session, data: AgentIn, user: User) -> dict:
         kb_ids=data.kb_ids,
         tool_ids=data.tool_ids,
         skill_ids=data.skill_ids,
+        chat_config=data.chat_config.model_dump(),
         created_by=user.id,
     )
     _apply_prompt(db, a, data)
@@ -299,6 +303,7 @@ def duplicate_agent(db: Session, agent_id: int, user: User) -> dict:
         prompt_template_id=src.prompt_template_id,
         prompt_template_version=src.prompt_template_version,
         prompt_variables=dict(src.prompt_variables or {}),
+        chat_config=normalize_chat_config(src.chat_config),
         status="draft",
         version=1,
         created_by=user.id,
@@ -363,6 +368,7 @@ def update_agent(db: Session, agent_id: int, data: AgentUpdateIn, user: User) ->
     a.kb_ids = data.kb_ids
     a.tool_ids = data.tool_ids
     a.skill_ids = data.skill_ids
+    a.chat_config = data.chat_config.model_dump()
     _apply_prompt(db, a, data)
     db.commit()
     db.refresh(a)

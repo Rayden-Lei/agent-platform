@@ -7,13 +7,15 @@ import type { RemoteSearch } from '../../../hooks/useOptionSearch'
 import AgentTemplateFields from '../../prompt/AgentTemplateFields'
 import ModelParamsFields from '../../models/ModelParamsFields'
 import { MultiSelect, SingleSelect, type Option } from './OptionSelects'
+import StarterQuestionsField, { cleanQuestions, STARTER_QUESTION_MAX_CHARS, STARTER_QUESTIONS_MAX } from './StarterQuestionsField'
 
-// 装配页左栏：五个分区卡片（锚点导航用 EDITOR_SECTIONS 的 key 定位）。
+// 装配页左栏：各分区卡片（锚点导航用 EDITOR_SECTIONS 的 key 定位）。
 // 整页的编辑态由装配页持有（values + onChange），这里只渲染与回传补丁，不发请求。
 export const EDITOR_SECTIONS = [
-  { key: 'basic', title: '基础信息' }, { key: 'model', title: '模型与参数' }, { key: 'prompt', title: '提示词' },
+  { key: 'basic', title: '基础信息' }, { key: 'model', title: '模型与参数' }, { key: 'prompt', title: '提示词' }, { key: 'opening', title: '开场白' },
   { key: 'kb', title: '知识库' }, { key: 'tools', title: '工具' }, { key: 'skills', title: '技能' },
 ]
+const OPENING_MAX_CHARS = 2000 // 与后端 schemas.ChatConfig 一致
 export const sectionId = (key: string) => `agent-section-${key}`
 
 // 这三类被引用对象不进发布快照，在各自页面改了立即影响线上（docs/15 3.2"不随发布固化的依赖"）
@@ -78,6 +80,10 @@ export function validateAgentConfig(values: AgentConfigValues): Partial<Record<k
   if ((values.kb_ids ?? []).length > 20) errors.kb_ids = '最多 20 个'
   if ((values.tool_ids ?? []).length > 20) errors.tool_ids = '最多 20 个'
   if ((values.skill_ids ?? []).length > 20) errors.skill_ids = '最多 20 个'
+  const openingLength = values.opening_statement.trim().length
+  if (openingLength > OPENING_MAX_CHARS) errors.opening_statement = `开场白最多 ${OPENING_MAX_CHARS} 个字符，现在是 ${openingLength} 个`
+  const tooLong = values.starter_questions.findIndex((q) => q.trim().length > STARTER_QUESTION_MAX_CHARS)
+  if (tooLong >= 0) errors.starter_questions = `第 ${tooLong + 1} 个开场问题超过 ${STARTER_QUESTION_MAX_CHARS} 个字符`
   return errors
 }
 
@@ -139,6 +145,33 @@ export default function ConfigSections({ values, onChange, modelOptions, modelDe
         <AgentTemplateFields values={values} onChange={onChange} templates={templates} onRender={onRenderTemplate} />
       </Section>
 
+      <Section id="opening" title="开场白" hint="新会话的首屏内容，对话页与分享页都会显示。只用来展示：不算一条消息，也不会发给模型。">
+        <Field
+          label="开场白"
+          htmlFor="agent-opening"
+          error={errorOf('opening_statement')}
+          hint={`支持 Markdown，留空则不显示（${values.opening_statement.trim().length} / ${OPENING_MAX_CHARS}）`}
+        >
+          <Textarea
+            id="agent-opening"
+            rows={4}
+            value={values.opening_statement}
+            placeholder="介绍它能帮上什么忙、需要对方提供什么"
+            className="max-h-[320px] resize-y text-[13.5px]"
+            aria-invalid={!!errorOf('opening_statement')}
+            onChange={(e) => onChange({ opening_statement: e.target.value })}
+            onBlur={() => touch('opening_statement')}
+          />
+        </Field>
+        <Field label="开场问题" error={errorOf('starter_questions')} hint={`点一下就直接发送，最多 ${STARTER_QUESTIONS_MAX} 个；空的和重复的保存时会去掉`}>
+          <StarterQuestionsField
+            value={values.starter_questions}
+            onChange={(starter_questions) => onChange({ starter_questions })}
+            onBlur={() => touch('starter_questions')}
+          />
+        </Field>
+      </Section>
+
       <Section id="kb" title="知识库" hint={liveHint('知识库')}>
         <Field label="检索的知识库" error={errorOf('kb_ids')} hint="对话时先检索这些知识库，再把片段注入提示词">
           <MultiSelect
@@ -195,13 +228,16 @@ export function toFormValues(a: AgentDetail) {
     name: a.name, description: a.description ?? '', system_prompt: a.system_prompt, model_id: a.model_id, params: a.params ?? {},
     kb_ids: a.kb_ids ?? [], tool_ids: a.tool_ids ?? [], skill_ids: a.skill_ids ?? [],
     use_template: !!a.prompt_template_id, prompt_template_id: a.prompt_template_id, prompt_variables: a.prompt_variables ?? {},
+    opening_statement: a.chat_config.opening_statement, starter_questions: a.chat_config.starter_questions,
   }
 }
 
-// 表单值 → 保存请求。手填与模板二选一：用模板时 system_prompt 传空串由后端渲染；留空的参数键不提交（继承模型默认）
+// 表单值 → 保存请求。手填与模板二选一：用模板时 system_prompt 传空串由后端渲染；留空的参数键不提交（继承模型默认）；
+// 开场白两项在表单里是平铺的，提交时收进 chat_config
 export function toPayload(values: Record<string, unknown>): AgentInput {
-  const { use_template: useTemplate, ...rest } = values
-  const base = rest as unknown as AgentInput
+  const { use_template: useTemplate, opening_statement: opening, starter_questions: questions, ...rest } = values
+  const chatConfig = { opening_statement: ((opening as string | undefined) ?? '').trim(), starter_questions: cleanQuestions((questions as string[] | undefined) ?? []) }
+  const base = { ...rest, chat_config: chatConfig } as unknown as AgentInput
   const payload: AgentInput = useTemplate
     ? { ...base, system_prompt: '', prompt_variables: base.prompt_variables || {} }
     : { ...base, prompt_template_id: null, prompt_variables: {} }

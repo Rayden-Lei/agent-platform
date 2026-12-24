@@ -63,6 +63,9 @@ class Agent(Base, TimestampMixin):
     # 技能绑定（docs/17 §4.3）：与 kb_ids / tool_ids 同风格，JSONB 数组无外键，技能删除后残留 ID 装配时忽略。
     # 不塞进 tool_ids：技能不是"动作"，混进去会让工具列表与执行器都要多判一次类型
     skill_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # 对话侧配置（docs/15 AG-06）：开场白 opening_statement 与开场问题 starter_questions，结构见 schemas.ChatConfig；
+    # 只给界面展示，不写进消息表、不进模型上下文（D-24）
+    chat_config: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     # draft 从未发布 / published 线上可用 / offline 有线上版本但已下线（docs/15 3.2，FR-039）
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft", index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 最近一次生成的版本号

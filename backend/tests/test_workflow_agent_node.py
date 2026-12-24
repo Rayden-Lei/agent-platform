@@ -48,7 +48,7 @@ class CapturingModel(BaseChatModel):
 
 def _live(**overrides) -> AgentRunConfig:
     base = dict(agent_id=1, version=1, name="售后助手", description=None, system_prompt="你是售后助手", model_id=1,
-                params={}, kb_ids=[], tool_ids=[], skill_ids=[])
+                params={}, kb_ids=[], tool_ids=[], skill_ids=[], chat_config={})
     return AgentRunConfig(**{**base, **overrides})
 
 

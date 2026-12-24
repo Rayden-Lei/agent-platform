@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/shadcn/skeleton'
 import ErrorState from '../components/common/ErrorState'
 import EditorHeader from '../components/agents/editor/EditorHeader'
 import ConfigSections, { EDITOR_SECTIONS, sectionId, toFormValues, toPayload, validateAgentConfig, type AgentConfigValues } from '../components/agents/editor/ConfigSections'
+import { cleanQuestions } from '../components/agents/editor/StarterQuestionsField'
 import { useAgentOptions } from '../components/agents/editor/useAgentOptions'
 import PublishModal from '../components/agents/PublishModal'
 import DebugPanel from '../components/agents/debug/DebugPanel'
@@ -225,6 +226,9 @@ export default function AgentEditor() {
         {(compact ? pane === 'debug' : debugOpen) ? (
           <div className="flex min-h-0 min-w-0" style={{ width: compact ? undefined : 440, flex: compact ? 1 : undefined, flexShrink: 0 }}>
             <DebugPanel
+              agentName={values.name}
+              opening={values.opening_statement.trim()}
+              starters={cleanQuestions(values.starter_questions)}
               messages={debug.messages}
               sending={debug.sending}
               compact={compact}

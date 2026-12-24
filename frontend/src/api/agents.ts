@@ -5,6 +5,11 @@ import type { ModelParams } from './models'
 // 发布语义（docs/15 3.2，FR-039）：这里读写的配置字段是草稿；对话、API Key、工作流只按 published_version 指向的线上快照回答，
 // 保存不再立即生效，发布后才替换线上
 export type AgentStatus = 'draft' | 'published' | 'offline' // 从未发布 / 线上可用 / 有线上版本但已下线
+// 对话侧配置（docs/15 AG-06）：开场白（Markdown）与开场问题只在新会话首屏展示，不写进消息、不发给模型；没配是空串与空数组
+export interface AgentChatConfig {
+  opening_statement: string
+  starter_questions: string[]
+}
 export interface AgentRow {
   id: number
   name: string
@@ -25,6 +30,7 @@ export interface AgentRow {
   prompt_template_version: number | null
   prompt_variables: Record<string, string>
   prompt_template_outdated: boolean
+  chat_config: AgentChatConfig
   // 列表附带的关联信息
   model_name: string | null
   prompt_template_name: string | null
@@ -47,6 +53,7 @@ export interface AgentInput {
   skill_ids?: number[]
   prompt_template_id?: number | null
   prompt_variables?: Record<string, string>
+  chat_config?: AgentChatConfig // PUT 是整体覆盖，不传等于清空
 }
 // 更新草稿要带读到的 updated_at（乐观锁）：与库中不一致 409「已被他人修改」，防止两个人同时编辑互相覆盖
 export interface AgentUpdateInput extends AgentInput { expected_updated_at: string }
@@ -68,11 +75,13 @@ export interface AgentDetail extends AgentRow {
 export type AgentSnapshot = Record<string, unknown>
 // 发布 / 回滚上线的结果：published 生成了新线上版本或重新上线；unchanged 与线上一致，什么都没做
 export interface AgentPublishResult extends AgentRow { publish_result: 'published' | 'unchanged' }
-// 可对话智能体的对外资料（GET /agents/available）：任何登录角色都能取，只含这四个字段；名称与描述取线上快照
+// 可对话智能体的对外资料（GET /agents/available）：任何登录角色都能取，只含这几个字段；除发布时间外都取线上快照
 export interface AgentBrief {
   id: number
   name: string
   description: string | null
+  opening_statement: string | null
+  starter_questions: string[]
   published_at: string | null
 }
 export interface AgentVersionRow {

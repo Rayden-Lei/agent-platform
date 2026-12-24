@@ -96,12 +96,16 @@ export default function AgentChatPage() {
     </div>
   )
 
+  // 配了开场白或开场问题就只显示作者配的；两样都没配才用中性的兜底问题（加载完再判断，避免兜底问题闪一下）
+  const hasOpening = !!agent && (!!agent.opening_statement || agent.starter_questions.length > 0)
   const welcome = (
     <ChatWelcome
-      title={agent ? `你好，我是「${agent.name}」` : '正在加载智能体…'}
-      description={agent?.description || '直接输入问题，回答会显示在这里。'}
+      // 有开场白时标题只留名称：开场白通常自己就会打招呼
+      title={!agent ? '正在加载智能体…' : agent.opening_statement ? agent.name : `你好，我是「${agent.name}」`}
+      description={agent?.opening_statement ? undefined : (agent?.description || '直接输入问题，回答会显示在这里。')}
+      opening={agent?.opening_statement}
       icon={<MessagesSquare className="size-6" />}
-      starters={AGENT_STARTERS}
+      starters={!agent ? [] : hasOpening ? agent.starter_questions : AGENT_STARTERS}
       onPickStarter={stream.send}
       disabled={!agent || stream.sending}
       hint="支持 Markdown、引用来源与工具调用"

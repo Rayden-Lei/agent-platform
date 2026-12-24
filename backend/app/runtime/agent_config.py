@@ -9,12 +9,25 @@ from dataclasses import dataclass
 from app.core.exceptions import BizError
 from app.db.models import Agent, AgentVersion, ModelConfig
 
-# 快照字段：对外行为由这些字段决定。只放真正参与装配的字段 —— 曾经有个 workflow_id 预留字段，
+# 快照字段：对外行为由这些字段决定。只放真正参与装配或对外展示的字段 —— 曾经有个 workflow_id 预留字段，
 # 存得进、回显得出、对话链路从不读它，属于"改了也不起作用的配置"，2026-11-18 按 docs/15 D-12 决策 A 连列一起删掉
 SNAPSHOT_FIELDS = (
     "name", "description", "system_prompt", "model_id", "params", "kb_ids", "tool_ids", "skill_ids",
-    "prompt_template_id", "prompt_template_version", "prompt_variables",
+    "prompt_template_id", "prompt_template_version", "prompt_variables", "chat_config",
 )
+
+
+def normalize_chat_config(value: dict | None) -> dict:
+    """对话侧配置（docs/15 AG-06）补齐成键齐全的字典：列默认值是 {}，保存过的是全键，
+    两者都表示"没配开场白"，比较草稿与线上时不能当成有改动。"""
+    raw = value or {}
+    return {"opening_statement": raw.get("opening_statement") or "", "starter_questions": list(raw.get("starter_questions") or [])}
+
+
+def public_opening(chat_config: dict | None) -> dict:
+    """对外资料里的开场白两个字段（可对话智能体列表、单个资料、分享页共用）：没配开场白给 null，不给空串。"""
+    config = normalize_chat_config(chat_config)
+    return {"opening_statement": config["opening_statement"] or None, "starter_questions": config["starter_questions"]}
 
 
 def snapshot_of(agent: Agent) -> dict:
@@ -31,6 +44,7 @@ def snapshot_of(agent: Agent) -> dict:
         "prompt_template_id": agent.prompt_template_id,
         "prompt_template_version": agent.prompt_template_version,
         "prompt_variables": agent.prompt_variables or {},
+        "chat_config": normalize_chat_config(agent.chat_config),
     }
 
 
@@ -52,6 +66,8 @@ class AgentRunConfig:
     # 技能正文不随快照固化 —— 改技能立刻对所有线上智能体生效（与知识库文档同口径），
     # 快照里只有 ID，装配时现查 skills 表。
     skill_ids: list
+    # 开场白与开场问题（docs/15 AG-06）：只供对外资料展示，构建模型上下文时不读它（D-24）
+    chat_config: dict
 
 
 def run_config_from_snapshot(agent_id: int, snapshot: dict, version: int | None = None) -> AgentRunConfig:
@@ -60,7 +76,7 @@ def run_config_from_snapshot(agent_id: int, snapshot: dict, version: int | None 
     return AgentRunConfig(
         agent_id=agent_id, version=version, name=snap["name"], description=snap["description"], system_prompt=snap["system_prompt"] or "",
         model_id=snap["model_id"], params=snap["params"], kb_ids=snap["kb_ids"], tool_ids=snap["tool_ids"],
-        skill_ids=snap["skill_ids"],
+        skill_ids=snap["skill_ids"], chat_config=snap["chat_config"],
     )
 
 
@@ -113,4 +129,5 @@ def normalize_snapshot(snapshot: dict | None) -> dict:
         "prompt_template_id": snap.get("prompt_template_id"),
         "prompt_template_version": snap.get("prompt_template_version"),
         "prompt_variables": snap.get("prompt_variables") or {},
+        "chat_config": normalize_chat_config(snap.get("chat_config")),
     }

@@ -74,6 +74,12 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
     if (head !== headRef.current) {
       headRef.current = head
       stickRef.current = true
+      if (!head) el.scrollTop = 0 // 刚清空（新对话）：从开场白的第一行开始看
+    }
+    // 空态是从上往下读的开场白，不是消息流：不钉底，否则长开场白一打开就停在末尾
+    if (messages.length === 0) {
+      lenRef.current = 0
+      return
     }
     if (messages.length !== lenRef.current) {
       const grew = messages.length > lenRef.current
@@ -126,7 +132,7 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
           {messages.length === 0 && !loading && (
             // 工作台空态：桌面贴顶（右侧阅读列很高，居中会离输入坞太远）；手机上垂直居中，首屏不会上半截挤着、下半截空着
             <div className={`flex-1 flex ${plain && !isMobile ? 'items-start justify-start' : 'items-center justify-center'}`}>
-              <div className={plain ? 'w-full' : 'text-center'} style={{ color: 'var(--fg-subtle)' }}>{emptyHint}</div>
+              <div className={plain ? 'w-full' : 'w-full text-center'} style={{ color: 'var(--fg-subtle)' }}>{emptyHint}</div>
             </div>
           )}
           {loading && messages.length === 0 && (
@@ -188,7 +194,7 @@ export default function MessageList({ messages, sending, isMobile, loading, empt
       </div>
 
       {/* 用户往上翻看历史后，给一个明确的回到底部入口；流式回答写完也需要它把视线带回最新内容 */}
-      {showJump && (
+      {showJump && messages.length > 0 && (
         <button
           type="button"
           onClick={jumpToBottom}

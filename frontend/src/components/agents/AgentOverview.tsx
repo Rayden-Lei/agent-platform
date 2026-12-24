@@ -124,6 +124,14 @@ export default function AgentOverview({ agent }: Props) {
         </div>
       )}
 
+      {(agent.chat_config.opening_statement || agent.chat_config.starter_questions.length > 0) && (
+        <div className="flex flex-col gap-2">
+          <span className="text-[13.5px] font-medium text-foreground">开场白与开场问题</span>
+          {agent.chat_config.opening_statement && <JsonView title="开场白" value={agent.chat_config.opening_statement} maxHeight={160} />}
+          {agent.chat_config.starter_questions.length > 0 && <JsonView title="开场问题" value={agent.chat_config.starter_questions.join('\n')} maxHeight={160} />}
+        </div>
+      )}
+
       <div className="flex flex-col gap-2">
         <span className="text-[13.5px] font-medium text-foreground">
           系统提示词{agent.prompt_template ? '（由模板渲染，重新保存即按最新版本更新）' : ''}

@@ -187,7 +187,8 @@ def test_list_outdated_query_count_does_not_grow_with_agents(client, auth_header
 
 # ---------- 可对话智能体：caller 在对话页选不到智能体的修复（2026-09-25） ----------
 
-BRIEF_FIELDS = {"id", "name", "description", "published_at"}  # 2026-09-25 起 updated_at（草稿编辑时间）换成发布时间
+# 2026-09-25 起 updated_at（草稿编辑时间）换成发布时间；2026-12-24 起加开场白与开场问题（FR-053）
+BRIEF_FIELDS = {"id", "name", "description", "opening_statement", "starter_questions", "published_at"}
 
 
 def _published_and_draft(client, auth_headers, agents_cleanup, model_id) -> str:
@@ -237,7 +238,7 @@ def test_single_available_agent_follows_the_live_version(client, auth_headers, c
     prefix = _published_and_draft(client, auth_headers, agents_cleanup, model_id)
     pub_id, draft_id = agents_cleanup[0], agents_cleanup[1]
     one = client.get(f"/api/v1/agents/available/{pub_id}", headers=caller_headers)
-    assert one.status_code == 200 and one.json()["name"] == f"{prefix}-pub" and set(one.json()) == {"id", "name", "description", "published_at"}
+    assert one.status_code == 200 and one.json()["name"] == f"{prefix}-pub" and set(one.json()) == BRIEF_FIELDS
     draft = client.get(f"/api/v1/agents/available/{draft_id}", headers=caller_headers)
     assert draft.status_code == 403 and draft.json()["detail"] == "智能体未发布"
     assert client.get("/api/v1/agents/available/999999999", headers=caller_headers).status_code == 404
