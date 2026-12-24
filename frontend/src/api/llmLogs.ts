@@ -50,6 +50,8 @@ export interface LlmCallDetail extends LlmCallRow {
   reasoning_text: string | null
   tools_offered: LlmToolDef[]
   tool_calls: { name: string; arguments: unknown }[]
+  /** 报文里是别人智能体的对话，当前账号不能看：上面几项都为空（docs/15 D-14） */
+  content_hidden: boolean
 }
 
 export interface LlmCallStats {

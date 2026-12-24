@@ -11,7 +11,7 @@ from app.core.exceptions import BizError
 from app.core.pagination import PageParams, paginate
 from app.db.models import Agent, ApiKey, Conversation, Message, MessageFeedback, User
 from app.db.session import rows_to_dict
-from app.services import conversation_service
+from app.services import conversation_service, dialog_access
 
 # 原因白名单：与前端 constants/feedback.ts 一一对应。like 与 dislike 各自一组，混用或未知值 422。
 LIKE_REASONS = ("accurate", "helpful", "well_formatted")
@@ -61,14 +61,16 @@ def delete_feedback(db: Session, conversation_id: int, message_id: int, caller: 
     db.commit()
 
 
-def list_agent_feedbacks(db: Session, agent_id: int, params: PageParams, rating: str | None = None) -> dict:
+def list_agent_feedbacks(db: Session, agent_id: int, params: PageParams, viewer: dialog_access.Viewer, rating: str | None = None) -> dict:
     """智能体管理面的反馈列表（docs/15 CH-09）：分页 + 按 rating 筛选，按创建时间倒序。
 
+    回答摘要与补充说明是对话内容，只给管理员与智能体创建者（docs/15 D-14），别的开发者拿到 null 与 content_hidden。
     关联数据一页批量查：回答正文、会话归属、用户名、Key 前缀各一次 IN，不逐行查库。
     agent 不存在 404；API Key 与 caller 由路由的角色依赖拦下（403）。
     """
     if db.get(Agent, agent_id) is None:
         raise BizError(404, "智能体不存在")
+    hidden = not dialog_access.owns_agent(db, viewer, agent_id)
     query = (db.query(MessageFeedback)
              .join(Message, MessageFeedback.message_id == Message.id)
              .join(Conversation, MessageFeedback.conversation_id == Conversation.id)
@@ -96,8 +98,8 @@ def list_agent_feedbacks(db: Session, agent_id: int, params: PageParams, rating:
 
     page["items"] = [{
         "id": r.id, "message_id": r.message_id, "conversation_id": r.conversation_id, "rating": r.rating,
-        "reasons": r.reasons or [], "comment": r.comment,
-        "answer_excerpt": (contents.get(r.message_id) or "")[:200],
+        "reasons": r.reasons or [], "comment": None if hidden else r.comment,
+        "answer_excerpt": None if hidden else (contents.get(r.message_id) or "")[:200], "content_hidden": hidden,
         "rater": rater(conversations.get(r.conversation_id)),
         "created_at": r.created_at.isoformat(),
     } for r in rows]

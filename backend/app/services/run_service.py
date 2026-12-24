@@ -14,6 +14,7 @@ from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.core.sql_like import contains_pattern
 from app.db.session import SessionLocal, rows_to_dict
 from app.db.models import Agent, ApiKey, ModelConfig, Run, RunNode, User, Workflow
+from app.services import dialog_access
 from app.workflow import cancel as run_cancel
 from app.workflow.checkpointer import delete_thread_safely
 
@@ -347,9 +348,10 @@ def apply_batch_action(db: Session, run_id: int, action: str, user: User) -> Non
 
 
 class _Related:
-    """一页运行记录的关联名称（智能体、模型、工作流、用户）：各批量查一次，内存装配；不逐行查库。"""
+    """一页运行记录的关联名称（智能体、模型、工作流、用户）与"谁能看原文"：各批量查一次，内存装配；不逐行查库。"""
 
-    def __init__(self, db: Session, runs: list):
+    def __init__(self, db: Session, runs: list, viewer: dialog_access.Viewer):
+        self.hidden = dialog_access.hidden_run_ids(db, viewer, [r.id for r in runs])
         agent_ids = {r.agent_id for r in runs if r.agent_id}
         model_ids = {mid for r in runs for mid in (r.model_id, r.fallback_from_model_id) if mid}
         workflow_ids = {r.workflow_id for r in runs if r.workflow_id}
@@ -360,8 +362,11 @@ class _Related:
         self.users = rows_to_dict(db.query(User.id, User.username).filter(User.id.in_(user_ids)).all()) if user_ids else {}
 
     def to_dict(self, run: Run) -> dict:
+        hidden = run.id in self.hidden
         return {
             **_run_dict(run),
+            # 对话原文只给管理员、发起人与智能体创建者（docs/15 D-14）；content_hidden 告诉页面"不是没有内容，是你不能看"
+            "output": None if hidden else run.output, "content_hidden": hidden,
             "agent_name": self.agents.get(run.agent_id) if run.agent_id else None,
             "model_name": self.models.get(run.model_id) if run.model_id else None,
             "fallback_from_model_name": self.models.get(run.fallback_from_model_id) if run.fallback_from_model_id else None,
@@ -375,13 +380,14 @@ def _iso(dt: datetime | None) -> str | None:
 
 
 def _run_dict(r: Run) -> dict:
-    """运行记录 → 对外字典。来源、定时任务、API Key、智能体版本都是列，方便追溯触发来源与回答用的配置。"""
+    """运行记录 → 对外字典，不含输入输出原文（由 _Related.to_dict 按"谁能看"补上）。
+    来源、定时任务、API Key、智能体版本都是列，方便追溯触发来源与回答用的配置。"""
     return {
         "id": r.id, "run_type": r.run_type, "agent_id": r.agent_id, "workflow_id": r.workflow_id, "user_id": r.user_id,
         "model_id": r.model_id, "fallback_from_model_id": r.fallback_from_model_id, "conversation_id": r.conversation_id,
         "source": r.source, "schedule_id": r.schedule_id, "api_key_id": r.api_key_id, "share_id": r.share_id,
         "agent_version": r.agent_version, "workflow_version": r.workflow_version,
-        "status": r.status, "error": r.error, "output": r.output, "latency_ms": r.latency_ms,
+        "status": r.status, "error": r.error, "latency_ms": r.latency_ms,
         "token_usage": r.token_usage, "cost": r.cost,
         "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at),
         # 超过阈值仍 running：页面据此给"标记失败"，不让前端自己拿时间差去猜阈值（docs/15 OP-10）
@@ -407,8 +413,9 @@ def _filtered(db: Session, run_type: str | None = None, status: str | None = Non
               user_id: int | None = None, model_id: int | None = None, source: str | None = None,
               started_from: datetime | None = None, started_to: datetime | None = None,
               stuck: bool | None = None, schedule_id: int | None = None,
-              api_key_id: int | None = None, q: str | None = None):
-    """列表、汇总与导出共用的过滤条件：精确过滤 + 发起时间左闭右开区间 + 卡住运行 + 关键词。"""
+              api_key_id: int | None = None, q: str | None = None, *, viewer: dialog_access.Viewer):
+    """列表、汇总与导出共用的过滤条件：精确过滤 + 发起时间左闭右开区间 + 卡住运行 + 关键词。
+    关键词只在 viewer 能看原文的运行里匹配输入输出，否则靠"搜得到 / 搜不到"就能逐字猜出别人的对话。"""
     query = db.query(Run)
     if stuck:
         # 只筛"超过阈值仍 running"的（docs/15 OP-10）：运行记录页的"卡住的运行"页签靠它列出待处置项。
@@ -445,8 +452,10 @@ def _filtered(db: Session, run_type: str | None = None, status: str | None = Non
         pattern = contains_pattern(keyword)
         # input / output 是 JSONB：::text 保留中文原样，ILIKE 能直接命中；error 是 Text 列。
         query = query.filter(or_(
-            cast(Run.input, Text).ilike(pattern, escape="\\"),
-            cast(Run.output, Text).ilike(pattern, escape="\\"),
+            and_(dialog_access.readable_runs(viewer), or_(
+                cast(Run.input, Text).ilike(pattern, escape="\\"),
+                cast(Run.output, Text).ilike(pattern, escape="\\"),
+            )),
             Run.error.ilike(pattern, escape="\\"),
         ))
     return query
@@ -456,34 +465,34 @@ def list_runs(db: Session, params: PageParams, run_type: str | None = None, stat
               agent_id: int | None = None, workflow_id: int | None = None, user_id: int | None = None, model_id: int | None = None, source: str | None = None,
               started_from: datetime | None = None, started_to: datetime | None = None, sort: SortParams | None = None,
               stuck: bool | None = None, schedule_id: int | None = None,
-              api_key_id: int | None = None, q: str | None = None) -> dict:
+              api_key_id: int | None = None, q: str | None = None, *, viewer: dialog_access.Viewer) -> dict:
     """分页查询运行记录：精确过滤 + 时间区间 + 关键词 + 白名单排序（默认 id 倒序）；
     返回前为一页数据批量装配关联名称（智能体、模型、工作流、用户各查一次，不在循环内查库）。
     stuck=True 只返回超过 STUCK_RUN_MINUTES 仍 running 的运行（待人工处置的）；schedule_id 只返回该定时任务触发的；
     api_key_id 只返回该 Key 发起的；q 匹配 input / output / error（必须带 ≤90 天区间，否则 400）。"""
     query = _filtered(db, run_type, status, agent_id, workflow_id, user_id, model_id, source, started_from, started_to, stuck,
-                      schedule_id=schedule_id, api_key_id=api_key_id, q=q)
+                      schedule_id=schedule_id, api_key_id=api_key_id, q=q, viewer=viewer)
     page = paginate(apply_sort(query, sort, SORTABLE, [Run.id.desc()]), params)
-    related = _Related(db, page["items"])
+    related = _Related(db, page["items"], viewer)
     page["items"] = [related.to_dict(r) for r in page["items"]]
     return page
 
 
-def recent_runs(db: Session, limit: int = 10) -> list[dict]:
+def recent_runs(db: Session, viewer: dialog_access.Viewer, limit: int = 10) -> list[dict]:
     """最近的 N 条运行（工作台用），带关联名称；不含调试运行（反复调试会把真实运行挤出去）。"""
     runs = db.query(Run).filter(operational_only()).order_by(Run.id.desc()).limit(limit).all()
-    related = _Related(db, runs)
+    related = _Related(db, runs, viewer)
     return [related.to_dict(r) for r in runs]
 
 
 def summarize_runs(db: Session, run_type: str | None = None, agent_id: int | None = None, workflow_id: int | None = None,
                    user_id: int | None = None, model_id: int | None = None, source: str | None = None,
                    started_from: datetime | None = None, started_to: datetime | None = None,
-                   api_key_id: int | None = None, q: str | None = None) -> dict:
+                   api_key_id: int | None = None, q: str | None = None, *, viewer: dialog_access.Viewer) -> dict:
     """运行记录页顶部统计：各状态数量、总 token、总成本、平均 / P50 / P95 耗时、成功率、耗时分布，
     全部在数据库聚合，随列表筛选联动。成本读收尾时的快照列，不再实时折算。"""
     base = _filtered(db, run_type, None, agent_id, workflow_id, user_id, model_id, source, started_from, started_to,
-                     api_key_id=api_key_id, q=q)
+                     api_key_id=api_key_id, q=q, viewer=viewer)
     by_status = rows_to_dict(base.with_entities(Run.status, func.count(Run.id)).group_by(Run.status).all())
     tokens_row = base.with_entities(
         func.coalesce(func.sum(func.coalesce(cast(Run.token_usage["prompt_tokens"].astext, BigInteger), 0)), 0),
@@ -613,9 +622,11 @@ def export_runs_csv(db: Session, user: User, *, run_type: str | None = None, sta
         "started_from": started_from, "started_to": started_to, "stuck": stuck,
         "schedule_id": schedule_id, "api_key_id": api_key_id, "q": _normalize_q(q),
     }
+    # 谁在导出也是筛选的一部分（关键词能命中哪些原文因人而异），但不属于使用者选的条件，不写进审计
+    scoped = {**filters, "viewer": dialog_access.viewer_of(user)}
     # 快照上界：表是空的时取 0，什么都不导（id 从 1 开始）
     id_max = db.query(func.max(Run.id)).scalar() or 0
-    base = _export_query(db, filters, id_max)
+    base = _export_query(db, scoped, id_max)
     total = base.order_by(None).count()
     if total > EXPORT_MAX_ROWS:
         raise BizError(400, f"导出超过 {EXPORT_MAX_ROWS} 行（当前 {total} 行），请缩小筛选范围")
@@ -623,7 +634,7 @@ def export_runs_csv(db: Session, user: User, *, run_type: str | None = None, sta
     apply_sort(base, sort, SORTABLE, [Run.id.desc()])
     names = _export_names(db, base)
     record_audit(db, user, "export", "run", None, detail={"rows": total, "filters": _audit_filters(filters)})
-    return _export_stream(filters, id_max, sort, names)
+    return _export_stream(scoped, id_max, sort, names)
 
 
 def _original_length(snapshot: dict | None) -> int | None:
@@ -645,11 +656,14 @@ def _node_dict(n: RunNode) -> dict:
     }
 
 
-def get_run(db: Session, run_id: int) -> dict:
-    """取单条运行详情：含输入、关联名称与各节点执行结果（输入输出快照、起止时间、耗时），不存在抛 BizError(404)。"""
+def get_run(db: Session, run_id: int, viewer: dialog_access.Viewer) -> dict:
+    """取单条运行详情：含输入、关联名称与各节点执行结果（输入输出快照、起止时间、耗时），不存在抛 BizError(404)。
+    别人的对话运行照样能打开（状态、耗时、用量、报错都在），只是输入输出为空、content_hidden 为真（docs/15 D-14）。"""
     r = db.get(Run, run_id)
     if r is None:
         raise BizError(404, "运行记录不存在")
-    related = _Related(db, [r])
+    detail = _Related(db, [r], viewer).to_dict(r)
+    if detail["content_hidden"]:
+        return {**detail, "input": None, "nodes": []}  # 只有对话运行会被隐藏，对话没有节点日志
     nodes = db.query(RunNode).filter(RunNode.run_id == run_id).order_by(RunNode.id).all()
-    return {**related.to_dict(r), "input": r.input, "nodes": [_node_dict(n) for n in nodes]}
+    return {**detail, "input": r.input, "nodes": [_node_dict(n) for n in nodes]}

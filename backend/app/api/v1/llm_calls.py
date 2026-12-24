@@ -14,6 +14,7 @@ from app.core.pagination import PageParams, SortParams, page_params, sort_params
 from app.db.models import User
 from app.db.session import get_db
 from app.services import llm_log_service
+from app.services.dialog_access import viewer_of
 
 router = APIRouter(prefix="/llm-calls", tags=["llm-calls"])
 
@@ -46,5 +47,6 @@ def stats(db: Session = Depends(get_db), user: User = Depends(require_roles("adm
 
 @router.get("/{call_id}")
 def get_call(call_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
-    """单条详情：完整请求体（messages + 工具定义 + 参数）与响应体（含 SSE 原文）。"""
-    return llm_log_service.get_call(db, call_id)
+    """单条详情：完整请求体（messages + 工具定义 + 参数）与响应体（含 SSE 原文）。
+    developer 看不到别人智能体的对话报文，此时报文字段为空、content_hidden 为真（docs/15 D-14）。"""
+    return llm_log_service.get_call(db, call_id, viewer_of(user))

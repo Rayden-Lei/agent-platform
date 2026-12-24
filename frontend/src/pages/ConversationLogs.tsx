@@ -12,6 +12,7 @@ import { buildConversationLogColumns } from '../components/conversationLogs/conv
 import ListPage from '../components/layout/ListPage'
 import PageHeader from '../components/layout/PageHeader'
 import DataTable from '../components/table/DataTable'
+import { useAuth } from '../store/auth'
 
 const DEFAULTS: ConversationLogFilterValues = {
   q: undefined, channel: undefined, kind: undefined, target_id: undefined, user_id: undefined, end_user: undefined, created_from: undefined, created_to: undefined,
@@ -21,6 +22,8 @@ const DEFAULTS: ConversationLogFilterValues = {
 // 查看他人会话服务端会写审计，所以消息只在点开时取，不预取、不轮询。
 export default function ConversationLogs() {
   const [filters, setFilters, resetFilters] = useQueryState(DEFAULTS)
+  // 开发者只看得到自己相关的会话（docs/15 D-14，由后端收窄），页头说清范围，免得以为数据丢了
+  const isAdmin = useAuth((s) => s.user?.role) === 'admin'
   // 手改链接只留了 target_id 没有 kind 时后端 400（不知道比哪一列），这里先去掉
   const effectiveFilters = useMemo(() => (filters.target_id && !filters.kind ? { ...filters, target_id: undefined } : filters), [filters])
   const list = usePagedList<ConversationLogRow>(listConversationLogs, { filters: effectiveFilters, syncUrl: true })
@@ -46,7 +49,7 @@ export default function ConversationLogs() {
 
   return (
     <ListPage
-      header={<PageHeader icon={<MessagesSquare />} title="对话日志" description="全部渠道的会话：用户问了什么、回答得怎么样。查看他人会话会记入审计日志。" />}
+      header={<PageHeader icon={<MessagesSquare />} title="对话日志" description={`${isAdmin ? '全部渠道的会话' : '你创建的智能体与工作流收到的、以及你自己发起的会话'}：用户问了什么、回答得怎么样。查看他人会话会记入审计日志。`} />}
       filters={<ConversationLogFilters values={filters} onChange={setFilters} onReset={resetFilters} onRefresh={list.reload} loading={list.loading} userName={userName} />}
     >
       <DataTable

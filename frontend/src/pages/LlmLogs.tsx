@@ -13,6 +13,7 @@ import { useAsyncData } from '../hooks/useAsyncData'
 import ListPage from '../components/layout/ListPage'
 import PageHeader from '../components/layout/PageHeader'
 import FilterBar from '../components/layout/FilterBar'
+import ContentHidden from '../components/common/ContentHidden'
 import SearchInput from '../components/common/SearchInput'
 import EmptyState from '../components/common/EmptyState'
 import DataTable from '../components/table/DataTable'
@@ -178,6 +179,8 @@ function CallDetailDrawer({ call, onClose }: { call: LlmCallDetail | null; onClo
             <pre className="m-0 mt-1 whitespace-pre-wrap break-words text-[12px] leading-relaxed" style={{ fontFamily: '"SF Mono",Consolas,monospace' }}>{call.error}</pre>
           </div>
         )}
+
+        {call.content_hidden && <ContentHidden />}
 
         {call.reasoning_text && (
           <Block title={`思考过程（${call.reasoning_text.length} 字）`} text={call.reasoning_text} />

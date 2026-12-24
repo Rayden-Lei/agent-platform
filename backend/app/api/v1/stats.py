@@ -13,6 +13,7 @@ from app.core.deps import require_roles
 from app.db.models import User
 from app.db.session import get_db
 from app.services import stats_service
+from app.services.dialog_access import viewer_of
 
 router = APIRouter(prefix="/stats", tags=["stats"])
 
@@ -24,7 +25,7 @@ def _days(days: int = Query(30, ge=1, description="最近多少天（含今天�
 @router.get("/overview")
 def overview(db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """工作台概览：资源计数、今日与 7 日运行指标、待处理项、降级项、最近运行。"""
-    return stats_service.overview(db)
+    return stats_service.overview(db, viewer_of(user))
 
 
 @router.get("/runs/daily")

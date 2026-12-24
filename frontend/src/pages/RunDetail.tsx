@@ -69,7 +69,7 @@ export default function RunDetail() {
           )}
           {run && <RunActions run={run} size="md" onDone={() => reload(true)} />}
           {run && canRerun(run) && <RerunButton run={run} onStarted={(newId) => navigate(`/runs/${newId}`)} />}
-          {run?.conversation_id && (
+          {run?.conversation_id && !run.content_hidden && (
             <Button size="md" variant="secondary" onClick={() => navigate(RESOURCES[conversationResource(run, userId)].link(run.conversation_id as number))}>查看会话</Button>
           )}
           <Button size="md" variant="secondary" icon={<RotateCw />} onClick={() => reload()}>{live ? '自动刷新中' : '刷新'}</Button>

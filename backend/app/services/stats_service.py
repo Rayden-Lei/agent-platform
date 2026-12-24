@@ -20,6 +20,7 @@ from app.db.models import (
 )
 from app.model_gateway import breaker
 from app.services import api_key_service, run_service, system_service
+from app.services.dialog_access import Viewer
 
 logger = logging.getLogger(__name__)
 
@@ -383,7 +384,7 @@ def _resource_counts(db: Session) -> dict[str, int]:
         }
 
 
-def overview(db: Session) -> dict:
+def overview(db: Session, viewer: Viewer) -> dict:
     """工作台概览：资源计数、今日 / 7 日运行指标、待处理项、降级项、最近运行。一个接口聚齐，前端不必发十几个请求。"""
     resources = _resource_counts(db)
     status = system_service.get_system_status(db)
@@ -409,5 +410,5 @@ def overview(db: Session) -> dict:
         "pending": {k: int(v or 0) for k, v in pending.items()},
         "degraded": status.get("degraded", []),
         "scheduler": scheduler,
-        "recent_runs": run_service.recent_runs(db, 8),
+        "recent_runs": run_service.recent_runs(db, viewer, 8),
     }

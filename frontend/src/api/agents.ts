@@ -118,7 +118,8 @@ export interface AgentFeedbackRow {
   rating: 'like' | 'dislike'
   reasons: string[]
   comment: string | null
-  answer_excerpt: string
+  answer_excerpt: string | null
+  content_hidden: boolean // 不是自己创建的智能体：回答摘要与补充说明为 null（docs/15 D-14）
   rater: string
   created_at: string
 }

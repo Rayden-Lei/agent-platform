@@ -1,7 +1,8 @@
 """对话日志审阅（docs/15 PB-09 / OP-06）：管理面查看全部会话，含分享访客与 API Key 发起的会话。
 
 与 conversation_service 的分工：那里是"当前调用方自己的会话"，归属判定 owns / _owned_filter 只有那一处；
-这里是管理面视图，**不做归属判定**，可见范围由路由的角色依赖（admin / developer）决定。
+这里是管理面视图：路由先按角色放行 admin / developer，再由 dialog_access 收窄到能看的会话 ——
+管理员看全部，开发者只看自己发起的与自己创建的智能体、工作流收到的（docs/15 D-14 选 B，2026-12-25 起）。
 消息序列化复用 conversation_service.serialize_messages，不另写一份 —— 同一条消息在对话页与对话日志里的
 截断口径必须一致（工具结果默认 200 字，full_tool_results 才给库里那份 ≤ 8000）。
 """
@@ -14,7 +15,7 @@ from app.core.exceptions import BizError
 from app.core.pagination import PageParams, paginate
 from app.db.models import ApiKey, Conversation, User
 from app.db.session import rows_to_dict
-from app.services import conversation_service
+from app.services import conversation_service, dialog_access
 
 # 默认按更新时间倒序（最近活跃在前），id 作副键保证翻页稳定；与 /conversations 的排序一致
 _ORDER = (Conversation.updated_at.desc(), Conversation.id.desc())
@@ -80,27 +81,30 @@ def _serialize(db: Session, rows: list[Conversation]) -> list[dict]:
     } for c in rows]
 
 
-def list_conversation_logs(db: Session, params: PageParams, *, channel: str | None = None, kind: str | None = None,
+def list_conversation_logs(db: Session, params: PageParams, user: User, *, channel: str | None = None, kind: str | None = None,
                            target_id: int | None = None, user_id: int | None = None, end_user: str | None = None,
                            q: str | None = None, created_from: datetime | None = None,
                            created_to: datetime | None = None) -> dict:
-    """分页列出全部会话（含分享访客与 API Key 的），按更新时间倒序；可按通道、类型、对象、发起人、
+    """分页列出 user 能看的会话（含分享访客与 API Key 的），按更新时间倒序；可按通道、类型、对象、发起人、
     终端用户、标题、创建时间区间过滤。列表本身不写审计（逐条记会把审计页刷满），
     看具体会话内容才写 —— 见 list_conversation_messages。"""
-    page = paginate(_filtered(db, channel, kind, target_id, user_id, end_user, q, created_from, created_to).order_by(*_ORDER), params)
+    visible = dialog_access.readable_conversations(dialog_access.viewer_of(user))
+    page = paginate(_filtered(db, channel, kind, target_id, user_id, end_user, q, created_from, created_to)
+                    .filter(visible).order_by(*_ORDER), params)
     page["items"] = _serialize(db, page["items"])
     return page
 
 
 def list_conversation_messages(db: Session, conversation_id: int, user: User, full_tool_results: bool = False) -> list[dict]:
-    """管理员查看任意会话的消息（只读）：会话不存在 404，不看归属。
+    """查看一个会话的消息（只读）：会话不存在、或开发者打开了不归自己看的会话，都是 404 —— 列表里本来就没有它，不暴露存在性。
 
     查看**他人**的会话属于敏感操作，写审计 view / conversation，detail 记会话归属人与通道，
     据此能追到"谁看过谁的会话"；看自己的会话不记（那是日常操作，记了只会淹没真正的查看记录）。
     审计在序列化之后：record_audit 自带 commit（见 core.audit 的说明），先序列化再记，
     避免出现"审计已落库、接口却 500"这种追不到结果的记录。
     """
-    conv = db.get(Conversation, conversation_id)
+    conv = db.query(Conversation).filter(Conversation.id == conversation_id,
+                                         dialog_access.readable_conversations(dialog_access.viewer_of(user))).one_or_none()
     if conv is None:
         raise BizError(404, "会话不存在")
     # 审阅要看全貌：被重新生成 / 编辑替换掉的消息一起返回（superseded_at 非空），对话页那边只给有效消息（docs/15 CH-06）

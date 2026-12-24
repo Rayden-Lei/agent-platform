@@ -26,6 +26,7 @@ from app.core.exceptions import BizError
 from app.db.models import Run, RunNode, User
 from app.db.session import SessionLocal
 from app.services import run_service
+from app.services.dialog_access import UNRESTRICTED
 from app.workflow import cancel, error_policy
 from app.workflow.engine import build_workflow
 from app.workflow.validation import check_graph_completeness, validate_graph
@@ -141,7 +142,7 @@ def test_retryable_error_retries_then_succeeds_with_one_log_per_attempt(client, 
         # 运行详情接口也带出 attempt（前端节点日志表按它显示"第 N 次"）；工作流删掉后运行记录会级联删，必须先取
         db = SessionLocal()
         try:
-            detail = run_service.get_run(db, body["run_id"])
+            detail = run_service.get_run(db, body["run_id"], UNRESTRICTED)
         finally:
             db.close()
     assert [(r["node_id"], r["attempt"], r["status"]) for r in rows] == [

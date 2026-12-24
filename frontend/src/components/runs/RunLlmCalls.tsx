@@ -4,6 +4,7 @@ import { LLM_PURPOSE_LABEL } from '../../constants/llmPurpose'
 import { errorText } from '../../utils/errors'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
+import ContentHidden from '../common/ContentHidden'
 import TimeCell from '../common/TimeCell'
 
 // 运行详情里的「模型调用」页签：把这次运行的每次上游请求列出来。
@@ -111,6 +112,7 @@ function CallBody({ callId }: { callId: number }) {
           {detail.error}
         </pre>
       )}
+      {detail.content_hidden && <ContentHidden />}
       {detail.reasoning_text && <Block title={`思考过程（${detail.reasoning_text.length} 字）`} text={detail.reasoning_text} />}
       {detail.response_text && <Block title={`回答正文（${detail.response_text.length} 字）`} text={detail.response_text} />}
       {messages.length > 0 && (

@@ -16,6 +16,7 @@ from app.core.pagination import PageParams, SortParams, page_params, sort_params
 from app.db.models import User
 from app.db.session import get_db
 from app.services import run_service, workflow_service
+from app.services.dialog_access import viewer_of
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 _time_range = time_range
@@ -55,7 +56,7 @@ def list_runs(
     started_from, started_to = _time_range(started_from, started_to)
     return run_service.list_runs(db, params, run_type, status, agent_id, workflow_id, user_id, model_id, source,
                                  started_from, started_to, sort, stuck, schedule_id=schedule_id,
-                                 api_key_id=api_key_id, q=q)
+                                 api_key_id=api_key_id, q=q, viewer=viewer_of(user))
 
 
 # 固定路径必须声明在 /{run_id} 之前，否则 "summary" 会被当成 run_id 解析失败
@@ -77,7 +78,7 @@ def summarize_runs(
     """运行记录汇总统计（按状态计数、token、成本、平均 / P50 / P95 耗时、成功率、耗时分布），过滤条件与列表相同以便联动。"""
     started_from, started_to = _time_range(started_from, started_to)
     return run_service.summarize_runs(db, run_type, agent_id, workflow_id, user_id, model_id, source, started_from, started_to,
-                                      api_key_id=api_key_id, q=q)
+                                      api_key_id=api_key_id, q=q, viewer=viewer_of(user))
 
 
 # 批量处置同样是固定路径，必须声明在 /{run_id} 之前（否则 "batch" 会被当成 run_id 解析失败）
@@ -125,8 +126,9 @@ def export_runs(
 
 @router.get("/{run_id}")
 def get_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
-    """按 ID 查询单条运行记录详情（含关联名称与节点日志的输入输出、耗时）。"""
-    return run_service.get_run(db, run_id)
+    """按 ID 查询单条运行记录详情（含关联名称与节点日志的输入输出、耗时）。
+    developer 打开别人智能体的对话运行时输入输出为空、content_hidden 为真（docs/15 D-14）。"""
+    return run_service.get_run(db, run_id, viewer_of(user))
 
 
 @router.post("/{run_id}/mark-failed")

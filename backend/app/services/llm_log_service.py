@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
-from app.db.models import LlmCall
+from app.db.models import LlmCall, Run
+from app.services import dialog_access
 
 SORTABLE = {"id": LlmCall.id, "started_at": LlmCall.started_at, "duration_ms": LlmCall.duration_ms}
 
@@ -67,12 +68,26 @@ def list_calls(db: Session, params: PageParams, *, run_id: int | None = None, mo
     return page
 
 
-def get_call(db: Session, call_id: int) -> dict:
-    """单条详情：含完整请求体与响应体。"""
+def _content_hidden(db: Session, c: LlmCall, viewer: dialog_access.Viewer) -> bool:
+    """报文里有对话原文，与运行记录同一个判定（docs/15 D-14）。挂不到运行上的调用（摘要、检索改写、向量化，
+    或运行已被清理）说不清是谁的对话，除了连通测试，只给管理员看。"""
+    if viewer.sees_all or c.purpose == "probe":
+        return False
+    if c.run_id is None or db.get(Run, c.run_id) is None:
+        return True
+    return c.run_id in dialog_access.hidden_run_ids(db, viewer, [c.run_id])
+
+
+def get_call(db: Session, call_id: int, viewer: dialog_access.Viewer) -> dict:
+    """单条详情：含完整请求体与响应体。没有权限看对话原文的，报文字段为空、content_hidden 为真，其余照给。"""
     c = db.get(LlmCall, call_id)
     if c is None:
         raise BizError(404, "调用记录不存在")
-    return _row(c, heavy=True)
+    hidden = _content_hidden(db, c, viewer)
+    detail = _row(c, heavy=True)
+    if hidden:
+        detail.update({**dict.fromkeys(_HEAVY), "tools_offered": [], "tool_calls": []})
+    return {**detail, "content_hidden": hidden}
 
 
 def stats(db: Session) -> dict:

@@ -15,7 +15,7 @@ from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.db.session import SessionLocal, rows_to_dict
 from app.db.models import Agent, ApiKey, KnowledgeBase, Run, ScheduledJob, Tool, User, Workflow, WorkflowVersion
 from app.runtime.workflow_config import SNAPSHOT_FIELDS, load_version_config, normalize_snapshot, resolve_live_config, snapshot_of
-from app.services import api_key_service, run_service
+from app.services import api_key_service, dialog_access, run_service
 from app.workflow import cancel as workflow_cancel
 from app.workflow import runner as workflow_runner
 from app.workflow.checkpointer import delete_thread_safely
@@ -706,7 +706,7 @@ def get_workflow_run(db: Session, workflow_id: int, run_id: int, api_key: ApiKey
     返回字段复用 run_service.get_run（含 input / output / nodes），与运行记录页一致。
     """
     _load_owned_run(db, workflow_id, run_id, api_key)
-    return run_service.get_run(db, run_id)
+    return run_service.get_run(db, run_id, dialog_access.UNRESTRICTED)  # 工作流运行不算对话内容，归属已在上一行校验
 
 
 def _load_owned_run(db: Session, workflow_id: int, run_id: int, api_key: ApiKey | None) -> Run:
@@ -754,4 +754,4 @@ def list_workflow_runs(db: Session, workflow_id: int, params: PageParams, status
     """分页列出某工作流的运行记录（委托给 run_service，字段、过滤与排序和全局运行记录页一致）。"""
     get_workflow(db, workflow_id)
     return run_service.list_runs(db, params, run_type="workflow", status=status, workflow_id=workflow_id,
-                                 started_from=started_from, started_to=started_to, sort=sort)
+                                 started_from=started_from, started_to=started_to, sort=sort, viewer=dialog_access.UNRESTRICTED)

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { RunDetail } from '../../api'
 import AnswerMarkdown from '../chat/AnswerMarkdown'
+import ContentHidden from '../common/ContentHidden'
 import JsonView from '../common/JsonView'
 import Notice from '../common/Notice'
 import ResourceLink from '../common/ResourceLink'
@@ -49,8 +50,12 @@ export default function RunOverview({ run }: Props) {
 
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-3">
         <div className="flex min-w-0 flex-col gap-3 lg:col-span-2">
-          <Content title="输入" text={isChat ? textOf(run.input, 'message') : null} value={run.input} />
-          <Content title="输出" text={isChat ? textOf(run.output, 'content') : null} value={run.output} markdown />
+          {run.content_hidden ? <ContentHidden /> : (
+            <>
+              <Content title="输入" text={isChat ? textOf(run.input, 'message') : null} value={run.input} />
+              <Content title="输出" text={isChat ? textOf(run.output, 'content') : null} value={run.output} markdown />
+            </>
+          )}
         </div>
 
         <Panel title="关联信息">
@@ -64,7 +69,7 @@ export default function RunOverview({ run }: Props) {
                 </span>
               </InfoItem>
             )}
-            {run.conversation_id && (
+            {run.conversation_id && !run.content_hidden && (
               <InfoItem label="会话"><ResourceLink type={conversationResource(run, userId)} id={run.conversation_id} name={`会话 #${run.conversation_id}`} /></InfoItem>
             )}
             {run.schedule_id && <InfoItem label="由定时任务触发"><ResourceLink type="schedule" id={run.schedule_id} name={`定时任务 #${run.schedule_id}`} /></InfoItem>}

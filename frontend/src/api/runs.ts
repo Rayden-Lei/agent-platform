@@ -29,6 +29,7 @@ export interface RunRow {
   stuck: boolean // 超过后端阈值（STUCK_RUN_MINUTES）仍在运行，可以标记失败
   error: string | null
   output: Record<string, unknown> | null
+  content_hidden: boolean // 别人智能体的对话，当前账号不能看原文：输入输出为空（docs/15 D-14）
   latency_ms: number
   token_usage: RunTokenUsage
   cost: number | null // 收尾时的成本快照，改单价不追溯
@@ -50,7 +51,7 @@ export interface RunNodeRow {
   finished_at: string | null
   duration_ms: number | null
 }
-export interface RunDetail extends RunRow { input: Record<string, unknown>; nodes: RunNodeRow[] }
+export interface RunDetail extends RunRow { input: Record<string, unknown> | null; nodes: RunNodeRow[] }
 export interface LatencyBucket { label: string; from_ms: number; to_ms: number | null; count: number }
 // 运行汇总统计：随列表筛选联动；耗时指标只统计已结束的运行
 export interface RunsSummary {

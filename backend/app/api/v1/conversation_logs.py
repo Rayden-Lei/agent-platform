@@ -1,9 +1,9 @@
 """对话日志审阅路由（docs/15 PB-09 / OP-06）：管理面查看全部会话，含分享访客与 API Key 发起的。
 
-为什么单独一个模块而不是并进 /conversations：那里是"当前调用方自己的会话"，归属判定
-（conversation_service.owns / _owned_filter）是全仓唯一的一处，管理面不做归属判定，
-两者放同一个文件会让"这里的 404 到底是不存在还是不属于你"变得含糊。
-仅 admin / developer 的登录请求可访问（API Key 403，由 require_roles 统一拒绝）。
+为什么单独一个模块而不是并进 /conversations：那里是"当前调用方自己的会话"（conversation_service.owns），
+这里是"我有权审阅的会话"（dialog_access.readable_conversations），两套口径放同一个文件容易用错。
+仅 admin / developer 的登录请求可访问（API Key 403，由 require_roles 统一拒绝）；管理员看全部，
+developer 只看自己发起的与自己创建的智能体、工作流收到的（docs/15 D-14，2026-12-25 起），其余 404。
 
 审计：列表不逐条记（会把审计页刷满），查看具体会话的消息才记 —— 看他人会话写
 action=view / resource=conversation，据此能追到谁看过谁的会话。
@@ -43,14 +43,14 @@ def list_conversation_logs(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "developer")),
 ):
-    """全部会话的列表（分页），按更新时间倒序；每项带通道、归属人、API Key、终端用户 / 访客、对象名与消息数。
+    """能审阅的会话列表（分页），按更新时间倒序；每项带通道、归属人、API Key、终端用户 / 访客、对象名与消息数。
 
     分页与筛选参数与既有列表接口一致（page / page_size / q / ...），时间区间左闭右开。
     这里的列表本身不写审计：逐条记会把审计页刷满，真正要看的是"谁看了谁的会话内容"。
     """
     created_from, created_to = time_range(created_from, created_to)
     return conversation_log_service.list_conversation_logs(
-        db, params, channel=channel, kind=kind, target_id=target_id, user_id=user_id, end_user=end_user,
+        db, params, user, channel=channel, kind=kind, target_id=target_id, user_id=user_id, end_user=end_user,
         q=q, created_from=created_from, created_to=created_to)
 
 
@@ -61,7 +61,7 @@ def list_conversation_messages(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("admin", "developer")),
 ):
-    """任意会话的消息（只读），字段与 /conversations/{id}/messages 完全一致（同一份序列化）。
+    """一个会话的消息（只读），字段与 /conversations/{id}/messages 完全一致（同一份序列化）。
 
     查看他人会话写审计 view / conversation。工具结果默认截到 200 字（与实时事件同长），
     排查时带 full_tool_results=true 取库里那份（≤ 8000）；本接口已限 admin / developer，

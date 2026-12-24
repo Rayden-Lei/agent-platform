@@ -18,6 +18,7 @@ from app.db.models import User
 from app.db.session import get_db
 from app.schemas import AgentBriefOut, AgentDetailOut, AgentIn, AgentOut, AgentPublishOut, AgentUpdateIn, Page, PublishIn
 from app.services import agent_service, feedback_service
+from app.services.dialog_access import viewer_of
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -114,7 +115,7 @@ def list_agent_feedbacks(agent_id: int, params: PageParams = Depends(page_params
                          rating: Literal["like", "dislike"] | None = Query(None, description="只返回赞 / 踩"),
                          db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """智能体收到的用户反馈（docs/15 CH-09）：分页 + rating 筛选，含回答摘要与评价人；API Key 与 caller 403。"""
-    return feedback_service.list_agent_feedbacks(db, agent_id, params, rating)
+    return feedback_service.list_agent_feedbacks(db, agent_id, params, viewer_of(user), rating)
 
 
 @router.get("/{agent_id}/versions")
