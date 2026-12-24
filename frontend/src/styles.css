@@ -133,7 +133,12 @@ html, body, #root {
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 { margin: 11px 0 6px; font-weight: 600; line-height: 1.4; }
 .markdown-body h1 { font-size: 17px; } .markdown-body h2 { font-size: 15px; } .markdown-body h3 { font-size: 14px; }
 .markdown-body h1:first-child, .markdown-body h2:first-child, .markdown-body h3:first-child { margin-top: 0; }
-.markdown-body ul, .markdown-body ol { margin: 0 0 7px; padding-left: 18px; }
+/* 列表标记要显式写回来：Tailwind 的重置样式把 ul / ol 设成 list-style: none，回答里的圆点与编号会全部消失。
+   编号列表多留一点左侧空间，两位数编号（10.）才不会伸到正文列外面；任务列表自带勾选框，不再加圆点 */
+.markdown-body ul { margin: 0 0 7px; padding-left: 18px; list-style: disc; }
+.markdown-body ol { margin: 0 0 7px; padding-left: 26px; list-style: decimal; }
+.markdown-body ul ul { list-style: circle; }
+.markdown-body .contains-task-list { padding-left: 2px; list-style: none; }
 .markdown-body li + li { margin-top: 2px; }
 /* 最后一块内容不留外边距：否则正文与脚注之间会多出 7–8px，看着像"注脚离内容很远" */
 .markdown-body > *:last-child, .markdown-body > *:last-child > *:last-child { margin-bottom: 0; }
