@@ -14,6 +14,8 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     failed: { label: '失败', color: 'error' },
     cancelled: { label: '已取消', color: 'default' },
     awaiting_review: { label: '待审核', color: 'warning' },
+    // 派生状态：库里仍是 running，后端按阈值判成卡住（RunRow.stuck）；列表按它筛选走 ?stuck=true，不是 status=stuck
+    stuck: { label: '卡住', color: 'error' },
   },
   runType: { chat: { label: '对话', color: 'blue' }, workflow: { label: '工作流', color: 'geekblue' } },
   runSource: {
@@ -92,6 +94,9 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     share_reset: { label: '重置分享链接', color: 'volcano' },
     // 运行记录页把卡住的运行（超过 STUCK_RUN_MINUTES 仍 running）标记为失败（docs/15 OP-10）
     mark_failed: { label: '标记失败', color: 'red' },
+    // 运行记录页取消运行中的运行、用原入参重跑工作流（docs/15 OP-10）
+    cancel: { label: '取消运行', color: 'default' },
+    rerun: { label: '重跑', color: 'cyan' },
     // 人工审核节点提交结论（通过 / 驳回），detail 里有 decision 与 comment（docs/15 WF-11）
     review: { label: '审核', color: 'gold' },
     // 定时任务"立即执行"（docs/15 OP-05）：手动触发一次，停用的任务也能跑，必须留痕

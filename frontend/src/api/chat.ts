@@ -119,8 +119,9 @@ export interface ChatStreamHandlers {
   onReasoning?: (content: string) => void
   onToolCall?: (tc: { id?: string; name?: string; arguments?: any }) => void
   onToolResult?: (tr: { tool_call_id?: string; content?: string }) => void
-  // 以错误结束：message_id 是落库的那条 failed 回答、user_message_id 是这一轮的问题（docs/15 CH-06；调试不落库，两者都没有）
-  onError?: (message: string, evt: { message_id?: number; user_message_id?: number }) => void
+  // 以错误结束：message_id 是落库的那条 failed 回答、user_message_id 是这一轮的问题（docs/15 CH-06；调试不落库，两者都没有）。
+  // interrupted：不是出错，是有人在运行记录里取消了这一轮（docs/15 OP-10），服务端按 cancelled 落库
+  onError?: (message: string, evt: { message_id?: number; user_message_id?: number; interrupted: boolean }) => void
   onPrompt?: (prompt: PromptInfo) => void // 仅调试
   onTrace?: (step: TraceStep) => void // 仅调试
   // 流结束：回传会话 id、本轮运行记录 id（可跳到运行详情）、回答与问题的消息 id 与用量；调试不带会话与消息 id，多带 metrics
@@ -260,7 +261,9 @@ export async function streamSse(url: string, body: ChatPayload | DebugChatPayloa
           handlers.onToolResult?.({ tool_call_id: evt.tool_call_id, content: evt.content })
           break
         case 'error':
-          handlers.onError?.(evt.message || '', { message_id: evt.message_id ?? undefined, user_message_id: evt.user_message_id ?? undefined })
+          handlers.onError?.(evt.message || '', {
+            message_id: evt.message_id ?? undefined, user_message_id: evt.user_message_id ?? undefined, interrupted: evt.finished_reason === 'interrupted',
+          })
           break
         case 'prompt':
           handlers.onPrompt?.({ system_prompt: evt.system_prompt || '', history_count: evt.history_count ?? 0 })

@@ -4,6 +4,7 @@ import type { RunRow } from '../../api'
 import type { DataColumn } from '../table/DataTable'
 import Button from '../ui/Button'
 import ResourceLink from '../common/ResourceLink'
+import RunActions from './RunActions'
 import RunOwner from './RunOwner'
 import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
@@ -16,14 +17,15 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/too
 interface Options {
   onReview?: (run: RunRow, decision: 'approved' | 'rejected') => void
   reviewing?: number | null
+  onChanged?: () => void // 行内取消 / 标记失败之后刷新列表
   hideOwner?: boolean // 详情页里已知归属，不重复显示
 }
 
-export function buildRunColumns({ onReview, reviewing, hideOwner = false }: Options): DataColumn<RunRow>[] {
+export function buildRunColumns({ onReview, reviewing, onChanged, hideOwner = false }: Options): DataColumn<RunRow>[] {
   const columns: DataColumn<RunRow>[] = [
     { key: 'id', header: 'ID', width: 84, sortable: true, cell: (r) => <Link to={`/runs/${r.id}`} className="text-primary hover:underline">#{r.id}</Link> },
     { key: 'run_type', header: '类型', width: 90, cell: (r) => <StatusTag domain="runType" value={r.run_type} /> },
-    { key: 'status', header: '状态', width: 110, cell: (r) => <StatusTag domain="run" value={r.status} /> },
+    { key: 'status', header: '状态', width: 110, cell: (r) => <StatusTag domain="run" value={r.stuck ? 'stuck' : r.status} /> },
   ]
   if (!hideOwner) {
     columns.push({
@@ -65,6 +67,8 @@ export function buildRunColumns({ onReview, reviewing, hideOwner = false }: Opti
           <Button size="sm" variant="primary" icon={<Check />} disabled={reviewing === r.id} onClick={() => onReview(r, 'approved')}>通过</Button>
           <Button size="sm" variant="danger" icon={<X />} disabled={reviewing === r.id} onClick={() => onReview(r, 'rejected')}>拒绝</Button>
         </span>
+      ) : r.status === 'running' && onChanged ? (
+        <span className="inline-flex items-center" onClick={(e) => e.stopPropagation()}><RunActions run={r} onDone={onChanged} /></span>
       ) : <Link to={`/runs/${r.id}`} className="text-primary hover:underline">详情</Link>,
     })
   }

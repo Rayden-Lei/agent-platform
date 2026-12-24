@@ -9,7 +9,7 @@ interface Props { pending: StatsOverview['pending'] | null; loading: boolean }
 const ITEMS: { key: keyof StatsOverview['pending']; label: string; to: string; danger?: boolean; hint: string }[] = [
   { key: 'awaiting_review', label: '待人工审核的运行', to: '/runs?status=awaiting_review', hint: '工作流在人工审核节点暂停，等你通过或拒绝' },
   { key: 'failed_today', label: '今日失败的运行', to: '/runs?status=failed', danger: true, hint: '点开看错误原因与节点日志' },
-  { key: 'stuck_running', label: '疑似卡住的运行', to: '/runs?status=running', danger: true, hint: '超过 1 小时仍是运行中，通常是进程重启后没收尾' },
+  { key: 'stuck_running', label: '疑似卡住的运行', to: '/runs?stuck=true', danger: true, hint: '运行很久仍没结束，点开可以批量标记失败' },
   { key: 'running', label: '进行中的运行', to: '/runs?status=running', hint: '' },
   { key: 'failed_documents', label: '解析失败的文档', to: '/knowledge-bases', danger: true, hint: '到知识库详情里看失败原因并重新解析' },
   { key: 'processing_documents', label: '处理中的文档', to: '/knowledge-bases', hint: '' },

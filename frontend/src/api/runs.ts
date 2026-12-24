@@ -1,4 +1,4 @@
-import { downloadFile, get, type Page, type PageQuery } from './core'
+import { batchAction, downloadFile, get, post, type Page, type PageQuery } from './core'
 
 // ===== 运行记录（docs/04 4.10）=====
 export type RunStatus = 'running' | 'success' | 'failed' | 'cancelled' | 'awaiting_review'
@@ -23,6 +23,7 @@ export interface RunRow {
   agent_version: number | null // 回答用的智能体线上版本；调试运行为空
   workflow_version: number | null // 本次执行的工作流线上版本；试跑与 2026-11-15 之前的运行不记录（为空）
   status: RunStatus | string
+  stuck: boolean // 超过后端阈值（STUCK_RUN_MINUTES）仍在运行，可以标记失败
   error: string | null
   output: Record<string, unknown> | null
   latency_ms: number
@@ -70,6 +71,11 @@ export interface RunsSummary {
 export const listRuns = (params?: PageQuery) => get<Page<RunRow>>('/runs', params)
 export const getRunsSummary = (params?: PageQuery) => get<RunsSummary>('/runs/summary', params)
 export const getRun = (id: number) => get<RunDetail>(`/runs/${id}`)
+// 处置（docs/15 OP-10）：取消运行中的、把卡住的标记失败、用原入参重跑工作流
+export const cancelRun = (id: number) => post<{ run_id: number; status: string }>(`/runs/${id}/cancel`)
+export const markRunFailed = (id: number) => post<{ id: number; status: string }>(`/runs/${id}/mark-failed`)
+export const rerunRun = (id: number) => post<{ run_id: number; status: string }>(`/runs/${id}/rerun`)
+export const batchRuns = (ids: number[], action: 'mark_failed' | 'cancel') => batchAction('/runs', ids, action)
 
 // 服务端导出：按当前筛选导出完整 CSV（不分页）。文件名与后端 Content-Disposition 同格式，
 // downloadFile 用本地生成的名字落盘（响应头里的名字浏览器也会读，但这里显式给一个可读的）。

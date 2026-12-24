@@ -15,6 +15,7 @@ import FilterBar from '../../components/layout/FilterBar'
 export type RunFilterValues = {
   run_type?: string
   status?: string
+  stuck?: string // 'true' = 只看卡住的；与 status 二选一，在状态下拉里是同一组选项
   source?: string
   agent_id?: string
   workflow_id?: string
@@ -104,7 +105,8 @@ export default function RunFilters({ values, onChange, onReset, onRefresh, onExp
         </SelectContent>
       </Select>
 
-      <Select value={values.status ?? 'all'} onValueChange={(v) => onChange({ status: v === 'all' ? undefined : v })}>
+      <Select value={values.stuck ? 'stuck' : values.status ?? 'all'}
+        onValueChange={(v) => onChange(v === 'stuck' ? { status: undefined, stuck: 'true' } : { status: v === 'all' ? undefined : v, stuck: undefined })}>
         <SelectTrigger size="sm" className="w-[120px] text-[13px]" aria-label="状态"><SelectValue placeholder="状态" /></SelectTrigger>
         <SelectContent>
           <SelectItem value="all">全部状态</SelectItem>

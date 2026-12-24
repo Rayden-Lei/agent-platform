@@ -102,7 +102,13 @@ export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React
         // 以错误结束（docs/15 CH-06）：服务端已落一条 failed 回答（正文是出错前的部分），这里同样只标状态与原因，
         // 不再往正文里拼"[错误] …"——那会让复制、朗读、调试历史都带上一句报错
         onError: (errMsg, evt) => {
-          patchLast((last) => { last.status = 'failed'; last.error = errMsg; last.createdAt = new Date().toISOString(); if (evt.message_id) last.id = evt.message_id })
+          patchLast((last) => {
+            // 被别人取消的与自己点停止一样显示"已停止"，不当成出错
+            if (evt.interrupted) last.status = 'cancelled'
+            else { last.status = 'failed'; last.error = errMsg }
+            last.createdAt = new Date().toISOString()
+            if (evt.message_id) last.id = evt.message_id
+          })
           setQuestionId(evt.user_message_id)
         },
         // 仅调试：实际系统提示词与调用链步骤挂在这条回答上，"详情"里看

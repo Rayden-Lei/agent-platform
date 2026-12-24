@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { AlertTriangle, XCircle } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import type { RunDetail } from '../../api'
 import JsonView from '../common/JsonView'
 import ResourceLink from '../common/ResourceLink'
@@ -40,6 +41,7 @@ function Cell({ label, children }: { label: ReactNode; children: ReactNode }) {
 export default function RunOverview({ run }: Props) {
   const userId = useAuth((s) => s.user?.id as number | undefined)
   const interrupt = (run.output as { interrupt?: unknown } | null)?.interrupt
+  const rerunOf = run.input?.rerun_of // 由运行记录页"重跑"发起的，记着从哪条来的
   return (
     <div className="flex flex-col gap-4">
       {run.status === 'awaiting_review' && (
@@ -48,7 +50,7 @@ export default function RunOverview({ run }: Props) {
         </Notice>
       )}
       {run.error && (
-        <Notice tone="error" title="运行失败">
+        <Notice tone={run.status === 'cancelled' ? 'warning' : 'error'} title={run.status === 'cancelled' ? '运行已取消' : '运行失败'}>
           <pre className="m-0 whitespace-pre-wrap text-[12.5px] leading-relaxed text-foreground">{run.error}</pre>
         </Notice>
       )}
@@ -63,6 +65,7 @@ export default function RunOverview({ run }: Props) {
             <StatusTag domain="runSource" value={run.source} />
             {run.username && <span>{run.username}</span>}
             {run.schedule_id && <ResourceLink type="schedule" id={run.schedule_id} name={`定时任务 #${run.schedule_id}`} />}
+            {typeof rerunOf === 'number' && <Link to={`/runs/${rerunOf}`} className="text-primary hover:underline">重跑自 #{rerunOf}</Link>}
           </span>
         </Cell>
         <Cell label="模型">{run.model_id ? <ResourceLink type="model" id={run.model_id} name={run.model_name} /> : '-'}</Cell>

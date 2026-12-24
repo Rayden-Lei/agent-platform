@@ -20,8 +20,8 @@ export default function RunsTable({ filters, hideOwner = true, pageSize = 10 }: 
   const list = usePagedList<RunRow>(listRuns, { filters, pageSize, defaultSort: { field: 'id', order: 'desc' } })
   const { reviewing, review, dialog } = useReview(list.reload)
   const columns = useMemo(
-    () => buildRunColumns({ onReview: review, reviewing, hideOwner }),
-    [review, reviewing, hideOwner],
+    () => buildRunColumns({ onReview: review, reviewing, hideOwner, onChanged: list.reload }),
+    [review, reviewing, hideOwner, list.reload],
   )
   return (
     <>

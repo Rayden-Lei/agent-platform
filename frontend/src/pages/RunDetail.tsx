@@ -6,6 +6,7 @@ import { useAsyncData } from '../hooks/useAsyncData'
 import DetailPage from '../components/layout/DetailPage'
 import StatusTag from '../components/common/StatusTag'
 import TokenUsage from '../components/common/TokenUsage'
+import RunActions, { canRerun, RerunButton } from '../components/runs/RunActions'
 import RunOverview from '../components/runs/RunOverview'
 import RunOwner from '../components/runs/RunOwner'
 import NodeLogTable from '../components/runs/NodeLogTable'
@@ -50,7 +51,7 @@ export default function RunDetail() {
     <DetailPage
       crumbs={[{ label: '运行记录', to: '/runs' }, { label: `#${runId}` }]}
       title={`运行 #${runId}`}
-      tags={run && <span className="inline-flex items-center gap-1"><StatusTag domain="runType" value={run.run_type} /><StatusTag domain="run" value={run.status} /></span>}
+      tags={run && <span className="inline-flex items-center gap-1"><StatusTag domain="runType" value={run.run_type} /><StatusTag domain="run" value={run.stuck ? 'stuck' : run.status} /></span>}
       meta={meta}
       loading={loading && !run}
       error={error}
@@ -66,6 +67,8 @@ export default function RunDetail() {
               <Button variant="danger" size="md" icon={<X />} disabled={reviewing === run.id} onClick={() => review(run, 'rejected')}>拒绝</Button>
             </>
           )}
+          {run && <RunActions run={run} size="md" onDone={() => reload(true)} />}
+          {run && canRerun(run) && <RerunButton run={run} onStarted={(newId) => navigate(`/runs/${newId}`)} />}
           {run?.conversation_id && (
             <Button size="md" variant="secondary" onClick={() => navigate(RESOURCES[conversationResource(run, userId)].link(run.conversation_id as number))}>查看会话</Button>
           )}

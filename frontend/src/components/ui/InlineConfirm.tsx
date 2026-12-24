@@ -23,7 +23,9 @@ function split(message: string): { title: string; content?: string } {
 export default function InlineConfirm({ message, onConfirm, children, confirmLabel = '确认', danger = false }: Props) {
   const ask = () => {
     const { title, content } = split(message)
-    void confirm({ title, content, okText: confirmLabel, danger }).then((ok) => { if (ok) onConfirm() })
+    // 动作本身就叫"取消××"时，另一个按钮不能也叫"取消"：两个取消挨在一起，分不清哪个是反悔
+    const cancelText = confirmLabel.startsWith('取消') ? '返回' : undefined
+    void confirm({ title, content, okText: confirmLabel, cancelText, danger }).then((ok) => { if (ok) onConfirm() })
   }
   return (
     <span onClick={(e) => { e.stopPropagation(); ask() }} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') ask() }}>
