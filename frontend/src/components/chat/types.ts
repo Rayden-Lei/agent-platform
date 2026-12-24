@@ -1,4 +1,4 @@
-import type { DebugMetrics, KbUnsearchable, MessageFeedback, MessageStatus, PromptInfo, TraceStep } from '../../api'
+import type { ChatAttachment, DebugMetrics, KbUnsearchable, MessageFeedback, MessageStatus, PromptInfo, TraceStep } from '../../api'
 
 // 转出给同目录组件用（ThinkingTrace 直接从这里取类型，与 Citation / ToolStep 同一入口）
 export type { KbUnsearchable }
@@ -57,6 +57,8 @@ export interface Msg {
   id?: number
   role: 'user' | 'assistant'
   content: string
+  // 随这条问题发送的文件（docs/15 CH-13），只有用户消息有
+  attachments?: ChatAttachment[]
   // 模型的推理内容（思维链）。不是所有模型都给；有值时"思考过程"展开区显示它
   reasoning?: string
   citations?: Citation[]

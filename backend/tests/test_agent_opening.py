@@ -16,7 +16,12 @@ from tests.fakes import AnswerModel
 
 OPENING = "你好，我是**差旅助手**，可以帮你查标准、算报销。"
 QUESTIONS = ["一线城市住宿标准是多少？", "怎么提交报销？", "机票能订商务舱吗？"]
-UNSET = {"opening_statement": "", "starter_questions": []}
+UNSET = {"opening_statement": "", "starter_questions": [], "allow_attachments": False}
+
+
+def _config(**changes) -> dict:
+    """接口返回的对话侧配置：键总是齐全的，没提到的取默认。"""
+    return {**UNSET, **changes}
 
 
 def _uid() -> str:
@@ -112,7 +117,7 @@ def test_opening_reaches_callers_and_visitors_only_after_publish(client, auth_he
     code = _share_code(client, auth_headers, agent["id"])
     saved = _save(client, auth_headers, agent["id"], {"opening_statement": OPENING, "starter_questions": QUESTIONS})
     assert saved.status_code == 200, saved.text
-    assert saved.json()["chat_config"] == {"opening_statement": OPENING, "starter_questions": QUESTIONS}
+    assert saved.json()["chat_config"] == _config(opening_statement=OPENING, starter_questions=QUESTIONS)
     assert saved.json()["has_unpublished_changes"] is True
     # 发布之前：可对话列表、单个资料、分享页都还是线上旧内容（没配）
     empty = {"opening_statement": None, "starter_questions": []}
@@ -165,9 +170,9 @@ def test_limits_are_inclusive_and_blank_or_duplicate_questions_do_not_count(clie
     questions = [f"  {longest}  ", "", "   ", "问题1", "问题1 ", "问题2", "问题3", "问题4", "问题5"]
     saved = _save(client, auth_headers, agent["id"], {"opening_statement": "\n" + "开" * 2000 + "\n", "starter_questions": questions})
     assert saved.status_code == 200, saved.text
-    assert saved.json()["chat_config"] == {
-        "opening_statement": "开" * 2000, "starter_questions": [longest, "问题1", "问题2", "问题3", "问题4", "问题5"],
-    }
+    assert saved.json()["chat_config"] == _config(
+        opening_statement="开" * 2000, starter_questions=[longest, "问题1", "问题2", "问题3", "问题4", "问题5"],
+    )
 
 
 def test_agents_and_versions_from_before_the_migration_show_no_changes(client, auth_headers, agent):
@@ -189,7 +194,7 @@ def test_agents_and_versions_from_before_the_migration_show_no_changes(client, a
 
 
 def test_restore_rollback_and_duplicate_carry_the_opening(client, auth_headers, agent, cleanup_agents):
-    first = {"opening_statement": OPENING, "starter_questions": QUESTIONS}
+    first = _config(opening_statement=OPENING, starter_questions=QUESTIONS)
     _save(client, auth_headers, agent["id"], first)
     _publish(client, auth_headers, agent["id"])  # v2 = 有开场白
     _save(client, auth_headers, agent["id"], {})
@@ -207,4 +212,4 @@ def test_restore_rollback_and_duplicate_carry_the_opening(client, auth_headers, 
 
     rolled = client.post(f"/api/v1/agents/{agent['id']}/rollback/{versions[2]['id']}", headers=auth_headers).json()
     assert rolled["publish_result"] == "published"
-    assert _available(client, auth_headers, agent["id"]) == first
+    assert _available(client, auth_headers, agent["id"]) == {"opening_statement": OPENING, "starter_questions": QUESTIONS}

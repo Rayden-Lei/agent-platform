@@ -175,6 +175,12 @@ def agent_ids_using_models(db: Session, model_ids: set) -> dict[int, set]:
     return refs
 
 
+def _dialog_profile(chat_config: dict | None, api_key: ApiKey | None) -> dict:
+    """可对话智能体资料里与对话侧配置有关的部分：开场白两项 + 能否上传文件。
+    API Key 请求恒为不能上传（附件只对登录用户开放，docs/15 CH-13），免得对接方照着这个标志去调一个必被拒的接口。"""
+    return {**public_opening(chat_config), "allow_attachments": api_key is None and normalize_chat_config(chat_config)["allow_attachments"]}
+
+
 def list_available_agents(db: Session, params: PageParams, q: str | None = None, api_key: ApiKey | None = None) -> dict:
     """可对话的智能体：只列已发布且有线上版本的，名称、描述与开场白取线上快照（草稿改名不影响对外展示），
     q 按线上名称模糊，按 id 升序（与对话页原来的默认选中口径一致）。字段白名单由路由的 AgentBriefOut 保证。
@@ -190,7 +196,7 @@ def list_available_agents(db: Session, params: PageParams, q: str | None = None,
         query = query.filter(AgentVersion.snapshot["name"].astext.ilike(f"%{q}%"))
     return paginate(query.order_by(Agent.id.asc()), params, lambda r: {
         "id": r.id, "name": (r.snapshot or {}).get("name"), "description": (r.snapshot or {}).get("description"),
-        **public_opening((r.snapshot or {}).get("chat_config")), "published_at": r.published_at,
+        **_dialog_profile((r.snapshot or {}).get("chat_config"), api_key), "published_at": r.published_at,
     })
 
 
@@ -202,7 +208,8 @@ def get_available_agent(db: Session, agent_id: int, api_key: ApiKey | None = Non
     agent = db.get(Agent, agent_id)
     if agent is None:  # resolve_live_config 上面已按 404 拦过，这里重复判断只为让检查器收窄
         raise BizError(404, "智能体不存在")
-    return {"id": agent_id, "name": live.name, "description": live.description, **public_opening(live.chat_config), "published_at": agent.published_at}
+    return {"id": agent_id, "name": live.name, "description": live.description, **_dialog_profile(live.chat_config, api_key),
+            "published_at": agent.published_at}
 
 
 def _check_ids(db: Session, model_cls, ids: list, label: str) -> None:

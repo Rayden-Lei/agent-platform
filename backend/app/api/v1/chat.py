@@ -10,19 +10,20 @@ import json
 from contextlib import aclosing
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
 from app.core.deps import current_api_key, get_current_user, require_roles
 from app.core.exceptions import BizError
+from app.core.upload import spool_upload
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas import CALLER_ID_PATTERN, AgentIn
-from app.services import chat_events, chat_runner, chat_service, conversation_service
+from app.services import chat_attachment_service, chat_events, chat_runner, chat_service, conversation_service
 from app.services import model_chat as model_chat_service
 from app.services import workflow_chat as workflow_chat_service
 
@@ -66,10 +67,29 @@ class ChatIn(TurnIn):
     1～64 字、只能是字母数字与 ._:@-（422）。"""
 
     end_user: str | None = Field(None, pattern=CALLER_ID_PATTERN)
+    # 随这条消息发送的附件（docs/15 CH-13）：先 POST /chat/attachments 拿到 id，再带在这里；只有智能体对话支持
+    attachment_ids: list[int] = Field(default_factory=list, max_length=chat_attachment_service.MAX_PER_MESSAGE)
     # 响应模式（docs/15 PB-10，与工作流对外接口 WF-05 同一个词）：
     # streaming = 现在的 SSE 事件流（默认，所有既有调用方不受影响）；
     # blocking  = 服务端跑完一整轮后返回一个 JSON，字段与流式 done 事件对齐，对接方不必解析 SSE。
     response_mode: Literal["streaming", "blocking"] = "streaming"
+
+    @field_validator("attachment_ids")
+    @classmethod
+    def _dedupe_attachments(cls, value: list[int]) -> list[int]:
+        return list(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def _check_attachments(self):
+        if self.attachment_ids and (self.regenerate or self.edit_message_id is not None):
+            raise ValueError("重新生成与编辑重答沿用原问题的附件，不能再带 attachment_ids")
+        return self
+
+
+def _reject_attachments(data: ChatIn, target: str) -> None:
+    """模型对话与工作流对话没有"是否允许上传"的配置，附件只在智能体对话里生效；带了就明确拒绝，不能悄悄忽略。"""
+    if data.attachment_ids:
+        raise BizError(400, f"{target}不支持附件，请在开启了文件上传的智能体里使用")
 
 
 # 调试历史由前端保存并随请求带上（docs/15 3.4）：条数与总长都要有界，否则一次请求就能塞进任意大的上下文
@@ -239,6 +259,38 @@ async def blocking_response(events, *, timeout: float) -> dict:
     }
 
 
+# 附件接口只给登录用户（docs/15 CH-13）：三个角色都能用，但不放行 API Key —— 一个 Key 背后是对接方的很多终端用户，共用同一个账号
+_login_user = require_roles("admin", "developer", "caller")
+
+
+@router.get("/chat/attachments/policy")
+def attachment_policy(user: User = Depends(_login_user)):
+    """附件上传约束：{extensions, max_mb, max_chars, max_count}。前端据此设置文件选择框与大小预检。"""
+    return chat_attachment_service.policy()
+
+
+@router.post("/chat/attachments")
+async def upload_attachment(agent_id: int = Form(..., description="要对话的智能体，须已开启文件上传"), file: UploadFile = File(...),
+                            db: Session = Depends(get_db), user: User = Depends(_login_user)):
+    """上传一个对话附件，当场解析成文本（docs/04 4.5）。返回 {id, name, file_type, size_bytes, char_count, truncated}。
+
+    拿到的 id 在发送消息时放进 attachment_ids；一直没发送的 24 小时后自动删除。只存解析出的文本，不存原文件。
+    智能体没开文件上传、类型不支持、内容与扩展名不符、有密码、读不出文字都是 400；超过大小 413；没发送的攒得太多 409。
+    """
+    user_id = user.id
+    name, ext = await run_in_threadpool(chat_attachment_service.check_upload, db, user, agent_id, file.filename, file.size)
+    path = await run_in_threadpool(spool_upload, file, settings.CHAT_ATTACHMENT_MAX_MB * 1024 * 1024,
+                                   prefix="chat-attachment-", too_large=chat_attachment_service.too_large())
+    return await run_in_threadpool(chat_attachment_service.create_from_path, db, user_id, name, ext, path)
+
+
+@router.delete("/chat/attachments/{attachment_id}")
+def delete_attachment(attachment_id: int, db: Session = Depends(get_db), user: User = Depends(_login_user)):
+    """移除自己上传了还没发送的附件；别人的、已随消息发送的 404（已发送的随会话删除）。"""
+    chat_attachment_service.delete_pending(db, user, attachment_id)
+    return {"ok": True}
+
+
 @router.post("/agents/{agent_id}/chat")
 async def chat(agent_id: int, data: ChatIn, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """发起对话。
@@ -252,7 +304,7 @@ async def chat(agent_id: int, data: ChatIn, request: Request, db: Session = Depe
     caller = conversation_service.caller_for(user, api_key, data.end_user)  # 登录请求带 end_user 在这里 400
     # 同步的库操作放线程池，不阻塞事件循环
     prepared = await run_in_threadpool(chat_service.prepare_chat, db, caller, agent_id, data.message, data.conversation_id,
-                                       data.client_message_id, api_key, data.regenerate, data.edit_message_id)
+                                       data.client_message_id, api_key, data.regenerate, data.edit_message_id, data.attachment_ids)
     if isinstance(prepared, chat_service.ReplayChat):  # 重复的 client_message_id：回放首次的结果
         if data.response_mode == "blocking":
             return await _blocking(chat_runner.replay_chat(prepared))
@@ -280,6 +332,7 @@ async def model_chat(model_id: int, data: ChatIn, request: Request, db: Session 
     caller 角色只看到智能体对话（docs/17 §3.7），所以这里不用 allow_api_key。
     拒绝（空消息、模型不存在或已停用、会话不属于该模型）都在建流之前以 HTTP 状态码返回。
     """
+    _reject_attachments(data, "模型对话")
     caller = conversation_service.caller_for(user, None, data.end_user)
     prepared, replay = await run_in_threadpool(model_chat_service.prepare_model_chat, db, caller, model_id, data.message,
                                                data.conversation_id, data.client_message_id, data.regenerate, data.edit_message_id)
@@ -311,6 +364,7 @@ async def workflow_chat(workflow_id: int, data: ChatIn, request: Request, db: Se
     """
     if data.regenerate or data.edit_message_id is not None:
         raise BizError(400, "工作流对话不支持重新生成与编辑，请直接再发一次")
+    _reject_attachments(data, "工作流对话")
     caller = conversation_service.caller_for(user, None, data.end_user)
     prepared, replay = await run_in_threadpool(workflow_chat_service.prepare_workflow_chat, db, caller, workflow_id,
                                                data.message, data.conversation_id, data.client_message_id)

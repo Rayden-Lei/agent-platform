@@ -10,6 +10,7 @@ import pytest
 
 from app.api.v1 import kb as kb_route
 from app.config import settings
+from app.core.upload import FILENAME_MAX_CHARS, safe_filename
 from app.db.models import Document
 from app.db.session import SessionLocal
 from app.rag import pipeline
@@ -69,10 +70,10 @@ def test_uploaded_filename_keeps_only_the_last_segment(client, auth_headers, kb,
 
 def test_filename_cleaning_strips_control_chars_and_keeps_extension_when_cut():
     """控制字符走不到 HTTP 这层（客户端会转义），直接测清洗函数。"""
-    assert kb_service.safe_filename("pytest-\x00ctrl\x1f.md") == "pytest-ctrl.md"
-    name = kb_service.safe_filename("字" * 300 + ".xlsx")
-    assert len(name) == kb_service.FILENAME_MAX_CHARS and name.endswith(".xlsx")
-    assert kb_service.safe_filename("  /  ") == "unnamed"
+    assert safe_filename("pytest-\x00ctrl\x1f.md") == "pytest-ctrl.md"
+    name = safe_filename("字" * 300 + ".xlsx")
+    assert len(name) == FILENAME_MAX_CHARS and name.endswith(".xlsx")
+    assert safe_filename("  /  ") == "unnamed"
 
 
 def _legacy_doc(kb_id: int, name: str, file_type: str) -> int:

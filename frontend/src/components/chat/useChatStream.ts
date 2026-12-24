@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { toast } from "sonner"
-import type { ChatPayload, ChatTransport } from '../../api'
+import type { ChatAttachment, ChatPayload, ChatTransport } from '../../api'
 import type { Msg } from './types'
 
 // 对话发送的状态机：追加占位消息 → SSE 流式 patch 最后一条 assistant → 结束后回传会话 id；支持停止、重新生成与编辑重答。
@@ -13,7 +13,7 @@ interface Options {
 
 // 一次发送的三种形态（docs/15 CH-06）：普通发送；重新生成最后一轮（服务端不新增问题、旧回答打失效标记）；
 // 编辑某个问题后重答（服务端把它和之后的消息打失效标记、落一条新问题）
-type SendMode = { kind: 'send' } | { kind: 'regenerate' } | { kind: 'edit'; messageId: number }
+type SendMode = { kind: 'send'; attachments?: ChatAttachment[] } | { kind: 'regenerate' } | { kind: 'edit'; messageId: number }
 
 export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React.SetStateAction<Msg[]>>, { transport, conversationId, onConversationCreated }: Options) {
   const [sending, setSending] = useState(false)
@@ -62,10 +62,11 @@ export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React
       // 线性失效（D-23）：被编辑的问题和它之后的消息都不再显示，换成新问题 + 空占位
       setMessages((prev) => {
         const idx = prev.findIndex((m) => m.role === 'user' && m.id === mode.messageId)
-        return idx < 0 ? prev : [...prev.slice(0, idx), { role: 'user', content: text, createdAt }, { role: 'assistant', content: '' }]
+        // 改的是问法，原问题带的文件沿用（服务端同样会带到新问题上）
+        return idx < 0 ? prev : [...prev.slice(0, idx), { role: 'user', content: text, attachments: prev[idx].attachments, createdAt }, { role: 'assistant', content: '' }]
       })
     } else {
-      setMessages((prev) => [...prev, { role: 'user', content: text, createdAt }, { role: 'assistant', content: '' }])
+      setMessages((prev) => [...prev, { role: 'user', content: text, attachments: mode.attachments, createdAt }, { role: 'assistant', content: '' }])
     }
     setSending(true)
     const controller = new AbortController()
@@ -77,6 +78,7 @@ export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React
       message: text, conversation_id: conversationId,
       ...(mode.kind === 'regenerate' ? { regenerate: true } : {}),
       ...(mode.kind === 'edit' ? { edit_message_id: mode.messageId } : {}),
+      ...(mode.kind === 'send' && mode.attachments?.length ? { attachment_ids: mode.attachments.map((a) => a.id) } : {}),
     }
     try {
       const newCid = await transport(payload, {
@@ -161,7 +163,7 @@ export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React
     if (question.id == null || conversationId == null) {
       if (sending || !transport) return
       setMessages((prev) => prev.slice(0, userIdx))
-      void doSend(question.content, { kind: 'send' })
+      void doSend(question.content, { kind: 'send', attachments: question.attachments })
       return
     }
     void doSend(question.content, { kind: 'regenerate' })
@@ -172,5 +174,5 @@ export function useChatStream(messages: Msg[], setMessages: React.Dispatch<React
     if (!trimmed || conversationId == null || !messages.some((m) => m.role === 'user' && m.id === messageId)) return
     void doSend(trimmed, { kind: 'edit', messageId })
   }
-  return { sending, send: (text: string) => doSend(text, { kind: 'send' }), stop, regenerate, edit }
+  return { sending, send: (text: string, attachments?: ChatAttachment[]) => doSend(text, { kind: 'send', attachments }), stop, regenerate, edit }
 }

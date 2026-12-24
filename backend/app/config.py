@@ -141,6 +141,15 @@ class Settings(BaseSettings):
     WORKFLOW_MAX_CONCURRENCY: int = 4
     # 单条对话消息的字符上限：挡住超长输入刷 token 与成本；超出 422，在写消息、建运行记录之前拒绝
     CHAT_MESSAGE_MAX_CHARS: int = 8000
+    # 对话附件（docs/15 CH-13）：单个文件的大小上限（MB），超出 413；前面 nginx 的 client_max_body_size 要不小于它
+    CHAT_ATTACHMENT_MAX_MB: int = 10
+    # 每个附件最多读多少字，超出的只读前面一部分并标记"未读全"
+    CHAT_ATTACHMENT_MAX_CHARS: int = 20000
+    # 一次提问带进模型上下文的附件总字数（本条与历史消息的附件合计，新的优先）。模型填了上下文长度时，
+    # 还会按上下文长度的一半再收紧，免得附件把上下文撑爆、上游直接报错
+    CHAT_ATTACHMENT_CONTEXT_CHARS: int = 60000
+    # 上传了但一直没发送的附件保留多久（小时），由每日的数据保留任务删除
+    CHAT_ATTACHMENT_PENDING_HOURS: int = 24
     # 对话里工具结果的展示长度（docs/15 CH-12）：智能体 / 模型 / 工作流对话的实时 tool_result 事件与历史消息接口的
     # 默认返回都按它截断，实时看到的与重开会话看到的一样长。2026-12-07 前写死 200 字，页面上基本看不出工具返回了什么。
     # 落库口径仍是 TOOL_RESULT_STORE_CHARS（8000），已落库的结果重开时也按新长度展示。

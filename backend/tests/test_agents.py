@@ -188,7 +188,7 @@ def test_list_outdated_query_count_does_not_grow_with_agents(client, auth_header
 # ---------- 可对话智能体：caller 在对话页选不到智能体的修复（2026-09-25） ----------
 
 # 2026-09-25 起 updated_at（草稿编辑时间）换成发布时间；2026-12-24 起加开场白与开场问题（FR-053）
-BRIEF_FIELDS = {"id", "name", "description", "opening_statement", "starter_questions", "published_at"}
+BRIEF_FIELDS = {"id", "name", "description", "opening_statement", "starter_questions", "allow_attachments", "published_at"}
 
 
 def _published_and_draft(client, auth_headers, agents_cleanup, model_id) -> str:

@@ -19,9 +19,13 @@ SNAPSHOT_FIELDS = (
 
 def normalize_chat_config(value: dict | None) -> dict:
     """对话侧配置（docs/15 AG-06）补齐成键齐全的字典：列默认值是 {}，保存过的是全键，
-    两者都表示"没配开场白"，比较草稿与线上时不能当成有改动。"""
+    两者都表示"全部取默认"，比较草稿与线上时不能当成有改动。"""
     raw = value or {}
-    return {"opening_statement": raw.get("opening_statement") or "", "starter_questions": list(raw.get("starter_questions") or [])}
+    return {
+        "opening_statement": raw.get("opening_statement") or "",
+        "starter_questions": list(raw.get("starter_questions") or []),
+        "allow_attachments": bool(raw.get("allow_attachments")),
+    }
 
 
 def public_opening(chat_config: dict | None) -> dict:
@@ -66,7 +70,7 @@ class AgentRunConfig:
     # 技能正文不随快照固化 —— 改技能立刻对所有线上智能体生效（与知识库文档同口径），
     # 快照里只有 ID，装配时现查 skills 表。
     skill_ids: list
-    # 开场白与开场问题（docs/15 AG-06）：只供对外资料展示，构建模型上下文时不读它（D-24）
+    # 对话侧配置（结构见 schemas.ChatConfig）：开场白与开场问题只供对外资料展示，构建模型上下文时不读（D-24）
     chat_config: dict
 
 

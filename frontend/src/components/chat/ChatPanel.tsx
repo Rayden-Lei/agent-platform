@@ -1,6 +1,9 @@
 import { useEffect, type ReactNode } from 'react'
 import ChatInput from './ChatInput'
 import MessageList from './MessageList'
+import type { AttachmentDraft } from './useAttachmentDraft'
+import type { ChatAttachment } from '../../api'
+import { useFileDrop } from '../../hooks/useFileDrop'
 import { useSpeech } from '../../hooks/useSpeech'
 import { MINIMAL_CAPABILITIES, type ChatCapabilities, type FeedbackPayload, type Msg } from './types'
 
@@ -23,7 +26,9 @@ interface Props {
   modelName?: string
   /** 输入坞工具行左侧的自定义控件（模型 / 思考强度），仅工作台版使用 */
   tools?: ReactNode
-  onSend: (text: string) => void
+  /** 待发送的文件（docs/15 CH-13）；不传就没有上传入口。只有智能体开了文件上传的登录对话页会传 */
+  attachments?: AttachmentDraft
+  onSend: (text: string, attachments?: ChatAttachment[]) => void
   onStop: () => void
   onRegenerate: () => void
   /** 编辑已落库的问题后重答（docs/15 CH-06）；capabilities.allowEdit 为假时不生效 */
@@ -37,7 +42,7 @@ interface Props {
 
 export default function ChatPanel({
   header, messages, sending, loading, emptyHint, isMobile, surface = 'default', inputDisabled, inputPlaceholder,
-  maxLength, capabilities, agentName, modelName, tools, onSend, onStop, onRegenerate, onEdit, onShowDetails,
+  maxLength, capabilities, agentName, modelName, tools, attachments, onSend, onStop, onRegenerate, onEdit, onShowDetails,
   onFeedback, onClearFeedback, feedbackPendingIds,
 }: Props) {
   const caps = { ...MINIMAL_CAPABILITIES, ...capabilities }
@@ -57,9 +62,12 @@ export default function ChatPanel({
       stopSpeaking()
     }
   }, [stopSpeaking])
+  // 整个对话面板都能接住拖进来的文件：只认输入框那一小条，拖偏一点浏览器就会打开文件、把页面顶掉
+  const drop = useFileDrop(inputDisabled ? undefined : attachments?.add)
   return (
     <div
-      className={`flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ${workspace ? 'chat-workspace-panel' : 'rounded-xl'}`}
+      {...drop.handlers}
+      className={`relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ${workspace ? 'chat-workspace-panel' : 'rounded-xl'}`}
       style={workspace ? undefined : {
         background: 'color-mix(in srgb, var(--bg) 60%, var(--bg-elev))',
         border: '1px solid var(--border-strong)',
@@ -107,9 +115,16 @@ export default function ChatPanel({
         compact={isMobile}
         modelName={modelName}
         tools={tools}
+        attachments={attachments}
         onSend={onSend}
         onStop={onStop}
       />
+      {drop.active && (
+        // 不接收指针事件：盖在上面的提示层如果能接事件，会让拖拽在它与下面的元素之间来回触发离开 / 进入
+        <div className="pointer-events-none absolute inset-2 z-[3] flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-card/85">
+          <span className="rounded-lg border border-border bg-card px-4 py-2 text-[14px] font-medium text-foreground">松开即可上传</span>
+        </div>
+      )}
     </div>
   )
 }

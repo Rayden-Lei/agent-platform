@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
+import { Switch } from '@/components/shadcn/switch'
 import { Textarea } from '@/components/shadcn/textarea'
-import { compactParams, type AgentDetail, type AgentInput, type ModelParams, type PromptRenderResult, type PromptTemplateRow } from '../../../api'
+import { compactParams, type AgentChatConfig, type AgentDetail, type AgentInput, type ModelParams, type PromptRenderResult, type PromptTemplateRow } from '../../../api'
 import type { RemoteSearch } from '../../../hooks/useOptionSearch'
 import AgentTemplateFields from '../../prompt/AgentTemplateFields'
 import ModelParamsFields from '../../models/ModelParamsFields'
@@ -13,7 +14,7 @@ import StarterQuestionsField, { cleanQuestions, STARTER_QUESTION_MAX_CHARS, STAR
 // 整页的编辑态由装配页持有（values + onChange），这里只渲染与回传补丁，不发请求。
 export const EDITOR_SECTIONS = [
   { key: 'basic', title: '基础信息' }, { key: 'model', title: '模型与参数' }, { key: 'prompt', title: '提示词' }, { key: 'opening', title: '开场白' },
-  { key: 'kb', title: '知识库' }, { key: 'tools', title: '工具' }, { key: 'skills', title: '技能' },
+  { key: 'chat', title: '对话设置' }, { key: 'kb', title: '知识库' }, { key: 'tools', title: '工具' }, { key: 'skills', title: '技能' },
 ]
 const OPENING_MAX_CHARS = 2000 // 与后端 schemas.ChatConfig 一致
 export const sectionId = (key: string) => `agent-section-${key}`
@@ -47,6 +48,19 @@ function Field({ label, htmlFor, error, hint, children }: {
       {error
         ? <p className="m-0 text-[12.5px] text-destructive">{error}</p>
         : hint && <p className="m-0 text-[12.5px] text-muted-foreground">{hint}</p>}
+    </div>
+  )
+}
+
+// 开关项：说明在左、开关在右，点标签也能切换
+function SwitchField({ id, label, hint, checked, onChange }: { id: string; label: string; hint: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div className="flex min-w-0 flex-col gap-1">
+        <Label htmlFor={id} className="text-[13px]">{label}</Label>
+        <p id={`${id}-hint`} className="m-0 text-[12.5px] leading-relaxed text-muted-foreground">{hint}</p>
+      </div>
+      <Switch id={id} aria-describedby={`${id}-hint`} checked={checked} onCheckedChange={onChange} />
     </div>
   )
 }
@@ -172,6 +186,16 @@ export default function ConfigSections({ values, onChange, modelOptions, modelDe
         </Field>
       </Section>
 
+      <Section id="chat" title="对话设置">
+        <SwitchField
+          id="agent-attachments"
+          label="允许上传文件"
+          hint="在对话里上传文档、表格后就着内容提问。只对登录用户开放，API Key 与分享链接的访客不能上传。"
+          checked={values.allow_attachments}
+          onChange={(allow_attachments) => onChange({ allow_attachments })}
+        />
+      </Section>
+
       <Section id="kb" title="知识库" hint={liveHint('知识库')}>
         <Field label="检索的知识库" error={errorOf('kb_ids')} hint="对话时先检索这些知识库，再把片段注入提示词">
           <MultiSelect
@@ -228,15 +252,19 @@ export function toFormValues(a: AgentDetail) {
     name: a.name, description: a.description ?? '', system_prompt: a.system_prompt, model_id: a.model_id, params: a.params ?? {},
     kb_ids: a.kb_ids ?? [], tool_ids: a.tool_ids ?? [], skill_ids: a.skill_ids ?? [],
     use_template: !!a.prompt_template_id, prompt_template_id: a.prompt_template_id, prompt_variables: a.prompt_variables ?? {},
-    opening_statement: a.chat_config.opening_statement, starter_questions: a.chat_config.starter_questions,
+    ...a.chat_config,
   }
 }
 
 // 表单值 → 保存请求。手填与模板二选一：用模板时 system_prompt 传空串由后端渲染；留空的参数键不提交（继承模型默认）；
-// 开场白两项在表单里是平铺的，提交时收进 chat_config
+// 对话侧配置在表单里是平铺的，提交时收进 chat_config
 export function toPayload(values: Record<string, unknown>): AgentInput {
-  const { use_template: useTemplate, opening_statement: opening, starter_questions: questions, ...rest } = values
-  const chatConfig = { opening_statement: ((opening as string | undefined) ?? '').trim(), starter_questions: cleanQuestions((questions as string[] | undefined) ?? []) }
+  const { use_template: useTemplate, opening_statement: opening, starter_questions: questions, allow_attachments: allowAttachments, ...rest } = values
+  const chatConfig: AgentChatConfig = {
+    opening_statement: ((opening as string | undefined) ?? '').trim(),
+    starter_questions: cleanQuestions((questions as string[] | undefined) ?? []),
+    allow_attachments: !!allowAttachments,
+  }
   const base = { ...rest, chat_config: chatConfig } as unknown as AgentInput
   const payload: AgentInput = useTemplate
     ? { ...base, system_prompt: '', prompt_variables: base.prompt_variables || {} }

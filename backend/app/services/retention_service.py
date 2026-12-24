@@ -38,7 +38,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.db.models import Run
 from app.db.session import SessionLocal
-from app.services import alert_service, run_service
+from app.services import alert_service, chat_attachment_service, run_service
 from app.workflow.checkpointer import delete_thread_safely
 
 logger = logging.getLogger(__name__)
@@ -168,9 +168,9 @@ def _purge_checkpoints(db, terminal_cutoff: datetime, review_cutoff: datetime) -
 
 
 def purge_expired() -> dict[str, int]:
-    """按配置的保留天数清理 llm_calls、audit_logs、定时任务触发记录、站内告警与工作流检查点。返回各项处理条数（缺省表示没到期）。
+    """按配置的保留期清理 llm_calls、audit_logs、定时任务触发记录、站内告警、没发送的对话附件与工作流检查点。返回各项处理条数（缺省表示没到期）。
 
-    返回键：llm_calls / audit_logs / schedule_fires / alert_events 是删除的行数；workflow_checkpoints 是回收了检查点的 thread 数
+    返回键：llm_calls / audit_logs / schedule_fires / alert_events / chat_attachments（没发送的附件）是删除的行数；workflow_checkpoints 是回收了检查点的 thread 数
     （终态运行 + 查不到记录的试运行）；expired_awaiting_review 是超期未审批、被一并收尾为 failed 的运行数。
 
     由调度器每日调用一次；也可以手工跑（脚本或运维）。异常向上抛，
@@ -209,6 +209,10 @@ def purge_expired() -> dict[str, int]:
         removed = _purge_all(db, "alert_events", "last_at", alert_cutoff)
         if removed:
             deleted["alert_events"] = removed
+        # 上传了但一直没发送的对话附件（docs/15 CH-13）；已发送的随会话删除，不在这里清
+        removed = chat_attachment_service.purge_unsent(db, now)
+        if removed:
+            deleted["chat_attachments"] = removed
         # 检查点：计数口径是"处理过的 thread 数"，不是三张表的行数 ——
         # 一个 thread 在 checkpoints 里往往有几十上百行，报行数反而看不出回收了多少条运行。
         threads, expired = _purge_checkpoints(db, checkpoint_cutoff, review_cutoff)

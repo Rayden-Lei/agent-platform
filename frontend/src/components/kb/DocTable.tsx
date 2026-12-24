@@ -26,6 +26,7 @@ import Badge from '../ui/Badge'
 import RebuildNotice from './RebuildNotice'
 import { PROCESSING_STATUSES, docProgress, humanSeconds } from './docProgress'
 import { errorText } from '../../utils/errors'
+import { uploadProblem } from '../../utils/uploadCheck'
 
 // 知识库文档页签：上传、状态 / 文件名筛选、分页、失败原因、切片抽屉、重新解析、批量删除 / 重新解析。
 // 处理中的文档显示进度条（已入库 / 计划总数、速度、预计剩余），有处理中的文档时每 3 秒轮询一次，没有则停（docs/07 第 3 节）。
@@ -37,16 +38,6 @@ interface Props { kbId: number; uploadPolicy?: UploadPolicy | null; onChanged?: 
 type DocFilters = { status?: string; q?: string; needs_rebuild?: string }
 const DOC_FILTER_DEFAULTS: DocFilters = { status: undefined, q: undefined, needs_rebuild: undefined }
 
-// 上传前预检（服务端仍会再校验，不合规 400 / 413）：挡掉明显传不上去的文件，省得几十 MB 传完才被拒
-function precheck(file: File, policy?: UploadPolicy | null): string | null {
-  if (!policy) return null
-  const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : ''
-  if (ext === 'xls') return `${file.name}：不支持 .xls（老版 Excel），请另存为 .xlsx 后上传`
-  if (!policy.extensions.includes(ext)) return `${file.name}：不支持的文件类型，支持 ${policy.extensions.join('、')}`
-  if (file.size > policy.max_mb * 1024 * 1024) return `${file.name}：超过 ${policy.max_mb} MB 上限`
-  if (file.size === 0) return `${file.name}：文件是空的`
-  return null
-}
 const PROCESSING = PROCESSING_STATUSES
 
 // 入库进度条：shadcn 没有 progress 组件，这里用语义色自己画一条（高度固定、宽度按百分比）
@@ -141,7 +132,7 @@ export default function DocTable({ kbId, uploadPolicy, onChanged }: Props) {
   const onPick = async (files: FileList | null) => {
     if (!files?.length) return
     for (const file of Array.from(files)) {
-      const problem = precheck(file, uploadPolicy)
+      const problem = uploadProblem(file, uploadPolicy)
       if (problem) { toast.error(problem); continue }
       setUploading({ name: file.name, percent: 0 })
       try {

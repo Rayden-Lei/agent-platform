@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.core.exceptions import BizError
 from app.db.models import ApiKey, Conversation, Message, Run
-from app.services import run_service
+from app.services import chat_attachment_service, run_service
 from app.services.conversation_service import KIND_AGENT, KIND_WORKFLOW, RUN_SOURCE_OF, TARGET_COLUMN, Caller, owns
 
 
@@ -146,7 +146,8 @@ def _supersede_from(db: Session, conversation: Conversation, first_id: int, now:
 def open_turn(db: Session, caller: Caller, kind: str, target_id: int, message: str,
               conversation_id: int | None = None, client_message_id: str | None = None, *, missing_detail: str,
               run_type: str, input_data: dict, model_id: int | None = None, agent_version: int | None = None,
-              workflow_version: int | None = None, extra: dict | None = None, api_key: ApiKey | None = None):
+              workflow_version: int | None = None, extra: dict | None = None, api_key: ApiKey | None = None,
+              attachment_ids: list[int] | None = None):
     """取/建会话、落用户消息与运行记录，返回 (PreparedTurn, None) 或 (None, ReplayChat)。
 
     调用前各类型已经做完自己的校验（智能体的发布状态、模型是否可用、工作流的图与入参），
@@ -154,6 +155,7 @@ def open_turn(db: Session, caller: Caller, kind: str, target_id: int, message: s
     所有拒绝都发生在写库之前；用户消息与运行记录同一次提交，幂等回放才能靠这条关联找回首次结果。
     续聊时同一会话同时只允许一个生成（docs/15 CH-06，2026-12-14 起）：上一轮还在生成时 409。
     顺序是"加锁 → 幂等回放 → 判忙"：重试同一个 client_message_id 时给更具体的"该消息正在处理"，而不是笼统的"会话正忙"。
+    attachment_ids：随这条消息发送的附件（docs/15 CH-13，只有智能体对话会传），不属于本人或已用过 400，与消息同一次提交绑定。
     """
     validate_message(message)
     conversation = None
@@ -166,14 +168,17 @@ def open_turn(db: Session, caller: Caller, kind: str, target_id: int, message: s
                 db.rollback()  # 回放不写库，放掉会话行锁
                 return None, replay
         _reject_if_generating(db, conversation, "发送")
+    # 放在幂等回放之后：重试同一条消息时附件已经绑定过了，先校验会把正常的重试拒成"附件已发送"
+    attachments = chat_attachment_service.check_sendable(db, caller.user_id, attachment_ids or [])
+    if attachments:
+        input_data = {**input_data, "attachments": attachments}
     if conversation is None:
         title = message.strip()[:settings.CHAT_TITLE_MAX_LEN] or "新对话"  # 标题取首条消息开头
         conversation = Conversation(kind=kind, user_id=caller.user_id, title=title, channel=caller.channel,
                                     api_key_id=caller.api_key_id, end_user=caller.end_user, share_id=caller.share_id,
                                     **{TARGET_COLUMN[kind]: target_id})
         db.add(conversation)
-        db.commit()
-        db.refresh(conversation)
+        db.flush()  # 只取 id、不提交：会话与首条消息、附件绑定、运行记录同一次提交，中途被拒不会留下空会话
 
     # 会话列表按 updated_at 倒序（"最近活跃在前"），而 TimestampMixin 的 onupdate 只在**会话行被 UPDATE**
     # 时才刷新 —— 只插消息不会碰会话行，于是老会话继续聊也不会上浮，刷新后仍沉在列表底部。
@@ -192,6 +197,7 @@ def open_turn(db: Session, caller: Caller, kind: str, target_id: int, message: s
         if replay is None:
             raise
         return None, replay
+    chat_attachment_service.bind(db, caller.user_id, attachment_ids or [], conversation.id, user_message.id)
     run = run_service.create_run(
         db, run_type, caller.user_id, agent_id=target_id if kind == KIND_AGENT else None,
         workflow_id=target_id if kind == KIND_WORKFLOW else None, model_id=model_id, conversation_id=conversation.id,
@@ -271,6 +277,7 @@ def open_edit_turn(db: Session, caller: Caller, kind: str, target_id: int, conve
     user_message = Message(conversation_id=conversation.id, role="user", content=message)
     db.add(user_message)
     db.flush()
+    chat_attachment_service.copy_to_message(db, original.id, conversation.id, user_message.id)  # 改的是问法，附件沿用原来的
     run = run_service.create_run(
         db, run_type, caller.user_id, agent_id=target_id if kind == KIND_AGENT else None, model_id=model_id,
         conversation_id=conversation.id, input_data={"message": message, "edit_message_id": original.id},

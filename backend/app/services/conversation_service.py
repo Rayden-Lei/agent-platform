@@ -10,6 +10,7 @@ from app.core.limits import TOOL_RESULT_STORE_CHARS
 from app.core.pagination import PageParams, paginate
 from app.db.session import rows_to_dict
 from app.db.models import Agent, ApiKey, Conversation, Message, MessageFeedback, ModelConfig, User, Workflow
+from app.services import chat_attachment_service
 
 # 三种对话类型（docs/17 §3.1）：模型对话、智能体对话、工作流对话。
 # 定义放在会话模块：kind 是会话的列，归属判定、列表过滤、序列化都在这里，别处按 kind 分支时引用它。
@@ -267,11 +268,13 @@ def serialize_messages(db: Session, conversation_id: int, full_tool_results: boo
     query = db.query(Message).filter(Message.conversation_id == conversation_id) if include_superseded else live_messages(db, conversation_id)
     rows = list(reversed(query.order_by(Message.id.desc()).limit(cap).all()))
     feedbacks = feedback_map(db, [m.id for m in rows])
+    attachments = chat_attachment_service.briefs_of(db, [m.id for m in rows if m.role == "user"])
     return [
         {
             "id": m.id,
             "role": m.role,
             "content": m.content,
+            "attachments": attachments.get(m.id, []),  # 只有文件信息，不含解析出的正文（docs/15 CH-13）
             "tool_calls": _tool_calls_for_display(m.tool_calls, full_tool_results),
             "citations": m.citations,
             "token_usage": m.token_usage or None,
@@ -349,12 +352,13 @@ def export_conversation(db: Session, conversation_id: int, caller: Caller, fmt: 
     if total > EXPORT_MAX_MESSAGES:
         raise BizError(400, f"会话消息超过 {EXPORT_MAX_MESSAGES} 条，无法导出")
     messages = live_messages(db, conv.id).order_by(Message.id.asc()).all()
+    attachments = chat_attachment_service.briefs_of(db, [m.id for m in messages if m.role == "user"])
     title = conv.title or "未命名会话"
     conversation = _serialize(db, [conv])[0]
     if fmt == "json":
         payload = {
             "conversation": conversation,
-            "messages": [{"role": m.role, "content": m.content, "status": m.status, "error": m.error,
+            "messages": [{"role": m.role, "content": m.content, "attachments": attachments.get(m.id, []), "status": m.status, "error": m.error,
                           "created_at": m.created_at.isoformat(), "citations": m.citations or []} for m in messages],
         }
         return {"content": json.dumps(payload, ensure_ascii=False, indent=2), "media_type": "application/json; charset=utf-8",
@@ -364,6 +368,8 @@ def export_conversation(db: Session, conversation_id: int, caller: Caller, fmt: 
     for m in messages:
         role = "用户" if m.role == "user" else "助手"
         lines += [f"### {role} · {m.created_at.isoformat()}", ""]
+        if m.id in attachments:
+            lines += ["附件：" + "、".join(a["name"] for a in attachments[m.id]), ""]
         if m.content:
             lines += [m.content, ""]
         # 结束状态（docs/15 CH-06）写成引用行：导出的人能看出这段回答是半截的，而不是把半截当完整答案

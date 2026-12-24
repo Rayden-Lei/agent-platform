@@ -6,6 +6,7 @@ import ChatPanel from '../../components/chat/ChatPanel'
 import ConversationList from '../../components/chat/ConversationList'
 import ChatWorkspace, { ChatSidebarBody } from '../../components/chat/ChatWorkspace'
 import ChatWelcome, { AGENT_STARTERS } from '../../components/chat/ChatWelcome'
+import { useAttachmentDraft } from '../../components/chat/useAttachmentDraft'
 import { useChatStream } from '../../components/chat/useChatStream'
 import { useConversationActions } from '../../components/chat/useConversationActions'
 import { useMessageFeedback } from '../../components/chat/useMessageFeedback'
@@ -54,6 +55,8 @@ export default function AgentChatPage() {
     // 先 adopt 再写地址栏：新会话的消息已经在内存里，id 变化时不要清空重拉
     onConversationCreated: (id) => { adopt(id); setQuery({ conversation: String(id) }); list.reload() },
   })
+
+  const attachments = useAttachmentDraft(agentId, !!agent?.allow_attachments)
 
   const newConversation = () => { setQuery({ conversation: undefined }); setMessages([]) }
   const convActions = useConversationActions({ reload: list.reload, onDeleted: (id) => { if (id === conversationId) newConversation() } })
@@ -108,7 +111,8 @@ export default function AgentChatPage() {
       starters={!agent ? [] : hasOpening ? agent.starter_questions : AGENT_STARTERS}
       onPickStarter={stream.send}
       disabled={!agent || stream.sending}
-      hint="支持 Markdown、引用来源与工具调用"
+      hint={!agent?.allow_attachments ? '支持 Markdown、引用来源与工具调用'
+        : isMobile ? '可以先上传文档或表格，再就着内容提问' : '可以把文档或表格拖进来，再就着内容提问'}
     />
   )
 
@@ -162,6 +166,7 @@ export default function AgentChatPage() {
       agentName={agent?.name}
       // 手机没有 Shift 键，键位提示只在桌面显示
       inputPlaceholder={agent ? (isMobile ? '输入消息' : '输入消息，Enter 发送，Shift+Enter 换行') : '智能体加载中…'}
+      attachments={attachments}
       onSend={stream.send} onStop={stream.stop} onRegenerate={stream.regenerate} onEdit={stream.edit}
       onFeedback={feedback.submit} onClearFeedback={feedback.clear} feedbackPendingIds={feedback.pendingIds}
     />

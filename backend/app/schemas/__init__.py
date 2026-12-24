@@ -286,11 +286,13 @@ class ChatConfig(BaseModel):
 
     开场白（Markdown）与开场问题只在新会话首屏展示：不写进消息表，也不进模型上下文（D-24）。
     首尾空白先去掉再量长度；开场问题去掉空的与重复的之后再数条数 —— 编辑时留着的空行不该占名额。
+    allow_attachments：对话里能否上传文件（docs/15 CH-13），默认关；只对登录用户的对话生效。
     """
 
     model_config = ConfigDict(extra="forbid")
     opening_statement: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
     starter_questions: list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = Field(default_factory=list)
+    allow_attachments: bool = False
 
     @field_validator("starter_questions")
     @classmethod
@@ -317,7 +319,7 @@ class AgentIn(BaseModel):
     skill_ids: list[int] = Field(default_factory=list, max_length=20)
     prompt_template_id: Optional[int] = None
     prompt_variables: dict = Field(default_factory=dict)
-    chat_config: ChatConfig = Field(default_factory=ChatConfig)  # 开场白与开场问题（FR-053）
+    chat_config: ChatConfig = Field(default_factory=ChatConfig)  # 开场白、开场问题与文件上传开关（FR-053、FR-063）
 
     @field_validator("kb_ids", "tool_ids", "skill_ids")
     @classmethod
@@ -409,4 +411,5 @@ class AgentBriefOut(BaseModel):
     description: Optional[str] = None
     opening_statement: Optional[str] = None  # Markdown；没配置为空
     starter_questions: list[str] = Field(default_factory=list)
+    allow_attachments: bool = False  # 登录用户的对话能否上传文件；API Key 与分享访客始终不能（docs/15 CH-13）
     published_at: Optional[datetime] = None

@@ -1,4 +1,8 @@
 import { useRef, useState, type ReactNode } from 'react'
+import type { ChatAttachment } from '../../api'
+import AttachButton from './AttachButton'
+import { DraftAttachmentChips } from './AttachmentChips'
+import type { AttachmentDraft } from './useAttachmentDraft'
 
 // 输入坞：圆角浮岛 + 底部工具行（模型 / 思考强度 / 发送）。
 // Enter 发送、Shift+Enter 换行；发送中切换为停止。maxLength 与后端 CHAT_MESSAGE_MAX_CHARS 对齐只是体验，
@@ -13,7 +17,9 @@ import { useRef, useState, type ReactNode } from 'react'
 interface Props {
   disabled?: boolean
   sending: boolean
-  onSend: (text: string) => void
+  /** 待发送的文件（docs/15 CH-13）；不传就没有回形针，也不接管粘贴 */
+  attachments?: AttachmentDraft
+  onSend: (text: string, attachments?: ChatAttachment[]) => void
   onStop: () => void
   compact?: boolean
   placeholder?: string
@@ -32,16 +38,17 @@ const ICON_STOP = (
   <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
 )
 
-export default function ChatInput({ disabled, sending, onSend, onStop, compact, placeholder, maxLength, modelName, tools }: Props) {
+export default function ChatInput({ disabled, sending, attachments, onSend, onStop, compact, placeholder, maxLength, modelName, tools }: Props) {
   const [text, setText] = useState('')
   const [focused, setFocused] = useState(false)
 
   const areaRef = useRef<HTMLTextAreaElement>(null)
 
-  const canSend = !!text.trim() && !sending && !disabled
+  // 文件还在读取时先不让发：发出去的那条会缺这个文件，使用者却以为带上了
+  const canSend = !!text.trim() && !sending && !disabled && !attachments?.uploading
   const send = () => {
     if (!canSend) return
-    onSend(text.trim())
+    onSend(text.trim(), attachments?.take())
     setText('')
     // 发送后回到一行高度
     if (areaRef.current) areaRef.current.style.height = 'auto'
@@ -78,6 +85,8 @@ export default function ChatInput({ disabled, sending, onSend, onStop, compact, 
     </button>
   )
 
+  const attachButton = attachments && <AttachButton draft={attachments} disabled={disabled} compact={compact} />
+
   const textarea = (
     <textarea
       ref={areaRef}
@@ -98,7 +107,14 @@ export default function ChatInput({ disabled, sending, onSend, onStop, compact, 
           send()
         }
       }}
-      placeholder={placeholder ?? (disabled ? '请先选择已发布的智能体' : compact ? '输入消息' : '输入消息，Enter 发送，Shift+Enter 换行')}
+      onPaste={(e) => {
+        // 从访达 / 资源管理器复制的文件可以直接粘贴；粘贴文字（含从表格里复制的）走默认行为
+        const files = Array.from(e.clipboardData.files)
+        if (!attachments || !files.length || e.clipboardData.types.includes('text/plain')) return
+        e.preventDefault()
+        attachments.add(files)
+      }}
+      placeholder={placeholder ??(disabled ? '请先选择已发布的智能体' : compact ? '输入消息' : '输入消息，Enter 发送，Shift+Enter 换行')}
       maxLength={maxLength}
       rows={1}
       // 回车就是发送：让手机键盘的回车键直接显示成"发送"
@@ -133,16 +149,24 @@ export default function ChatInput({ disabled, sending, onSend, onStop, compact, 
           }}
         >
           {singleRow ? (
-            <div className="flex items-end gap-2" style={{ padding: '6px 6px 6px 16px' }}>
-              {textarea}
-              {sendButton}
+            <div style={{ padding: attachments ? '6px' : '6px 6px 6px 16px' }}>
+              {attachments && attachments.items.length > 0 && (
+                <div className="px-1 pt-1"><DraftAttachmentChips items={attachments.items} onRemove={attachments.remove} /></div>
+              )}
+              <div className={`flex items-end ${attachments ? 'gap-1' : 'gap-2'}`}>
+                {attachButton}
+                {textarea}
+                {sendButton}
+              </div>
             </div>
           ) : (
             <div style={{ padding: compact ? '12px 8px 8px 10px' : '11px 13px 7px' }}>
+              {attachments && <DraftAttachmentChips items={attachments.items} onRemove={attachments.remove} />}
               {/* 移动端输入文字比工具胶囊再往里缩 6px：胶囊有自己的圆角内边距，文字与胶囊里的字才在视觉上对齐 */}
               <div style={{ paddingLeft: compact ? 6 : 0 }}>{textarea}</div>
               <div className={`flex items-center ${compact ? 'mt-2 gap-2' : 'mt-1 min-h-7 gap-1.5'}`}>
-                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <div className={`flex min-w-0 flex-1 items-center gap-1.5 ${attachments ? '-ml-2' : ''}`}>
+                  {attachButton}
                   {tools ?? (modelName && (
                     <span className="truncate rounded-full px-2 py-1 text-[12px]" style={{ color: 'var(--fg-muted)' }} title={modelName}>
                       {modelName}

@@ -1,7 +1,5 @@
 import json
 import logging
-import re
-import unicodedata
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -14,6 +12,7 @@ from app.core.audit import record_audit
 from app.core.csv_export import CSV_BOM, csv_line
 from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
+from app.core.upload import extension_of, safe_filename
 from app.db.session import SessionLocal, rows_to_dict
 from app.db.models import Agent, AgentVersion, AuditLog, Document, DocumentChunk, EmbeddingModel, KnowledgeBase, User
 from app.rag import embedding_dims
@@ -28,7 +27,6 @@ DOC_SORTABLE = {"id": Document.id, "name": Document.name, "status": Document.sta
 DOC_STATUSES = ("pending", "uploading", "parsing", "chunking", "ready", "failed")
 # 允许上传的扩展名：与 rag/parser.parse_document 能解析的一致（docs/15 KB-03，2026-09-29 前不校验）
 UPLOAD_EXTENSIONS = ("txt", "md", "markdown", "pdf", "docx", "csv", "xlsx", "png", "jpg", "jpeg", "webp", "bmp")
-FILENAME_MAX_CHARS = 200
 # 原文件下载的 Content-Type：按扩展名给，浏览器 / 下载器据此决定怎么打开；未知类型退回二进制流
 DOCUMENT_MEDIA_TYPES = {
     "txt": "text/plain; charset=utf-8",
@@ -378,24 +376,12 @@ def upload_too_large() -> BizError:
     return BizError(413, f"文件超过 {settings.KB_UPLOAD_MAX_MB} MB 上限")
 
 
-def safe_filename(filename: str | None) -> str:
-    """上传的文件名只取最后一段（/ 与反斜杠都算分隔符），去掉控制字符，限长（保留扩展名）。
-    2026-09-29 前原样入库并拼进处理时的本地路径，以 / 开头的名字能让文件写到临时目录之外（docs/15 2.3 第 14 条）。"""
-    name = re.split(r"[\\/]", filename or "")[-1]
-    name = "".join(ch for ch in name if unicodedata.category(ch) != "Cc").strip()
-    if len(name) > FILENAME_MAX_CHARS:
-        stem, dot, ext = name.rpartition(".")
-        keep_ext = dot and 0 < len(ext) <= 10
-        name = stem[: FILENAME_MAX_CHARS - len(ext) - 1] + "." + ext if keep_ext else name[:FILENAME_MAX_CHARS]
-    return name or "unnamed"
-
-
 def check_upload(db: Session, kb_id: int, user: User, filename: str | None, size: int | None) -> tuple[str, str]:
     """读文件内容之前的校验：知识库存在且可见（404）、文件名清洗、扩展名在白名单（400）、已知大小时先比上限（413）。
     返回 (清洗后的文件名, 扩展名)。.xls 单独提示：openpyxl 读不了老格式，此前上传后必然解析失败，不为它引入新依赖。"""
     get_kb(db, kb_id, user.role)
     name = safe_filename(filename)
-    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    ext = extension_of(name)
     if ext == "xls":
         raise BizError(400, "不支持 .xls（老版 Excel），请另存为 .xlsx 后上传")
     if ext not in UPLOAD_EXTENSIONS:

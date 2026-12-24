@@ -423,6 +423,30 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False, index=True)
 
 
+class ChatAttachment(Base):
+    """对话附件（docs/15 CH-13，FR-063）：只存解析出的文本，不存原文件（D-26 选 A）。
+
+    先上传后发送：上传时 conversation_id / message_id 为空，发送那条消息时一起写上（绑定后不可再用于别的消息）；
+    一直没发送的由每日清理删掉。会话、消息、用户删除时随外键级联删除。
+    """
+
+    __tablename__ = "chat_attachments"
+    __table_args__ = (
+        Index("ix_chat_attachments_unbound", "user_id", "created_at", postgresql_where=text("message_id IS NULL")),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=True, index=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("messages.id", ondelete="CASCADE"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    char_count: Mapped[int] = mapped_column(Integer, nullable=False)  # content 的字数；列表只取它，不必把正文读出来
+    truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")  # 文件太长，只读了前面一部分
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
+
+
 class MessageFeedback(Base, TimestampMixin):
     """助手回答的赞 / 踩（docs/15 CH-09）：一条消息最多一条反馈，由会话主人在对话页评价。
 

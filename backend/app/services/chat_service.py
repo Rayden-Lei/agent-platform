@@ -21,7 +21,7 @@ from app.runtime.agent_config import AgentRunConfig, load_version_config, resolv
 from app.runtime.retrieval import EMPTY_RETRIEVAL, kb_context_block, retrieve_all
 from app.runtime.skills import enabled_skills, skills_block
 from app.schemas import AgentIn
-from app.services import agent_service, api_key_service, chat_turn, conversation_service, model_service, run_service
+from app.services import agent_service, api_key_service, chat_attachment_service, chat_turn, conversation_service, model_service, run_service
 from app.tools.langchain_tools import build_tools
 
 logger = logging.getLogger(__name__)
@@ -49,12 +49,17 @@ class ChatContext:
     kb_searched: bool = False
 
 
-def _history_to_messages(rows: list) -> list:
-    """DB 历史行 → langchain 消息列表（仅取 user/assistant）。"""
+def _user_content(text: str, attachment_block: str | None) -> str:
+    """用户消息的正文：带附件时资料块在前、问题在后（长资料放前面，模型更不容易漏掉最后的问题）。"""
+    return f"{attachment_block}\n\n{text}" if attachment_block else text
+
+
+def _history_to_messages(rows: list, attachments: dict[int, str] | None = None) -> list:
+    """DB 历史行 → langchain 消息列表（仅取 user/assistant）。attachments 是 {用户消息 id: 附件资料块}（docs/15 CH-13）。"""
     msgs = []
     for h in rows:
         if h.role == "user":
-            msgs.append(HumanMessage(content=h.content))
+            msgs.append(HumanMessage(content=_user_content(h.content, (attachments or {}).get(h.id))))
         elif h.role == "assistant":
             msgs.append(AIMessage(content=h.content))
     return msgs
@@ -102,13 +107,15 @@ def _split_history(conversation: Conversation, rows: list, max_messages: int) ->
     return [r for r in older_rows if r.id > upto], recent_rows, conversation.summary or ""
 
 
-def _build_history_messages(conversation: Conversation, rows: list, max_messages: int) -> tuple[list, bool]:
+def _build_history_messages(conversation: Conversation, rows: list, max_messages: int,
+                            attachments: dict[int, str] | None = None) -> tuple[list, bool]:
     """有界历史（FR-031）：保留最近 max_messages 条原文，更早的用会话上持久化的摘要代替。返回 (消息列表, 是否需要后台刷新摘要)。
 
     本函数不调用模型（2026-09-06 起）：摘要生成是一次完整的模型调用，放在请求路径上会让首字节多等好几秒。
     待折叠消息不足一批时按原文注入；攒够 CHAT_SUMMARY_BATCH_MESSAGES 条时本轮先注入截断原文，
     并返回 summary_pending=True，由对话路由在响应结束后调用 refresh_conversation_summary 在后台压缩落库，下一轮生效。
     注入顺序：[摘要] + 未折叠的更早消息原文 + 最近 max_messages 条。
+    附件只跟着最近 max_messages 条里的用户消息走，更早的不再带（摘要里会留下结论）。
     """
     pending_rows, recent_rows, summary = _split_history(conversation, rows, max_messages)
     pending = _history_to_messages(pending_rows)
@@ -116,7 +123,7 @@ def _build_history_messages(conversation: Conversation, rows: list, max_messages
     if needs_refresh:
         pending = [SystemMessage(content="以下是更早对话的原文节选（摘要更新中，已截断）：\n" + _plain_text(pending)[:SUMMARY_FALLBACK_CHARS])]
     messages = [SystemMessage(content="以下是更早对话的摘要（非逐字历史）：\n" + summary)] if summary else []
-    return messages + pending + _history_to_messages(recent_rows), needs_refresh
+    return messages + pending + _history_to_messages(recent_rows, attachments), needs_refresh
 
 
 def refresh_conversation_summary(db: Session, model: ModelConfig, llm: Any, conversation: Conversation, max_messages: int | None = None) -> bool:
@@ -243,7 +250,7 @@ PreparedChat = chat_turn.PreparedTurn
 
 def prepare_chat(db: Session, caller: conversation_service.Caller, agent_id: int, message: str, conversation_id: int | None = None,
                  client_message_id: str | None = None, api_key: ApiKey | None = None, regenerate: bool = False,
-                 edit_message_id: int | None = None) -> PreparedChat | ReplayChat:
+                 edit_message_id: int | None = None, attachment_ids: list[int] | None = None) -> PreparedChat | ReplayChat:
     """校验消息、智能体与会话，获取/新建会话，落用户消息与运行记录。
 
     所有拒绝都发生在写库之前：消息全是空白 400、API Key 的作用域里没有该智能体 403、
@@ -258,10 +265,16 @@ def prepare_chat(db: Session, caller: conversation_service.Caller, agent_id: int
     regenerate=True：重新生成最后一轮，不新增用户消息、旧回答打失效标记（docs/15 CH-06，规则见 chat_turn.open_regenerate_turn）；
     edit_message_id：编辑这条问题后重答，它和之后的消息打失效标记（规则见 chat_turn.open_edit_turn）。
     两者都用当前线上版本（与续聊一致）；conversation_id 必须有值、两者互斥、不能带 client_message_id，由路由的请求体校验（422）。
+    attachment_ids：随消息发送的附件（docs/15 CH-13）。只有登录用户的界面对话能带（API Key 400），线上版本没开文件上传 400；
+    重新生成沿用原问题的附件、编辑重答把原问题的附件带到新问题上，两者都不接受 attachment_ids（路由 422）。
     """
     chat_turn.validate_message(message)
     api_key_service.check_agent_scope(api_key, agent_id)
     live = resolve_live_config(db, agent_id)
+    if attachment_ids:
+        if caller.channel != conversation_service.CHANNEL_UI:
+            raise BizError(400, "只有登录后的对话可以带附件")
+        chat_attachment_service.require_enabled(live.chat_config)
     # 线上对话用的必定是某个发布版本（resolve_live_config 带版本号），为 None 只出现在装配页调试，那条路不走本函数
     agent_version = live.version
     assert agent_version is not None
@@ -281,7 +294,7 @@ def prepare_chat(db: Session, caller: conversation_service.Caller, agent_id: int
     prepared, replay = chat_turn.open_turn(
         db, caller, conversation_service.KIND_AGENT, agent_id, message, conversation_id, client_message_id,
         missing_detail="会话不存在或不属于该智能体", run_type="chat",
-        input_data={"message": message}, model_id=live.model_id, agent_version=agent_version,
+        input_data={"message": message}, model_id=live.model_id, agent_version=agent_version, attachment_ids=attachment_ids,
     )
     if replay is not None:
         return replay
@@ -355,10 +368,15 @@ def build_chat_context(db: Session, agent_id: int, message_text: str, conversati
     # 被替换掉的、失败的、空正文的回答不喂给模型（docs/15 CH-06，口径见 conversation_service.context_messages）
     history = conversation_service.context_messages(db, conversation_id).order_by(Message.id).all()
     # prepare_chat 已把本轮用户消息落库（重新生成时是原问题），历史里的最后一行就是它；不剔除会让模型收到两条相同的用户消息
+    question_id = None
     if history and history[-1].role == "user" and history[-1].content == message_text:
+        question_id = history[-1].id
         history = history[:-1]
-    lc_messages, summary_pending = _build_history_messages(conversation, history, settings.CHAT_HISTORY_MAX_MESSAGES)
-    lc_messages.append(HumanMessage(content=message_text))
+    max_messages = settings.CHAT_HISTORY_MAX_MESSAGES
+    asked = [m.id for m in history[-max_messages:] if m.role == "user"] + ([question_id] if question_id else [])
+    attachments = chat_attachment_service.context_blocks(db, asked, ctx.model.context_window)
+    lc_messages, summary_pending = _build_history_messages(conversation, history, max_messages, attachments)
+    lc_messages.append(HumanMessage(content=_user_content(message_text, attachments.get(question_id) if question_id else None)))
     ctx.history_messages, ctx.summary_pending = lc_messages, summary_pending
     logger.info("对话上下文就绪 agent_id=%s 检索 %dms 引用 %d 条 历史 %d 条", agent_id, ctx.retrieval_ms, len(ctx.citations), len(lc_messages) - 1)
     return ctx

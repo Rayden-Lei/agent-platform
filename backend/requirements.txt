@@ -36,3 +36,6 @@ mcp==2.3.0
 # RAG 文档解析（按文件类型分片）：PDF 走 MinerU 在线 API（app/rag/mineru_client.py）
 python-docx==1.2.0
 openpyxl==3.1.5
+# 对话附件的 PDF 读文字层（docs/15 CH-13，app/rag/attachment_text.py）：在本机读，不把使用者的文件发给第三方。
+# 纯 Python、BSD 许可；知识库的 PDF 仍走 MinerU（要识别扫描件与版面）
+pypdf==6.16.2

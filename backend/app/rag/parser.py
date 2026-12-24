@@ -29,7 +29,7 @@ def parse_document(file_path: str, file_type: str, rules=None, warnings: list | 
     raise ValueError(f"不支持的文件类型: {file_type}")
 
 
-def _read_text(file_path: str) -> str:
+def read_text(file_path: str) -> str:
     """先按 UTF-8（兼容 BOM）解码，失败再按 GBK/GB18030（顺序不能反：gb18030 几乎能解任何字节）。
 
     Windows 上导出的 txt/csv 常见 GBK 编码，直接按 utf-8 读会抛 UnicodeDecodeError。
@@ -48,12 +48,12 @@ def _read_text(file_path: str) -> str:
 
 def parse_text(file_path: str) -> list:
     """纯文本：整篇作为一个片段返回，meta 标记 type=text。"""
-    return [{"content": _read_text(file_path), "meta": {"type": "text"}}]
+    return [{"content": read_text(file_path), "meta": {"type": "text"}}]
 
 
 def parse_markdown(file_path: str) -> list:
     """Markdown：整篇作为一个片段返回（分片阶段再按标题切分），meta 标记 type=markdown。"""
-    return [{"content": _read_text(file_path), "meta": {"type": "markdown"}}]
+    return [{"content": read_text(file_path), "meta": {"type": "markdown"}}]
 
 
 def parse_pdf(file_path: str) -> list:
@@ -145,7 +145,7 @@ def _docx_table_segments(table, table_no: int, heading: str) -> list:
 def parse_table(file_path: str, ext: str, rules=None, warnings: list | None = None) -> list:
     """表格(csv/xlsx)：表头行作列名，每行拼成 "列名: 值 | ..." 片段并记录真实行号 row。
 
-    csv 用 _read_text 读取（UTF-8 / GBK 都认，带 BOM 也行）；xlsx 用 read_only 模式降低内存占用，
+    csv 用 read_text 读取（UTF-8 / GBK 都认，带 BOM 也行）；xlsx 用 read_only 模式降低内存占用，
     并遍历全部工作表（只读 wb.active 会把其余表的行整块丢掉），每片 meta 记 sheet。
 
     rules（可选）支持三件事：table_header_row 指定第几行是表头（之前的行跳过，meta.row 仍是文件里的真实行号）、
@@ -156,7 +156,7 @@ def parse_table(file_path: str, ext: str, rules=None, warnings: list | None = No
     wanted_sheets = getattr(rules, "table_sheets", None)
     key_column = getattr(rules, "table_key_column", None)
     if ext == "csv":
-        rows = [row for row in csv.reader(io.StringIO(_read_text(file_path), newline=""))]
+        rows = [row for row in csv.reader(io.StringIO(read_text(file_path), newline=""))]
         if key_column and not _header_has(rows, header_row, key_column):
             _warn_once(warnings, f"行标识列「{key_column}」不在表头中，已按首列处理")
         result = _table_row_segments(rows, header_row=header_row)

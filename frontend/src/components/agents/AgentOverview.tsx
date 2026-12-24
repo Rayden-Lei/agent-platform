@@ -120,6 +120,7 @@ export default function AgentOverview({ agent }: Props) {
                 </>
               )} />
             </InfoItem>
+            <InfoItem label="上传文件">{agent.chat_config.allow_attachments ? '允许登录用户上传' : '未开启'}</InfoItem>
             <InfoItem label="创建时间">{formatDateTime(agent.created_at)}</InfoItem>
           </InfoList>
         </Panel>

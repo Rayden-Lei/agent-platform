@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Copy, Pencil } from 'lucide-react'
 import Button from '../ui/Button'
+import { MessageAttachments } from './AttachmentChips'
 import type { Msg } from './types'
 import { copyText } from '../../utils/clipboard'
 import { fromNow } from '../../utils/time'
@@ -95,6 +96,7 @@ export default function UserMessage({ msg, isMobile, plain, maxLength, onEdit }:
 
   return (
     <div className="user-message flex shrink-0 flex-col items-end gap-1">
+      <MessageAttachments items={msg.attachments} />
       <div
         className={`whitespace-pre-wrap ${mobilePlain ? 'text-[15px] leading-[1.65]' : 'text-[14px] leading-[1.75]'}`}
         style={{

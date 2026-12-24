@@ -1,5 +1,5 @@
 import type { AgentInput } from './agents'
-import { clearLoginAndRedirect } from './client'
+import client, { clearLoginAndRedirect } from './client'
 import { batchAction, del, downloadFile, get, put, type Page, type PageQuery } from './core'
 
 // ===== 会话与消息（docs/04 4.6）=====
@@ -28,10 +28,15 @@ export interface MessageFeedback { rating: FeedbackRating; reasons: string[]; co
 // 回答的结束状态（docs/15 CH-06）：complete 正常答完 / cancelled 被停止（正文是已生成的部分，可能为空）/
 // failed 出错（正文是出错前已生成的部分，可能为空，error 是给使用者看的原因）。用户消息恒为 complete
 export type MessageStatus = 'complete' | 'cancelled' | 'failed'
+// 对话附件（docs/15 CH-13）：服务端只存解析出的文本，不存原文件，所以这里没有下载地址。
+// char_count 是读到的字数；truncated 表示文件太长、只读了前面一部分
+export interface ChatAttachment { id: number; name: string; file_type: string; size_bytes: number; char_count: number; truncated: boolean }
+export interface AttachmentPolicy { extensions: string[]; max_mb: number; max_chars: number; max_count: number }
 export interface MessageRow {
   id: number
   role: 'user' | 'assistant' | string
   content: string
+  attachments: ChatAttachment[] // 这条消息带的文件（用户消息才有），只有文件信息
   tool_calls: unknown[]
   citations: unknown[]
   token_usage: ChatTokenUsage | null
@@ -64,6 +69,18 @@ export const saveMessageFeedback = (conversationId: number, messageId: number, d
   put<MessageFeedback>(`/conversations/${conversationId}/messages/${messageId}/feedback`, data)
 export const clearMessageFeedback = (conversationId: number, messageId: number) =>
   del(`/conversations/${conversationId}/messages/${messageId}/feedback`)
+
+// ===== 对话附件（docs/15 CH-13）：先上传拿 id，发消息时带 attachment_ids =====
+export const getAttachmentPolicy = () => get<AttachmentPolicy>('/chat/attachments/policy')
+// 上传即解析，服务端读完才返回；长 PDF 要十几秒，超时放宽到 90 秒（默认 30 秒）
+export const uploadAttachment = (agentId: number, file: File, signal?: AbortSignal) => {
+  const fd = new FormData()
+  fd.append('agent_id', String(agentId))
+  fd.append('file', file)
+  return client.post('/chat/attachments', fd, { timeout: 90_000, signal }) as unknown as Promise<ChatAttachment>
+}
+// 移除上传了还没发送的附件；已随消息发送的删不掉（随会话一起删除）
+export const deleteAttachment = (id: number) => del(`/chat/attachments/${id}`)
 
 // ===== 对话流式接口（SSE，docs/04 第 5 节）=====
 // axios 不支持浏览器端 SSE 流式读取，此处用 fetch 直连；凭据读取、401 与错误文案的口径与 client 拦截器、utils/errors 一致。
@@ -131,7 +148,8 @@ export interface ChatStreamHandlers {
 // 只对智能体对话、模型对话与分享访客生效（docs/15 CH-06，2026-12-14 起），两者互斥、都必须带 conversation_id、不能与 client_message_id 同用：
 // regenerate：重新生成最后一轮——后端不新增用户消息，把最后一个问题之后的回答打失效标记再重答；message 须等于会话里最后一个问题。
 // edit_message_id：编辑这条问题后重答——它和之后的消息打失效标记，message 是编辑后的新问题
-export interface ChatPayload { message: string; conversation_id: number | null; regenerate?: boolean; edit_message_id?: number }
+// attachment_ids：随这条消息发送的附件，只有智能体对话支持（docs/15 CH-13）；重新生成与编辑沿用原问题的附件，不能带
+export interface ChatPayload { message: string; conversation_id: number | null; regenerate?: boolean; edit_message_id?: number; attachment_ids?: number[] }
 // 发送函数：对话组件与 useChatStream 不绑定具体接口，由页面注入（登录对话、装配页调试、分享访客各一个）
 export type ChatTransport = (payload: ChatPayload, handlers: ChatStreamHandlers, signal: AbortSignal) => Promise<number | null>
 

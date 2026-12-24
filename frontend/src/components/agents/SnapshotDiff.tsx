@@ -6,7 +6,7 @@ import { FieldDiff } from '../common/DiffView'
 export const SNAPSHOT_LABELS: Record<string, string> = {
   name: '名称', description: '描述', system_prompt: '系统提示词', model_id: '模型', params: '模型参数', kb_ids: '知识库', tool_ids: '工具', skill_ids: '技能',
   prompt_template_id: '提示词模板', prompt_template_version: '模板版本', prompt_variables: '模板变量',
-  opening_statement: '开场白', starter_questions: '开场问题',
+  opening_statement: '开场白', starter_questions: '开场问题', allow_attachments: '允许上传文件',
 }
 
 export interface RefNames { model?: Record<number, string>; kb?: Record<number, string>; tool?: Record<number, string>; skill?: Record<number, string> }
