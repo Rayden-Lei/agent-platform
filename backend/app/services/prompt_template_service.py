@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.audit import record_audit
 from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
-from app.core.prompt_render import extract_variables, render
+from app.core.prompt_render import RenderResult, extract_variables, render
 from app.db.session import rows_to_dict
 from app.db.models import Agent, PromptTemplate, PromptTemplateVersion, User
 
@@ -199,10 +199,21 @@ def rollback_template(db: Session, template_id: int, version_id: int, user: User
     return _to_dict(t)
 
 
+def _render_checked(content: str, variables: list[dict], values: dict) -> RenderResult:
+    result = render(content, variables, values)
+    if result.missing:
+        raise BizError(400, "缺少必填变量：" + ", ".join(result.missing))
+    return result
+
+
 def render_template(db: Session, template_id: int, values: dict) -> dict:
     """渲染预览：缺必填变量 400，detail 列出缺失名。不调模型。"""
     t = get_template(db, template_id)
-    result = render(t.content, t.variables or [], values)
-    if result.missing:
-        raise BizError(400, "缺少必填变量：" + ", ".join(result.missing))
+    result = _render_checked(t.content, t.variables or [], values)
     return {"content": result.text, "missing": [], "unused": result.unused}
+
+
+def render_draft(content: str, variables: list[dict], values: dict) -> str:
+    """渲染还没保存的内容（提示词调试台）：引用未声明的变量、缺必填变量都是 400，与保存、预览同一口径。"""
+    _check_references(content, variables)
+    return _render_checked(content, variables, values).text

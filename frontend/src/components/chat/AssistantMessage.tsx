@@ -77,7 +77,7 @@ function StatusNotice({ tone, text, actionLabel, onAction }: { tone: 'danger' | 
   )
 }
 
-// 脚注上的小按钮：h-6 保证 24px 命中高度，hover 才有底色（不然一行图标按钮看着发灰）
+// 脚注上的小按钮：h-6 保证 24px 命中高度，hover 才有底色（不然一行图标按钮看着发灰）；没给图标的显示文字
 function ToolButton({ label, onClick, icon, accent }: { label: string; onClick: () => void; icon?: ReactNode; accent?: boolean }) {
   return (
     <button
@@ -88,7 +88,7 @@ function ToolButton({ label, onClick, icon, accent }: { label: string; onClick: 
       className="inline-flex h-6 min-w-6 items-center justify-center gap-1 rounded-md px-1.5 text-[12px] transition-colors hover:bg-accent"
       style={{ color: accent ? 'var(--accent)' : 'var(--fg-muted)' }}
     >
-      {icon}
+      {icon ?? label}
     </button>
   )
 }

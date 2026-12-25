@@ -1,4 +1,4 @@
-import { Pencil, Trash2 } from 'lucide-react'
+import { MessagesSquare, Pencil, Trash2 } from 'lucide-react'
 import type { PromptTemplateRow } from '../../api'
 import type { DataColumn } from '../table/DataTable'
 import RowActions from '../table/RowActions'
@@ -37,8 +37,11 @@ export function buildTemplateColumns({ onOpen, onEdit, onDelete }: Options): Dat
       cell: (r) => (
         <RowActions
           actions={[{ key: 'edit', label: '编辑', icon: <Pencil />, onSelect: () => onEdit(r) }]}
-          // 仍被智能体绑定时后端 409，提示里带绑定数
-          more={[{ key: 'delete', label: '删除', icon: <Trash2 />, danger: true, confirm: `删除模板「${r.name}」？仍被智能体绑定时会被拒绝。`, onSelect: () => onDelete(r) }]}
+          more={[
+            { key: 'debug', label: '调试', icon: <MessagesSquare />, to: `/prompt-templates/${r.id}/debug` },
+            // 仍被智能体绑定时后端 409，提示里带绑定数
+            { key: 'delete', label: '删除', icon: <Trash2 />, danger: true, confirm: `删除模板「${r.name}」？仍被智能体绑定时会被拒绝。`, onSelect: () => onDelete(r) },
+          ]}
         />
       ),
     },

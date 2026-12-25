@@ -8,11 +8,11 @@
 import asyncio
 import json
 from contextlib import aclosing
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -102,12 +102,22 @@ class DebugHistoryItem(BaseModel):
     content: str
 
 
+def _check_history_chars(value: list[DebugHistoryItem]) -> list[DebugHistoryItem]:
+    if sum(len(h.content) for h in value) > DEBUG_HISTORY_MAX_CHARS:
+        raise ValueError(f"调试历史总长不能超过 {DEBUG_HISTORY_MAX_CHARS} 字")
+    return value
+
+
+# 装配页调试与提示词调试台（prompt_templates.py）共用的历史字段：条数与总长的上限只写在这里
+DebugHistory = Annotated[list[DebugHistoryItem], Field(max_length=DEBUG_HISTORY_MAX_ITEMS), AfterValidator(_check_history_chars)]
+
+
 class DebugChatIn(BaseModel):
     """装配页调试请求体。config_source：inline 用请求里的 config（编辑器当前内容，含未保存修改）、draft 用已保存的草稿、
     live 用线上版本；只有 inline 带 config，其余带了 422。config 结构同 PUT /agents/{id}（不含 expected_updated_at）。"""
 
     message: str = Field(min_length=1, max_length=settings.CHAT_MESSAGE_MAX_CHARS)
-    history: list[DebugHistoryItem] = Field(default_factory=list, max_length=DEBUG_HISTORY_MAX_ITEMS)
+    history: DebugHistory = Field(default_factory=list)
     config_source: Literal["inline", "draft", "live"] = "inline"
     config: AgentIn | None = None
 
@@ -117,8 +127,6 @@ class DebugChatIn(BaseModel):
             raise ValueError("config_source 为 inline 时必须带 config")
         if self.config_source != "inline" and self.config is not None:
             raise ValueError("只有 config_source 为 inline 时才能带 config")
-        if sum(len(h.content) for h in self.history) > DEBUG_HISTORY_MAX_CHARS:
-            raise ValueError(f"调试历史总长不能超过 {DEBUG_HISTORY_MAX_CHARS} 字")
         return self
 
 

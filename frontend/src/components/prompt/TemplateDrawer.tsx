@@ -1,3 +1,5 @@
+import { MessagesSquare } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import { Skeleton } from '@/components/shadcn/skeleton'
 import { getPromptTemplate, getPromptTemplateAgents, type PromptTemplateRow } from '../../api'
@@ -16,6 +18,7 @@ import TemplateRenderTab from './TemplateRenderTab'
 interface Props { template: PromptTemplateRow | null; onClose: () => void; onEdit: (t: PromptTemplateRow) => void; onChanged: () => void }
 
 export default function TemplateDrawer({ template, onClose, onEdit, onChanged }: Props) {
+  const navigate = useNavigate()
   const id = template?.id ?? 0
   const detail = useAsyncData(() => getPromptTemplate(id), [id, template?.version], { auto: !!template, errorText: '加载模板失败' })
   const agents = useAsyncData(() => getPromptTemplateAgents(id), [id, template?.version], { auto: !!template, errorText: '加载绑定智能体失败' })
@@ -26,7 +29,12 @@ export default function TemplateDrawer({ template, onClose, onEdit, onChanged }:
       title={template ? `模板：${template.name}` : ''}
       onClose={onClose}
       width={760}
-      extra={t && <Button variant="primary" onClick={() => onEdit(t)}>编辑</Button>}
+      extra={t && (
+        <>
+          <Button icon={<MessagesSquare className="size-3.5" />} onClick={() => navigate(`/prompt-templates/${t.id}/debug`)}>调试</Button>
+          <Button variant="primary" onClick={() => onEdit(t)}>编辑</Button>
+        </>
+      )}
     >
       {detail.error ? <ErrorState compact message={detail.error} onRetry={() => detail.reload()} /> : !t ? (
         <div className="flex flex-col gap-3">

@@ -71,7 +71,7 @@ export default function DebugDetailDrawer({ msg, onClose }: { msg: Msg | null; o
 
           <TabsContent value="overview">
             <InfoList>
-              <InfoItem label="调试对象">{m ? SOURCE_LABEL[m.config_source] ?? m.config_source : '-'}</InfoItem>
+              <InfoItem label="调试对象">{m?.config_source ? SOURCE_LABEL[m.config_source] ?? m.config_source : '-'}</InfoItem>
               <InfoItem label="模型">{m?.model_name ?? '-'}</InfoItem>
               <InfoItem label="首字">{m?.first_token_ms != null ? formatDuration(m.first_token_ms) : '无文本输出'}</InfoItem>
               <InfoItem label="总耗时">{m ? formatDuration(m.latency_ms) : '-'}</InfoItem>

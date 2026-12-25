@@ -1,6 +1,8 @@
 import type { AgentInput } from './agents'
 import client, { clearLoginAndRedirect } from './client'
 import { batchAction, del, downloadFile, get, post, put, type Page, type PageQuery } from './core'
+import type { ModelParams } from './models'
+import type { PromptVariable } from './prompts'
 
 // ===== 会话与消息（docs/04 4.6）=====
 export interface ConversationRow {
@@ -120,11 +122,12 @@ export interface PromptInfo { system_prompt: string; history_count: number }
 export interface DebugMetrics {
   first_token_ms: number | null
   latency_ms: number
-  retrieval_ms: number
   cost: number | null
   model_id: number
   model_name: string
-  config_source: 'inline' | 'draft' | 'live'
+  // 只有装配页调试有：提示词调试台不检索、也没有草稿与线上之分
+  retrieval_ms?: number
+  config_source?: 'inline' | 'draft' | 'live'
 }
 
 // 本轮绑定了、但当前检索不了的知识库（向量模型被停用/删除，2026-11-18 起随 citations 事件追加下发）。
@@ -232,7 +235,7 @@ async function readWithTimeout(
     if (timer !== undefined) window.clearTimeout(timer)
   }
 }
-export async function streamSse(url: string, body: ChatPayload | DebugChatPayload, handlers: ChatStreamHandlers, signal?: AbortSignal, auth: SseAuth = PLATFORM_AUTH): Promise<number | null> {
+export async function streamSse(url: string, body: ChatPayload | DebugChatPayload | PromptDebugPayload, handlers: ChatStreamHandlers, signal?: AbortSignal, auth: SseAuth = PLATFORM_AUTH): Promise<number | null> {
   const token = auth.token()
   const res = await fetch('/api/v1' + url, {
     method: 'POST',
@@ -341,3 +344,16 @@ export interface DebugChatPayload {
 }
 export const chatDebugStream = (agentId: number, payload: DebugChatPayload, handlers: ChatStreamHandlers, signal?: AbortSignal) =>
   streamSse(`/agents/${agentId}/debug-chat`, payload, handlers, signal)
+
+// 提示词调试台（docs/04 4.16，docs/15 RS-12）：拿还没保存的提示词问一次指定模型；并排比较几个模型就是同时发几个
+export interface PromptDebugPayload {
+  content: string
+  variables: PromptVariable[]
+  values: Record<string, string>
+  model_id: number
+  params: ModelParams
+  message: string
+  history: DebugHistoryItem[]
+}
+export const debugPromptStream = (payload: PromptDebugPayload, handlers: ChatStreamHandlers, signal?: AbortSignal) =>
+  streamSse('/prompt-templates/debug', payload, handlers, signal)

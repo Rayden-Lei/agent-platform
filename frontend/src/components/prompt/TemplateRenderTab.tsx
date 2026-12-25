@@ -1,11 +1,10 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Input } from '@/components/shadcn/input'
-import { Label } from '@/components/shadcn/label'
 import Button from '../ui/Button'
 import Badge from '../ui/Badge'
 import { renderPromptTemplate, type PromptRenderResult, type PromptTemplateRow } from '../../api'
 import { errorText } from '../../utils/errors'
+import VariableInputs from './VariableInputs'
 
 // 渲染预览页签：按变量声明生成输入项，调后端渲染看结果；缺必填由后端 400 提示，不调模型。
 // 页内片段，受控 state 自己管，不套弹窗。
@@ -25,21 +24,7 @@ export default function TemplateRenderTab({ template }: Props) {
   }
   return (
     <div className="flex flex-col gap-3">
-      {template.variables.length ? template.variables.map((v) => (
-        <div key={v.name} className="flex flex-col gap-1.5">
-          <Label htmlFor={`render-var-${v.name}`} className="flex-wrap">
-            <span className="font-medium">{v.name}</span>
-            {v.required && !v.default && <span className="text-destructive">*</span>}
-            {v.description && <span className="text-[12.5px] font-normal text-muted-foreground">（{v.description}）</span>}
-          </Label>
-          <Input
-            id={`render-var-${v.name}`}
-            value={values[v.name] ?? ''}
-            placeholder={v.default ? '默认：' + v.default : ''}
-            onChange={(e) => setValues({ ...values, [v.name]: e.target.value })}
-          />
-        </div>
-      )) : (
+      {template.variables.length ? <VariableInputs variables={template.variables} values={values} onChange={setValues} idPrefix="render-var" /> : (
         <div className="rounded-lg border border-border bg-secondary px-3 py-2 text-[13px] text-muted-foreground">该模板没有变量，直接渲染。</div>
       )}
 

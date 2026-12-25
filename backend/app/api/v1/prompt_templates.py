@@ -1,4 +1,4 @@
-"""Prompt 模板路由（FR-028）：模板的增删改查、版本历史、回滚与渲染预览。
+"""Prompt 模板路由（FR-028）：模板的增删改查、版本历史、回滚、渲染预览与调试台。
 
 本模块仅允许 admin / developer 角色访问，不接受 API Key（管理接口）。
 """
@@ -6,16 +6,20 @@
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
+from app.api.v1.chat import DebugHistory, sse_stream
+from app.config import settings
 from app.core.batch import BatchIn, run_batch
 from app.core.deps import require_roles
 from app.core.pagination import PageParams, SortParams, page_params, sort_params
 from app.core.prompt_render import VARIABLE_NAME_RE
 from app.db.models import User
 from app.db.session import get_db
-from app.services import agent_service, prompt_template_service
+from app.schemas import ModelParams
+from app.services import agent_service, prompt_debug, prompt_template_service
 
 router = APIRouter(prefix="/prompt-templates", tags=["prompt-templates"])
 
@@ -31,17 +35,11 @@ class PromptVariable(BaseModel):
     default: str | None = None
 
 
-class PromptTemplateIn(BaseModel):
-    """创建 / 更新请求体（整体覆盖）。变量最多 30 个且同名唯一，违反 422；内容引用未声明变量由服务层 400。
+class PromptDraft(BaseModel):
+    """提示词内容与变量声明，保存与调试共用。变量最多 30 个且同名唯一，违反 422；内容引用未声明变量由服务层 400。"""
 
-    change_note 可选（≤500）：只在更新且真的升版本时写进新版本快照，没升版本时忽略；去首尾空白，空串当未传。
-    """
-
-    name: str = Field(min_length=1, max_length=128)
-    description: str = ""
     content: str = Field(min_length=1)
     variables: list[PromptVariable] = Field(default_factory=list, max_length=MAX_VARIABLES)
-    change_note: str | None = Field(None, max_length=500)
 
     @field_validator("variables")
     @classmethod
@@ -52,6 +50,17 @@ class PromptTemplateIn(BaseModel):
                 raise ValueError(f"变量名重复：{v.name}")
             seen.add(v.name)
         return value
+
+
+class PromptTemplateIn(PromptDraft):
+    """创建 / 更新请求体（整体覆盖）。
+
+    change_note 可选（≤500）：只在更新且真的升版本时写进新版本快照，没升版本时忽略；去首尾空白，空串当未传。
+    """
+
+    name: str = Field(min_length=1, max_length=128)
+    description: str = ""
+    change_note: str | None = Field(None, max_length=500)
 
     @field_validator("change_note")
     @classmethod
@@ -66,6 +75,17 @@ class PromptRenderIn(BaseModel):
     """渲染预览请求体：variables 为变量取值，未声明的键忽略。"""
 
     variables: dict[str, Any] = Field(default_factory=dict)
+
+
+class PromptDebugIn(PromptDraft):
+    """调试台一次试问（docs/15 RS-12）：content / variables 是编辑器当前内容（不必先保存），values 是变量取值；
+    params 覆盖模型默认参数，留空的键继承；history 由前端保存并带上，上限与装配页调试相同。"""
+
+    values: dict[str, str] = Field(default_factory=dict, max_length=MAX_VARIABLES)
+    model_id: int
+    params: ModelParams = Field(default_factory=ModelParams)
+    message: str = Field(min_length=1, max_length=settings.CHAT_MESSAGE_MAX_CHARS)
+    history: DebugHistory = Field(default_factory=list)
 
 
 class TemplateBatchIn(BatchIn[Literal["delete"]]):
@@ -101,6 +121,19 @@ def create_template(data: PromptTemplateIn, db: Session = Depends(get_db), user:
 def batch_templates(data: TemplateBatchIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """批量删除：逐条独立执行，仍被绑定的模板 409 进失败清单。"""
     return run_batch(db, data.unique_ids(), lambda template_id: prompt_template_service.delete_template(db, template_id, user))
+
+
+@router.post("/debug")
+def debug_prompt(data: PromptDebugIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """提示词调试台（docs/15 RS-12）：拿编辑器当前内容真的问一次指定模型，SSE 返回，事件形状同装配页调试。
+
+    不落会话、不建运行记录，只进模型调用日志（用途「调试」）；比较多个模型由前端同时发多个请求。
+    引用未声明变量、缺必填变量、模型不可用等都在建流之前以 400 返回。
+    """
+    turn = prompt_debug.prepare(db, content=data.content, variables=[v.model_dump() for v in data.variables], values=data.values,
+                                model_id=data.model_id, params=data.params.to_dict(), message=data.message,
+                                history=[h.model_dump() for h in data.history])
+    return StreamingResponse(sse_stream(prompt_debug.stream(turn)), media_type="text/event-stream")
 
 
 @router.post("/{template_id}/sync-agents")

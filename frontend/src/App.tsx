@@ -34,6 +34,7 @@ const AuditLogs = lazy(() => import('./pages/AuditLogs'))
 const ApiKeys = lazy(() => import('./pages/ApiKeys'))
 const Schedules = lazy(() => import('./pages/Schedules'))
 const PromptTemplates = lazy(() => import('./pages/PromptTemplates'))
+const PromptDebug = lazy(() => import('./pages/PromptDebug'))
 const SystemSettings = lazy(() => import('./pages/SystemSettings'))
 const SharePage = lazy(() => import('./pages/SharePage'))
 const Profile = lazy(() => import('./pages/Profile'))
@@ -64,6 +65,8 @@ export default function App() {
         <Route path="agents/new" element={<AgentCreate />} />
         <Route path="agents/:id/edit" element={<AgentEditor />} />
         <Route path="prompt-templates" element={<PromptTemplates />} />
+        {/* 提示词调试台（docs/15 RS-12，D-01）：左边改提示词，右边 1～4 个模型并排回答 */}
+        <Route path="prompt-templates/:id/debug" element={<PromptDebug />} />
         <Route path="chat" element={<Chat />} />
         <Route path="models" element={<Models />} />
         <Route path="embedding-models" element={<EmbeddingModels />} />
