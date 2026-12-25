@@ -666,4 +666,6 @@ def get_run(db: Session, run_id: int, viewer: dialog_access.Viewer) -> dict:
     if detail["content_hidden"]:
         return {**detail, "input": None, "nodes": []}  # 只有对话运行会被隐藏，对话没有节点日志
     nodes = db.query(RunNode).filter(RunNode.run_id == run_id).order_by(RunNode.id).all()
-    return {**detail, "input": r.input, "nodes": [_node_dict(n) for n in nodes]}
+    # 试运行把当时的草稿图存在 input.graph 里（workflow_debug），那不是业务输入；要看图走 GET /runs/{id}/graph
+    business_input = {k: v for k, v in r.input.items() if k != "graph"} if r.source == "debug" and r.input else r.input
+    return {**detail, "input": business_input, "nodes": [_node_dict(n) for n in nodes]}

@@ -1,4 +1,4 @@
-import { Play, Trash2 } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import Notice from '../../components/common/Notice'
 import { Label } from '@/components/shadcn/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
@@ -8,13 +8,10 @@ import { branchSpec } from './edgeBranches'
 import { NODE_TITLE_MAX } from './graphModel'
 import type { RefContext } from './RefInput'
 import type { VarGroup } from './variables'
-import VariableFormFields from '../../components/workflows/VariableFormFields'
-import type { WorkflowVariableDecl } from '../../api'
 import type { OptionSource } from '../../hooks/useOptionSearch'
 import Button from '../../components/ui/Button'
-import Badge from '../../components/ui/Badge'
 
-// 工作流编辑器右侧面板：节点配置与连线分支值（改动即写回，没有"应用"按钮）/ 测试运行。
+// 工作流编辑器右侧「配置」页签：节点配置与连线分支值，改动即写回，没有"应用"按钮。试运行在 ./debug。
 // 从 WorkflowEditor 拆出（docs/15 WF-01 时该文件已近 300 行）；状态都在编辑器页面里，这里只渲染与回调。
 interface Props {
   selectedNode: any
@@ -39,13 +36,7 @@ interface Props {
   toolParams?: any
   edgeLabel: string
   onEdgeLabelChange: (value: string) => void // 随输入直接写回连线，与节点配置一致
-  onDelete: () => void // 走 React Flow 的 deleteElements，和 Backspace 一样先过删除确认
-  testVariables: WorkflowVariableDecl[]
-  testInputs: Record<string, unknown>
-  onTestInputsChange: (values: Record<string, unknown>) => void
-  testing: boolean
-  testResult: any
-  onTest: () => void
+  onDelete: () => void // 走 React Flow 的 deleteElements，和 Backspace 删除是同一条路
 }
 
 const TITLE = 'mb-3 flex items-center gap-1.5 text-[14px] font-semibold'
@@ -123,39 +114,6 @@ export default function ConfigPanel(p: Props) {
           </>
         ) : (
           <p className="m-0 py-5 text-center text-[13px] text-muted-foreground">点击画布中的节点或连线<br />在右侧进行配置</p>
-        )}
-      </div>
-
-      <div className="my-4 border-t border-border" />
-
-      {/* 测试运行区：输入工作流入参后试跑，不保存到工作流定义 */}
-      <div className="shrink-0">
-        <div className={TITLE}><Play className="size-3.5" /> 测试运行</div>
-        {/* 入参表单由开始节点的变量声明生成（docs/15 WF-04）：不再让用户手写 JSON 字典 */}
-        <VariableFormFields variables={p.testVariables} values={p.testInputs} onChange={p.onTestInputsChange} idPrefix="test-wf" />
-        <Button variant="primary" size="sm" block className="mt-2" icon={<Play />} disabled={p.testing} onClick={p.onTest}>
-          {p.testing ? '运行中…' : '运行'}
-        </Button>
-
-        {p.testResult && (
-          <div className="mt-3 flex flex-col gap-2">
-            {p.testResult.status === 'success' ? (
-              <>
-                <Notice tone="success" title="运行成功" />
-                <div className="text-[12px] font-semibold">输出：</div>
-                <pre className="m-0 max-h-[120px] overflow-auto rounded-md border border-border bg-secondary p-2 font-mono text-[12px] text-foreground">{JSON.stringify(p.testResult.output, null, 2)}</pre>
-                {p.testResult.steps?.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {p.testResult.steps.map((s: string, i: number) => <Badge key={i} tone="neutral">{s}</Badge>)}
-                  </div>
-                )}
-              </>
-            ) : p.testResult.status === 'awaiting_review' ? (
-              <Notice title="等待人工审核"><span className="break-words">{JSON.stringify(p.testResult.interrupt)}</span></Notice>
-            ) : (
-              <Notice tone="error" title="运行失败"><span className="break-words">{p.testResult.error}</span></Notice>
-            )}
-          </div>
         )}
       </div>
     </div>

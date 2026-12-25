@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import operator
+import time
 import warnings
 from collections import defaultdict
 from collections.abc import Hashable
@@ -329,7 +330,7 @@ def _finalize_node_output(node_id: str, raw_output: Any, config: dict) -> dict:
     return {"output": out, "node_outputs": {node_id: out}}
 
 
-def _make_agent_node(config: dict, run_id: int, node_id: str, role: str | None = None, default_ref: str | None = None) -> Callable:
+def _make_agent_node(config: dict, run_id: int | None, node_id: str, role: str | None = None, default_ref: str | None = None) -> Callable:
     """Agent 节点工厂：按 config.agent_id 取智能体的线上版本，装配与对话同一份上下文后调 LLM。
 
     节点函数签名 (state) -> dict；与对话同一口径（runtime/）：只读线上快照不读草稿，
@@ -851,6 +852,48 @@ NODE_BUILDERS = {
     "parallel": _make_parallel_node,
     # join 需要前驱列表，在 build_workflow 里单独构造
 }
+
+
+# 能单独运行的节点（docs/15 WF-07）：输入就是一个值。审核、循环、并行、汇聚离开整张图没有意义
+SINGLE_RUN_TYPES = ("agent", "tool", "kb_retrieval", "code", "http", "condition")
+
+
+def standalone_node(node: dict) -> dict:
+    """把画布上的节点改成能单独运行的样子：输入由调用方直接给，不再按 input_ref 取；
+    重试与超时照用，"失败后怎么办"去掉 —— 单独运行就是要看它本身成不成功。"""
+    config = {k: v for k, v in (node.get("config") or {}).items() if k != "input_ref"}
+    handling = config.get("error_handling")
+    if isinstance(handling, dict):
+        config["error_handling"] = {k: v for k, v in handling.items() if k not in ("on_error", "default_output")}
+    return {**node, "config": config}
+
+
+def run_single_node(node: dict, value: Any, role: str | None = None) -> dict:
+    """单独运行一个节点（node 须先经 standalone_node）。返回 {status, output, output_original_length, error, duration_ms, token_usage}，
+    输出与节点日志同一格式（JSON 文本，超长截断并标原长度）。节点失败是正常结果，不抛异常。"""
+    ntype, config, nid = str(node.get("type")), node.get("config") or {}, str(node.get("id") or "node")
+    if ntype == "kb_retrieval":
+        fn = _make_kb_node(config, None, nid, role)
+    elif ntype == "agent":
+        fn = _make_agent_node(config, None, nid, role)
+    else:
+        fn = NODE_BUILDERS[ntype](config, None, nid)
+    policy = error_policy.parse_error_handling(ntype, config, node_label(node))
+    if policy is not None:
+        fn = error_policy.wrap_with_error_handling(fn, policy=policy, node_type=ntype, node_id=nid, run_id=None,
+                                                   mark_exception=_mark_node_exception)
+    started = time.monotonic()
+    result: dict[str, Any] = {"status": "success", "output": None, "output_original_length": None, "error": None, "token_usage": {}}
+    try:
+        delta = fn({"input": value, "output": value, "vars": {}})
+    except Exception as e:  # 节点函数已经打过带堆栈的日志（_node_failed），这里把原因交给调用方显示
+        result.update(status="failed", error=str(e)[:1000])
+    else:
+        payload = _log_payload(delta["condition_result"] if ntype == "condition" else delta.get("output"))
+        result.update(output=payload["data"], output_original_length=payload.get("original_length"),
+                      token_usage=next(iter((delta.get("usage_by_model") or {}).values()), {}))
+    result["duration_ms"] = int((time.monotonic() - started) * 1000)
+    return result
 
 
 def _loop_body_first(loop_id: str, loop_target: str | None, start_ids: list[str], edges: list[dict]) -> bool:

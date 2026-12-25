@@ -507,7 +507,7 @@ def check_graph_completeness(graph: dict) -> list[dict]:
 _NO_OUTPUT_TYPES = {"start", "end", "condition", "loop"}
 
 
-def _references_of(node: dict) -> list[str]:
+def references_of(node: dict) -> list[str]:
     """一个节点配置里写的全部变量引用（花括号里的那段）：输入引用、工具参数、结束节点的输出。"""
     def braced(text: str) -> bool:
         return text.startswith("{{") and text.endswith("}}") and text.count("{{") == 1
@@ -531,7 +531,7 @@ def _check_references(nodes: dict[str, dict], in_edges: dict[str, list[str]]) ->
     declared = {str(v.get("name") or "").strip() for n in nodes.values() if n.get("type") == "start"
                 for v in ((n.get("config") or {}).get("variables") or []) if isinstance(v, dict)}
     for nid, node in nodes.items():
-        refs = _references_of(node)
+        refs = references_of(node)
         if not refs:
             continue
         upstream = _reachable_from_starts(nodes, in_edges, list(in_edges.get(nid) or []))

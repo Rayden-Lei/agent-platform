@@ -1,4 +1,4 @@
-import { ArrowLeft, Blocks, ClipboardCheck } from 'lucide-react'
+import { ArrowLeft, Blocks, ClipboardCheck, Play } from 'lucide-react'
 import { Input } from '@/components/shadcn/input'
 import Button from '../../components/ui/Button'
 import EditorPublishBar from '../../components/workflows/EditorPublishBar'
@@ -18,7 +18,7 @@ interface Props {
   publishState: PublishState
   saving: boolean
   publishing: boolean
-  testing: boolean
+  onOpenDebug: () => void
   onPublish: () => void
   onSave: () => void
   // 检查清单（docs/15 WF-03）：徽标显示错误数 / 警告数
@@ -63,16 +63,17 @@ export default function EditorHeader(p: Props) {
           onClick={p.onOpenChecklist}
           title="检查清单：图完整性问题（缺开始 / 结束节点、必填项没填、引用的对象没了）"
         >
-          检查清单
+          {p.isMobile ? <span className="sr-only">检查清单</span> : '检查清单'}
           <ChecklistBadge errorCount={p.checklistErrorCount} warningCount={p.checklistWarningCount} />
         </Button>
+        {/* 桌面端右栏有「调试」页签，手机上没有右栏，从这里进 */}
+        {p.isMobile && <Button variant="secondary" size="md" icon={<Play />} onClick={p.onOpenDebug}>调试</Button>}
         <EditorPublishBar
           isNew={p.isNew}
           publishedVersion={p.publishState.publishedVersion}
           hasUnpublished={p.publishState.hasUnpublished}
           saving={p.saving}
           publishing={p.publishing}
-          testing={p.testing}
           onPublish={p.onPublish}
           onSave={p.onSave}
         />

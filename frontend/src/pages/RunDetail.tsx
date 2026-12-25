@@ -6,8 +6,9 @@ import { useAsyncData } from '../hooks/useAsyncData'
 import DetailPage from '../components/layout/DetailPage'
 import StatusTag from '../components/common/StatusTag'
 import TokenUsage from '../components/common/TokenUsage'
-import RunActions, { canRerun, RerunButton } from '../components/runs/RunActions'
+import RunActions, { canRerun, canReview, RerunButton } from '../components/runs/RunActions'
 import RunOverview from '../components/runs/RunOverview'
+import RunReplay from '../components/runs/RunReplay'
 import RunOwner from '../components/runs/RunOwner'
 import NodeLogTable from '../components/runs/NodeLogTable'
 import RunLlmCalls from '../components/runs/RunLlmCalls'
@@ -59,7 +60,7 @@ export default function RunDetail() {
       backTo="/runs"
       extra={
         <span className="inline-flex items-center gap-2">
-          {run?.status === 'awaiting_review' && (
+          {run && canReview(run) && (
             <>
               <Button variant="primary" size="md" icon={<Check />} disabled={reviewing === run.id} onClick={() => review(run, 'approved')}>
                 {reviewing === run.id ? '提交中…' : '通过'}
@@ -77,7 +78,12 @@ export default function RunDetail() {
       }
       tabs={run ? [
         { key: 'overview', label: '概览', children: <RunOverview run={run} /> },
-        { key: 'nodes', label: `节点日志${run.nodes.length ? `（${run.nodes.length}）` : ''}`, children: <NodeLogTable nodes={run.nodes} /> },
+        { key: 'nodes', label: `节点日志${run.nodes.length ? `（${run.nodes.length}）` : ''}`, children: (
+          <div className="flex flex-col gap-3">
+            {run.run_type === 'workflow' && run.nodes.length > 0 && <RunReplay run={run} />}
+            <NodeLogTable nodes={run.nodes} />
+          </div>
+        ) },
         // 上游视角的报文：调用链说"这一步做了什么"，这里说"上游实际收到与返回了什么"
         { key: 'llm-calls', label: '模型调用', children: <RunLlmCalls runId={run.id} /> },
         {

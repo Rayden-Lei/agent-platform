@@ -1,6 +1,6 @@
 import asyncio
 import logging
-import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -24,6 +24,17 @@ from app.workflow.io_contract import build_initial_state, end_outputs, start_var
 from app.workflow.validation import check_graph_completeness, graph_shape_errors, node_label, validate_graph
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class AcceptedRun:
+    """202 语义的运行受理结果（docs/15 WF-05）：blocking 超时与 async 模式都只回 run_id 与状态，让调用方轮询。
+
+    为什么要单独一个类型而不是往返回字典里塞标记字段：响应体必须与文档一致（{run_id, status}），
+    多一个内部标记就是对外契约的噪声；由路由层据此把状态码改成 202，业务字段保持不变。
+    """
+
+    payload: dict
 
 
 def check_graph(graph: dict) -> None:
@@ -123,7 +134,7 @@ def check_graph_issues(db: Session, graph: dict) -> list[dict]:
     return items
 
 
-def _reject_incomplete(db: Session, graph: dict) -> None:
+def reject_incomplete(db: Session, graph: dict) -> None:
     """发布 / 试运行前的完整性闸门：只要有 error 就 400，detail 与结构校验同一格式（逐条拼接）。"""
     errors = [i for i in check_graph_issues(db, graph) if i.get("level") == "error"]
     if errors:
@@ -346,7 +357,7 @@ def publish_workflow(db: Session, workflow_id: int, user: User, note: str | None
     """
     w = _lock_workflow(db, workflow_id)
     check_graph(w.graph)
-    _reject_incomplete(db, w.graph)
+    reject_incomplete(db, w.graph)
     result = _go_live(db, w, snapshot_of(w), user, note)
     db.commit()
     db.refresh(w)
@@ -442,41 +453,6 @@ def _interrupt_value(result: GraphOutput[WorkflowState]):
     return result.interrupts[0].value if result.interrupts else None
 
 
-async def test_run_workflow(db: Session, graph: dict, inputs: dict | None, role: str | None = None) -> dict:
-    """编辑器内测试运行：用**请求内联的 graph（草稿）**直接执行，不落库。图结构不合法 400、入参不合法 400
-    （都在 try 之外，不能被吞成 failed）。
-
-    **这是唯一读草稿的执行路径，刻意如此**：试跑的意义就是"改完图先预览效果再决定发不发布"，
-    读线上版本会让预览所见非所得。其余四个入口（execute_workflow / 工作流对话 / 定时任务）一律读线上快照，
-    不要为了"统一"把这里改成读快照。它也不建运行记录（不占配额、不进运营指标）。
-
-    入参按开始节点声明校验（io_contract），与正式运行同一套规则——测试通过就意味着正式运行也能跑通。
-    """
-    check_graph(graph)
-    _reject_incomplete(db, graph)
-    initial = WorkflowState(**build_initial_state(graph, inputs))
-    # 试运行没有外部可见的终态（不建运行记录），也不存在"过几天回来续跑"——所以**跑完就清**，
-    # 放在 finally 里：中断、失败、成功三种结局都要清，否则编辑器点一次就永久留一份检查点。
-    # 这是唯一允许在 awaiting_review 语义下清理的地方：它的 interrupt 只是回给前端的预览，没有 resume 入口。
-    thread_id = "test-" + uuid.uuid4().hex[:12]
-    try:
-        g = build_workflow(graph, role=role)
-        # 显式要 v2：结果按 GraphOutput 取值（state 在 .value、中断在 .interrupts），见 _interrupt_value
-        result = await asyncio.to_thread(g.invoke, initial, {"configurable": {"thread_id": thread_id}}, version="v2")
-        state = result.value
-        iv = _interrupt_value(result)
-        if iv is not None:
-            return {"status": "awaiting_review", "interrupt": iv, "steps": state.get("steps", [])}
-        return {"status": "success", "output": state.get("output"), "steps": state.get("steps", [])}
-    except Exception as e:
-        # 编辑器内测试不落库，失败只回给前端；日志是排查图配置错误的唯一线索
-        logger.exception("工作流测试运行失败")
-        return {"status": "failed", "error": str(e)}
-    finally:
-        # 清理失败只记日志（delete_thread_safely 内部处理）：不能因为回收不了检查点就让试运行报错
-        delete_thread_safely(thread_id)
-
-
 def _refresh_quietly(db: Session, run: Run) -> None:
     """把 run 对象与库里的最新行同步（取消等跨会话写入后必须先做）。
 
@@ -506,10 +482,23 @@ def execute_workflow(db: Session, workflow_id: int, version: int, payload, run: 
     会从空 state 重跑（实测行为见 tests/test_checkpoint_postgres.py::test_awaiting_review_thread_must_survive_cleanup）。
     清理失败只记日志（delete_thread_safely），绝不影响已经定稿的运行结果。
     """
-    run_id = run.id
+    return _execute_graph(db, _published_graph(workflow_id, version), payload, run, role)
+
+
+# 取图的方式：正式运行读线上快照，编辑器试运行用请求带来的草稿。取图也可能失败，要放在收尾的保护范围内执行，所以传函数
+GraphLoader = Callable[[Session], dict]
+
+
+def _published_graph(workflow_id: int, version: int) -> GraphLoader:
+    return lambda db: load_version_config(db, workflow_id, version).graph
+
+
+def _execute_graph(db: Session, load_graph: GraphLoader, payload, run: Run, role: str | None = None) -> dict:
+    """execute_workflow 与编辑器试运行共用的执行与收尾，说明见 execute_workflow。"""
+    run_id, workflow_id, version = run.id, run.workflow_id, run.workflow_version
     cancelled_at_end = False
     try:
-        graph = build_workflow(load_version_config(db, workflow_id, version).graph, run_id=run_id, role=role)
+        graph = build_workflow(load_graph(db), run_id=run_id, role=role)
         # 显式要 v2：结果按 GraphOutput 取值（state 在 .value、中断在 .interrupts），见 _interrupt_value
         result = graph.invoke(payload, {"configurable": {"thread_id": str(run_id)}}, version="v2")
     except workflow_cancel.RunCancelled:
@@ -575,18 +564,7 @@ def execute_workflow(db: Session, workflow_id: int, version: int, payload, run: 
     return {"run_id": run.id, "status": "success", "output": state.get("output"), "steps": steps}
 
 
-@dataclass(frozen=True)
-class AcceptedRun:
-    """202 语义的运行受理结果（docs/15 WF-05）：blocking 超时与 async 模式都只回 run_id 与状态，让调用方轮询。
-
-    为什么要单独一个类型而不是往返回字典里塞标记字段：响应体必须与文档一致（{run_id, status}），
-    多一个内部标记就是对外契约的噪声；由路由层据此把状态码改成 202，业务字段保持不变。
-    """
-
-    payload: dict
-
-
-def _execute_in_background(run_id: int, workflow_id: int, version: int, initial: dict, role: str | None) -> dict:
+def _execute_in_background(run_id: int, load_graph: GraphLoader, payload, role: str | None) -> dict:
     """后台线程里的执行入口：**自带 Session**，不复用请求会话。
 
     为什么不能复用：async 模式请求返回后 FastAPI 会关掉请求会话（get_db 的 finally），
@@ -599,9 +577,27 @@ def _execute_in_background(run_id: int, workflow_id: int, version: int, initial:
         if run is None:  # 建记录与执行之间被删除（清理任务）：没有可收尾的对象，记日志即可
             logger.warning("工作流运行记录不存在，跳过执行 run_id=%s", run_id)
             return {"run_id": run_id, "status": "failed"}
-        return execute_workflow(db, workflow_id, version, initial, run, role)
+        return _execute_graph(db, load_graph, payload, run, role)
     finally:
         db.close()
+
+
+async def submit_run(slot, run_id: int, load_graph: GraphLoader, payload, role: str | None, response_mode: str) -> dict | AcceptedRun:
+    """把建好的运行交给工作流线程池（占着 slot，跑完自动归还），按 response_mode 决定等不等结果。"""
+    future = workflow_runner.submit(slot, _execute_in_background, run_id, load_graph, payload, role)
+    if response_mode == "async":
+        return AcceptedRun({"run_id": run_id, "status": "running"})
+    # 与 chat.py 的心跳同一写法：起成独立 Task，超时只放弃等待、不取消它。
+    task = asyncio.wrap_future(future)
+    done, _ = await asyncio.wait({task}, timeout=settings.WORKFLOW_BLOCKING_TIMEOUT_S)
+    if not done:
+        # 放弃等待后这个 Task 没人再取结果：加一个回调把异常取出来，否则 asyncio 会在 GC 时报
+        # "Task exception was never retrieved"（噪音日志，且掩盖真正的失败原因）。
+        # 取出来只记日志 —— 失败详情已经由 _execute_graph 写进 runs.error，调用方轮询能看到。
+        task.add_done_callback(log_abandoned_result)
+        logger.info("工作流 blocking 等待超时，转后台继续执行 run_id=%s", run_id)
+        return AcceptedRun({"run_id": run_id, "status": "running"})
+    return task.result()
 
 
 async def run_workflow(db: Session, workflow_id: int, inputs: dict | None, user, api_key: ApiKey | None = None,
@@ -626,6 +622,7 @@ async def run_workflow(db: Session, workflow_id: int, inputs: dict | None, user,
     """
     api_key_service.check_workflow_scope(api_key, workflow_id)
     live = resolve_live_config(db, workflow_id)
+    assert live.version is not None  # 没有线上版本时上一行已经 403
     check_graph(live.graph)
     # 入参校验放在建运行记录之前：不合法不该留下一条 failed 运行
     initial = build_initial_state(live.graph, inputs)
@@ -640,24 +637,10 @@ async def run_workflow(db: Session, workflow_id: int, inputs: dict | None, user,
     except BaseException:
         workflow_runner.release(slot)  # 槽已占但任务没提交，必须在这里还回去
         raise
-    run_id = run.id
-    future = workflow_runner.submit(slot, _execute_in_background, run_id, workflow_id, live.version, initial, user.role)
-    if response_mode == "async":
-        return AcceptedRun({"run_id": run_id, "status": "running"})
-    # 与 chat.py 的心跳同一写法：起成独立 Task，超时只放弃等待、不取消它。
-    task = asyncio.wrap_future(future)
-    done, _ = await asyncio.wait({task}, timeout=settings.WORKFLOW_BLOCKING_TIMEOUT_S)
-    if not done:
-        # 放弃等待后这个 Task 没人再取结果：加一个回调把异常取出来，否则 asyncio 会在 GC 时报
-        # "Task exception was never retrieved"（噪音日志，且掩盖真正的失败原因）。
-        # 取出来只记日志 —— 失败详情已经由 execute_workflow 写进 runs.error，调用方轮询能看到。
-        task.add_done_callback(_log_abandoned_result)
-        logger.info("工作流 blocking 等待超时，转后台继续执行 run_id=%s", run_id)
-        return AcceptedRun({"run_id": run_id, "status": "running"})
-    return task.result()
+    return await submit_run(slot, run.id, _published_graph(workflow_id, live.version), initial, user.role, response_mode)
 
 
-def _log_abandoned_result(task: "asyncio.Future") -> None:
+def log_abandoned_result(task: "asyncio.Future") -> None:
     """blocking 超时后丢弃的 Task 的收尾：取出结果/异常，避免"未取回的异常"告警。"""
     if task.cancelled():
         return
@@ -682,6 +665,9 @@ async def resume_workflow(db: Session, workflow_id: int, run_id: int, decision: 
     run = db.get(Run, run_id)
     if run is None or run.workflow_id != workflow_id or (api_key is not None and run.api_key_id != api_key.id):
         raise BizError(404, "运行记录不存在")
+    if run.source == "debug":
+        # 试运行跑的是草稿：按线上版本续跑会接着另一张图往下走
+        raise BizError(400, "这是编辑器里的试运行，请在编辑器里审批")
     if run.status != "awaiting_review":
         raise BizError(400, "该运行不在待审核状态")
     version = run.workflow_version if run.workflow_version is not None else resolve_live_config(db, workflow_id).version
@@ -738,6 +724,8 @@ async def rerun_workflow_run(db: Session, run_id: int, user: User) -> AcceptedRu
         raise BizError(404, "运行记录不存在")
     if source.run_type != "workflow" or source.workflow_id is None:
         raise BizError(400, "只有工作流运行可以重跑，对话请在会话里重新生成")
+    if source.source == "debug":
+        raise BizError(400, "这是编辑器里的试运行，请回编辑器重新运行")
     if source.status not in run_service.FINAL_STATUSES:
         raise BizError(409, "运行还没有结束，不能重跑")
     inputs = (source.input or {}).get("inputs")

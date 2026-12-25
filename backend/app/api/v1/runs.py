@@ -15,7 +15,7 @@ from app.core.deps import require_roles
 from app.core.pagination import PageParams, SortParams, page_params, sort_params, time_range
 from app.db.models import User
 from app.db.session import get_db
-from app.services import run_service, workflow_service
+from app.services import run_service, workflow_debug, workflow_service
 from app.services.dialog_access import viewer_of
 
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -129,6 +129,13 @@ def get_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(req
     """按 ID 查询单条运行记录详情（含关联名称与节点日志的输入输出、耗时）。
     developer 打开别人智能体的对话运行时输入输出为空、content_hidden 为真（docs/15 D-14）。"""
     return run_service.get_run(db, run_id, viewer_of(user))
+
+
+@router.get("/{run_id}/graph")
+def get_run_graph(run_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """这次工作流运行执行的那张图（docs/15 WF-09 流程回放）：试运行是当时的草稿，正式运行是当时的线上版本。
+    单独一个接口而不是放进运行详情：图里有提示词与代码，运行详情还开放给 API Key 查自己发起的运行。"""
+    return workflow_debug.run_graph(db, run_id)
 
 
 @router.post("/{run_id}/mark-failed")

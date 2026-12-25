@@ -40,7 +40,10 @@ export default function RunOverview({ run }: Props) {
   return (
     <div className="flex flex-col gap-3">
       {run.status === 'awaiting_review' && (
-        <Notice title="等待人工审核">{textOf(interrupt, 'message') ?? '工作流停在审核节点，通过后继续执行，拒绝则结束。'}</Notice>
+        <Notice title="等待人工审核">
+          {textOf(interrupt, 'instruction') ?? '工作流停在审核节点，通过后继续执行；拒绝则走驳回分支，没有画驳回分支的直接结束。'}
+          {run.source === 'debug' && <div>这是编辑器里的试运行，请发起人回编辑器审批；30 分钟没有处理会自动结束。</div>}
+        </Notice>
       )}
       {run.error && (
         <Notice tone={run.status === 'cancelled' ? 'warning' : 'error'} title={run.status === 'cancelled' ? '运行已取消' : '运行失败'}>

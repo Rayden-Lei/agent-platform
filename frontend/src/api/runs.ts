@@ -1,4 +1,5 @@
 import { batchAction, downloadFile, get, post, type Page, type PageQuery } from './core'
+import type { WorkflowGraph } from './workflows'
 
 // ===== 运行记录（docs/04 4.10）=====
 export type RunStatus = 'running' | 'success' | 'failed' | 'cancelled' | 'awaiting_review'
@@ -77,7 +78,9 @@ export const listRuns = (params?: PageQuery) => get<Page<RunRow>>('/runs', param
 export const getRunsSummary = (params?: PageQuery) => get<RunsSummary>('/runs/summary', params)
 export const getRun = (id: number) => get<RunDetail>(`/runs/${id}`)
 // 处置（docs/15 OP-10）：取消运行中的、把卡住的标记失败、用原入参重跑工作流
-export const cancelRun = (id: number) => post<{ run_id: number; status: string }>(`/runs/${id}/cancel`)
+// 工作流运行当时执行的那张图：试运行是当时的草稿，正式运行是当时的线上版本；没有对应的图（很早的运行）404
+export const getRunGraph = (id: number) => get<WorkflowGraph>(`/runs/${id}/graph`)
+export const cancelRun =(id: number) => post<{ run_id: number; status: string }>(`/runs/${id}/cancel`)
 export const markRunFailed = (id: number) => post<{ id: number; status: string }>(`/runs/${id}/mark-failed`)
 export const rerunRun = (id: number) => post<{ run_id: number; status: string }>(`/runs/${id}/rerun`)
 export const batchRuns = (ids: number[], action: 'mark_failed' | 'cancel') => batchAction('/runs', ids, action)

@@ -15,10 +15,14 @@ interface Props {
   onDone: () => void
 }
 
+// 编辑器里的试运行只能由发起人在编辑器里审批，运行记录里不给通过 / 拒绝（后端也会拒绝）
+export const canReview = (run: RunRow) => run.status === 'awaiting_review' && run.source !== 'debug'
+
 // 重跑需要当时的入参，只有详情接口返回 input，所以只在详情页出现
 export function canRerun(run: RunDetail): boolean {
   const finished = run.status === 'success' || run.status === 'failed' || run.status === 'cancelled'
-  return finished && run.workflow_id !== null && typeof run.input?.inputs === 'object' && run.input.inputs !== null
+  // 试运行跑的是当时的草稿，重跑走的是线上版本，两回事；要再跑一次回编辑器
+  return finished && run.workflow_id !== null && run.source !== 'debug' && typeof run.input?.inputs === 'object' && run.input.inputs !== null
 }
 
 export default function RunActions({ run, size = 'sm', onDone }: Props) {

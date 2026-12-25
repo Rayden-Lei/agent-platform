@@ -7,7 +7,7 @@
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -18,7 +18,7 @@ from app.core.deps import current_api_key, require_roles
 from app.core.pagination import PageParams, SortParams, page_params, sort_params, time_range
 from app.db.models import User
 from app.db.session import get_db
-from app.services import workflow_service
+from app.services import workflow_debug, workflow_service
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 
@@ -70,10 +70,20 @@ class RunIn(BaseModel):
 
 
 class TestRunIn(BaseModel):
-    """工作流试运行请求体：graph 直接内联在请求中，不落库。"""
+    """工作流试运行请求体：graph 是编辑器里的草稿，直接内联。workflow_id 只用来把运行记录挂到所属工作流（新建未保存的没有）。
+    response_mode 与正式运行同义；编辑器用 async，拿到 run_id 后轮询 GET /runs/{id} 逐节点显示进度。"""
 
     graph: dict
     inputs: dict = {}
+    workflow_id: int | None = None
+    response_mode: Literal["blocking", "async"] = "blocking"
+
+
+class TestNodeIn(BaseModel):
+    """单独运行一个节点：node 与 graph.nodes 里的一项同形，变量引用须先换成具体值；input 是给它的输入，任意 JSON 值。"""
+
+    node: dict
+    input: Any = None
 
 
 class ReviewDecisionIn(BaseModel):
@@ -103,6 +113,14 @@ class PublishIn(BaseModel):
     note: str | None = Field(None, max_length=200)  # 发布说明，进版本历史与审计
 
 
+def _accepted(result: dict | workflow_service.AcceptedRun, response: Response) -> dict:
+    """只受理、还没跑完的结果改成 202，业务字段不变。"""
+    if isinstance(result, workflow_service.AcceptedRun):
+        response.status_code = 202
+        return result.payload
+    return result
+
+
 @router.get("")
 def list_workflows(
     params: PageParams = Depends(page_params),
@@ -128,9 +146,24 @@ def create_workflow(data: WorkflowIn, db: Session = Depends(get_db), user: User 
 
 # 固定路径必须声明在 /{workflow_id} 之前，否则 "test-run" / "batch" / "validate" 会被当成 workflow_id 解析失败
 @router.post("/test-run")
-async def test_run_workflow(data: TestRunIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
-    """试运行：用请求内联的 graph 直接执行，不落库；graph 或入参不合法 400。"""
-    return await workflow_service.test_run_workflow(db, data.graph, data.inputs, role=user.role)
+async def test_run_workflow(data: TestRunIn, response: Response, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """试运行：用请求内联的 graph（草稿）直接执行，写 source=debug 的运行记录；graph 或入参不合法 400 且不建记录。并发已满 429。"""
+    result = await workflow_debug.test_run_workflow(db, data.graph, data.inputs, user, data.workflow_id, data.response_mode)
+    return _accepted(result, response)
+
+
+@router.post("/test-run/{run_id}/resume")
+async def resume_test_run(run_id: int, data: ResumeIn, response: Response, db: Session = Depends(get_db),
+                          user: User = Depends(require_roles("admin", "developer"))):
+    """在编辑器里审批试运行：只有发起人能批（否则 404），发起超过 30 分钟的 409。接受后后台续跑，立即 202。"""
+    result = await workflow_debug.resume_test_run(db, run_id, data.decision.model_dump(exclude_none=True), user)
+    return _accepted(result, response)
+
+
+@router.post("/test-node")
+async def test_node(data: TestNodeIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """单独运行一个节点，不建运行记录；节点本身失败返回 200 且 status=failed，配置有误 400，超过等待上限 504。"""
+    return await workflow_debug.test_node(db, data.node, data.input, user)
 
 
 @router.post("/validate")
@@ -238,10 +271,7 @@ async def run_workflow(workflow_id: int, data: RunIn, request: Request, response
     """
     result = await workflow_service.run_workflow(db, workflow_id, data.inputs, user, api_key=current_api_key(request),
                                                  response_mode=data.response_mode)
-    if isinstance(result, workflow_service.AcceptedRun):
-        response.status_code = 202
-        return result.payload
-    return result
+    return _accepted(result, response)
 
 
 @router.post("/{workflow_id}/runs/{run_id}/resume")

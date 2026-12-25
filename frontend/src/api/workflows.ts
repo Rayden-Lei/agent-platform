@@ -1,5 +1,5 @@
 import { batchAction, del, get, post, put, type Page, type PageQuery } from './core'
-import type { RunRow } from './runs'
+import type { RunRow, RunTokenUsage } from './runs'
 
 // ===== 工作流（docs/04 4.9，含测试运行、人工审核恢复、发布版本 FR-075）=====
 // title 是用户给节点起的名字（docs/15 WF-08）：图内不重名、≤32 字，没起名字时不带这个键
@@ -48,7 +48,7 @@ export interface WorkflowValidateResult { errors: WorkflowIssue[]; warnings: Wor
 export interface WorkflowVariableDecl { name: string; type: 'text' | 'number' | 'integer' | 'boolean'; description: string; default: unknown; required: boolean }
 // 声明读的是线上版本（FR-075）：外部调用方按它填参，必须与实际执行的图一致
 export interface WorkflowParameters { workflow_id: number; version: number; variables: WorkflowVariableDecl[]; outputs: { name: string; ref: string }[] }
-// 运行 / 试运行 / 续跑的响应：status 为 success / awaiting_review / failed
+// 运行 / 续跑的响应：status 为 success / awaiting_review / failed
 export interface WorkflowRunResult {
   run_id?: number
   status: 'success' | 'awaiting_review' | 'failed' | string
@@ -84,7 +84,22 @@ export const deleteWorkflow = (id: number) => del(`/workflows/${id}`)
 export const duplicateWorkflow = (id: number) => post<WorkflowRow>(`/workflows/${id}/duplicate`)
 export const batchWorkflows = (ids: number[]) => batchAction('/workflows', ids, 'delete')
 export const runWorkflow = (id: number, data: { inputs: Record<string, unknown> }) => post<WorkflowRunResult>(`/workflows/${id}/run`, data)
-export const testRunWorkflow = (data: { graph: WorkflowGraph; inputs: Record<string, unknown> }) => post<WorkflowRunResult>('/workflows/test-run', data)
+// 编辑器调试台（docs/15 WF-07）：试运行跑的是画布上的草稿，写 source=debug 的运行记录；这里固定走 async，
+// 拿到 run_id 后轮询 getRun 逐节点显示进度。停止用 cancelRun。
+export const startTestRun = (data: { graph: WorkflowGraph; inputs: Record<string, unknown>; workflow_id: number | null }) =>
+  post<{ run_id: number; status: string }>('/workflows/test-run', { ...data, response_mode: 'async' })
+export const resumeTestRun = (runId: number, decision: { decision: 'approved' | 'rejected'; comment?: string }) =>
+  post<{ run_id: number; status: string }>(`/workflows/test-run/${runId}/resume`, { decision })
+// 单独运行一个节点：不建运行记录；节点里的变量引用要先换成具体值。节点自己失败也是 200，看 status
+export interface NodeTestResult {
+  status: 'success' | 'failed'
+  output: string | null // JSON 文本，与节点日志同一格式（超长截断）
+  output_original_length: number | null
+  error: string | null
+  duration_ms: number
+  token_usage: RunTokenUsage
+}
+export const testWorkflowNode = (node: WorkflowGraph['nodes'][number], input: unknown) => post<NodeTestResult>('/workflows/test-node', { node, input })
 export const getWorkflowParameters = (id: number) => get<WorkflowParameters>(`/workflows/${id}/parameters`)
 // 保留未调用：后端这个接口就是 run_service.list_runs(workflow_id=...) 的转发，字段与过滤完全一致。
 // 工作流详情页的"运行记录"页签用 RunsTable + filters={{ workflow_id }} 走 /runs 就够了，

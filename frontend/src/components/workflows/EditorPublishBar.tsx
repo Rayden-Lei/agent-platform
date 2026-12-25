@@ -10,12 +10,11 @@ interface Props {
   hasUnpublished: boolean // 草稿与线上不一致
   saving: boolean
   publishing: boolean
-  testing: boolean
   onPublish: () => void
   onSave: () => void
 }
 
-export default function EditorPublishBar({ isNew, publishedVersion, hasUnpublished, saving, publishing, testing, onPublish, onSave }: Props) {
+export default function EditorPublishBar({ isNew, publishedVersion, hasUnpublished, saving, publishing, onPublish, onSave }: Props) {
   return (
     <div className="flex shrink-0 items-center gap-2">
       {/* 「有未发布改动」提示：保存只改草稿，发布才对外生效。没有这个提示，用户会以为
@@ -34,10 +33,10 @@ export default function EditorPublishBar({ isNew, publishedVersion, hasUnpublish
           尚未发布，不能运行
         </span>
       )}
-      <Button variant="secondary" size="md" icon={<Rocket />} disabled={saving || publishing || testing} onClick={onPublish}>
+      <Button variant="secondary" size="md" icon={<Rocket />} disabled={saving || publishing} onClick={onPublish}>
         {publishing ? '发布中…' : '发布'}
       </Button>
-      <Button variant="primary" size="md" icon={<Save />} disabled={saving || testing || publishing} onClick={onSave}>
+      <Button variant="primary" size="md" icon={<Save />} disabled={saving || publishing} onClick={onSave}>
         {saving ? '保存中…' : '保存'}
       </Button>
     </div>

@@ -3,7 +3,7 @@
 发布版本是不可变快照，字段只在这里定义一次：发布、回滚上线、恢复到草稿、差异比较、迁移补发都用 snapshot_of，
 不再各写一份字段清单（智能体那边 2026-09-25 前发布与回滚各维护一份，漏过字段）。
 
-**运行时一律读线上版本**。工作流的执行入口有五个，只有 test_run_workflow 是例外：
+**运行时一律读线上版本**。工作流的执行入口有五个，只有 workflow_debug.test_run_workflow 是例外：
 - execute_workflow（界面运行、API Key 运行、人工审核续跑、定时任务共用）
 - chat_runner.stream_workflow（工作流对话）
 - app/core/scheduler.py（定时任务触发）

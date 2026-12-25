@@ -17,9 +17,10 @@ export function Field({ label, children, error }: { label: string; children: Rea
   )
 }
 
-export function TextArea({ value, onChange, rows = 2, placeholder }: { value?: string; onChange: (v: string) => void; rows?: number; placeholder?: string }) {
+export function TextArea({ id, value, onChange, rows = 2, placeholder }: { id?: string; value?: string; onChange: (v: string) => void; rows?: number; placeholder?: string }) {
   return (
     <textarea
+      id={id}
       rows={rows}
       value={value ?? ''}
       placeholder={placeholder}

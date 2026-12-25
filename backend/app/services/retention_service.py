@@ -39,6 +39,7 @@ from app.config import settings
 from app.db.models import Run
 from app.db.session import SessionLocal
 from app.services import alert_service, chat_attachment_service, run_service
+from app.services.workflow_debug import DEBUG_REVIEW_MINUTES, debug_review_cutoff
 from app.workflow.checkpointer import delete_thread_safely
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ CHECKPOINT_BATCH = 50
 # 与 run_service.STUCK_RUN_REASON 分开写：前者是"人工处置卡住的运行"，这里是"保留期到期自动回收"，
 # 排查时要能从 error 直接看出是哪条路径做的。
 AWAITING_REVIEW_EXPIRED_REASON = "等待人工审核超过保留期，检查点已回收，运行自动终止"
+TRIAL_REVIEW_EXPIRED_REASON = f"试运行等待审核超过 {DEBUG_REVIEW_MINUTES} 分钟，已自动结束"
 
 
 def _purge(db, table: str, time_column: str, cutoff: datetime, limit: int = BATCH_SIZE) -> int:
@@ -111,11 +113,11 @@ def _purge_checkpoints(db, terminal_cutoff: datetime, review_cutoff: datetime) -
 
     判定在内存里按 runs 行的状态做（每批只查一次库，不在循环里逐条查）：
     - **running**：绝不碰。那是活着的执行线程正在写的，删掉会让它下一个节点报错；
-    - **awaiting_review**：检查点是 resume 找回中断点的唯一依据，只清超过 review_cutoff 的；
+    - **awaiting_review**：检查点是 resume 找回中断点的唯一依据，只清超过 review_cutoff 的（编辑器试运行是超过半小时的，收成 cancelled）；
       清理时**先收尾成 failed 再删检查点**（顺序见下）；
     - **终态（success / failed / cancelled）**：超过 terminal_cutoff 的直接删；
-    - **查不到运行记录**：thread_id 形如 test-<uuid> 的编辑器试运行（无运行记录），
-      或运行记录已随工作流级联删除。没有任何业务状态依赖它，直接回收。
+    - **查不到运行记录**：运行记录已随工作流级联删除，或 2026-12-25 之前的编辑器试运行（thread_id 形如 test-<uuid>，
+      当时不建运行记录）。没有任何业务状态依赖它，直接回收。
 
     顺序不能反（awaiting_review 分支）：先删检查点再收尾的话，中间若失败（进程被杀）会留下
     "还在等审批、但检查点已没了"的运行 —— 审批一提交就从空 state 重跑，比留着不清理危险得多。
@@ -127,6 +129,7 @@ def _purge_checkpoints(db, terminal_cutoff: datetime, review_cutoff: datetime) -
     """
     terminal = 0
     expired_review = 0
+    trial_cutoff = debug_review_cutoff()
     after: str | None = None
     for _ in range(MAX_BATCHES):
         threads = _checkpoint_threads(db, after, CHECKPOINT_BATCH)
@@ -146,9 +149,14 @@ def _purge_checkpoints(db, terminal_cutoff: datetime, review_cutoff: datetime) -
             if run.status == "running":
                 continue
             if run.status == "awaiting_review":
-                if started_at is not None and started_at < review_cutoff:
+                # 编辑器里的试运行半小时后就不能再审批了（workflow_debug），没人会再接着跑：算取消，不算失败
+                trial = run.source == "debug"
+                if started_at is not None and started_at < (trial_cutoff if trial else review_cutoff):
                     try:
-                        run_service.finalize_run(db, run, "failed", error=AWAITING_REVIEW_EXPIRED_REASON)
+                        if trial:
+                            run_service.finalize_run(db, run, "cancelled", error=TRIAL_REVIEW_EXPIRED_REASON, duration_known=False)
+                        else:
+                            run_service.finalize_run(db, run, "failed", error=AWAITING_REVIEW_EXPIRED_REASON)
                     except Exception:
                         # 单条收尾失败不中断整轮：留着它的检查点（不收尾就不删），下一轮重试
                         db.rollback()

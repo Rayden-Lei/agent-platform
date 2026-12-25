@@ -1,5 +1,6 @@
 import type { FlowEdgeType, FlowNodeType } from './palette'
 import { nameOf } from './graphModel'
+import { parseJson } from './debug/nodeStates'
 
 // 变量选择器的数据：当前节点能引用哪些值、一个引用写的是什么意思。
 // 规则与后端一致：引用解析在 engine._resolve_ref，指错的检查在 validation._check_references。
@@ -38,8 +39,19 @@ export const declaredVariables = (nodes: FlowNodeType[]): string[] => [...new Se
   .map((v: { name?: string }) => (v?.name || '').trim())
   .filter(Boolean))]
 
-/** 当前节点可以引用的变量，按"流程输入 → 由近到远的上游节点"分组。 */
-export function variableGroups(nodeId: string, nodes: FlowNodeType[], edges: FlowEdgeType[]): VarGroup[] {
+const ACTUAL_FIELDS_MAX = 12
+
+/** 上次试运行里这个节点实际输出了哪些字段（列表看第一条）。工具、接口返回什么事先不知道，跑过一次就能直接点选。 */
+function actualFields(output: unknown): string[] {
+  const value = typeof output === 'string' ? parseJson(output) : output
+  const [holder, prefix] = Array.isArray(value) ? [value[0], '0.'] : [value, '']
+  if (!holder || typeof holder !== 'object' || Array.isArray(holder)) return []
+  // 点号、花括号会让引用解析错位，带这些字符的字段不列
+  return Object.keys(holder).filter((key) => /^[^.{}\s]+$/.test(key)).slice(0, ACTUAL_FIELDS_MAX).map((key) => prefix + key)
+}
+
+/** 当前节点可以引用的变量，按"流程输入 → 由近到远的上游节点"分组。outputs 是上次试运行各节点的实际输出。 */
+export function variableGroups(nodeId: string, nodes: FlowNodeType[], edges: FlowEdgeType[], outputs: Map<string, unknown>): VarGroup[] {
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const inputs = declaredVariables(nodes)
   const groups: VarGroup[] = inputs.length
@@ -59,6 +71,10 @@ export function variableGroups(nodeId: string, nodes: FlowNodeType[], edges: Flo
           if (from) options.push({ ref: `{{${id}.${from.id}}}`, label: `${nameOf(from)} 的结果` })
         })
       }
+    }
+    for (const path of actualFields(outputs.get(id))) {
+      const ref = `{{${id}.${path}}}`
+      if (!options.some((o) => o.ref === ref)) options.push({ ref, label: `字段 ${path}` })
     }
     groups.push({ key: id, title: nameOf(node), options })
   }

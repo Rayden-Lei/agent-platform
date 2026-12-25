@@ -391,7 +391,8 @@ def overview(db: Session, viewer: Viewer) -> dict:
     scheduler = status.get("scheduler") or {}
     today_since, _ = _window(1)
     pending = {
-        "awaiting_review": db.query(func.count(Run.id)).filter(Run.status == "awaiting_review").scalar(),
+        # 编辑器试运行停在审核节点只有发起人自己能批，不算大家的待办
+        "awaiting_review": db.query(func.count(Run.id)).filter(Run.status == "awaiting_review", run_service.operational_only()).scalar(),
         "running": db.query(func.count(Run.id)).filter(Run.status == "running").scalar(),
         # 超过 STUCK_RUN_MINUTES 仍 running 的记录通常是进程被杀后没收尾的幽灵记录。
         # 判定线走 run_service.stuck_cutoff：工作台的这个数字与运行记录页"卡住的运行"筛选、

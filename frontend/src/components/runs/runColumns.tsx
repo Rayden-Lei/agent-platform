@@ -4,7 +4,7 @@ import type { RunRow } from '../../api'
 import type { DataColumn } from '../table/DataTable'
 import RowActions from '../table/RowActions'
 import { Dash, StackCell } from '../table/cells'
-import RunActions from './RunActions'
+import RunActions, { canReview } from './RunActions'
 import RunOwner from './RunOwner'
 import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
@@ -60,7 +60,7 @@ export function buildRunColumns({ onReview, reviewing, onChanged, hideOwner = fa
     columns.push({
       key: 'actions', header: '操作', width: 172, pinRight: true,
       cell: (r) => {
-        if (r.status === 'awaiting_review') {
+        if (canReview(r)) {
           return (
             <RowActions actions={[
               { key: 'approve', label: '通过', icon: <Check />, primary: true, disabled: reviewing === r.id, onSelect: () => onReview(r, 'approved') },

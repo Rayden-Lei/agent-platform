@@ -12,7 +12,6 @@ interface Args {
   description: string
   graph: () => WorkflowGraph // 现取：保存那一刻的画布
   blocked: () => boolean // 有节点配置校验不过时拦下（并把出错节点选中、移进视口）
-  testing: boolean
   markSaved: (snapshot: { name: string; description: string; graph: WorkflowGraph }) => void
   setPublishState: (s: PublishState) => void
   /** 读到的 workflows.updated_at：保存时原样回传（乐观锁，docs/15 D-11）。 */
@@ -25,12 +24,12 @@ interface Args {
 
 // 编辑器的保存与发布。从 WorkflowEditor 拆出（2026-11-29，主文件超 300 行），行为不变。
 export function useSaveAndPublish({
-  id, isNew, name, description, graph, blocked, testing, markSaved, setPublishState,
+  id, isNew, name, description, graph, blocked, markSaved, setPublishState,
   updatedAt, onStamp, onConflict,
 }: Args) {
   const navigate = useNavigate()
-  // 保存中的标记：与「测试运行」互斥。新建模式下每点一次 save 就是一次 POST，
-  // 网络稍慢时连点会建出多个同名工作流，用户以为只存了一次（docs/07 第 7 节：请求进行中必须禁用）。
+  // 新建模式下每点一次 save 就是一次 POST，网络稍慢时连点会建出多个同名工作流，用户以为只存了一次
+  // （docs/07 第 7 节：请求进行中必须禁用）。试运行跑的是发起那一刻的图，不影响保存，两者不互斥。
   const [saving, setSaving] = useState(false)
   const [publishing, setPublishing] = useState(false)
   const [showPublish, setShowPublish] = useState(false)
@@ -41,7 +40,7 @@ export function useSaveAndPublish({
 
   // 保存：新建走 create，编辑走 update，成功后进详情页；图校验失败的 400 直接提示 detail
   const onSave = async () => {
-    if (saving || testing) return  // 请求还在飞：忽略重复点击，避免新建模式建出多个工作流
+    if (saving) return  // 请求还在飞：忽略重复点击，避免新建模式建出多个工作流
     if (!name.trim()) { toast.error('请输入工作流名称'); return }
     if (blocked()) return
     // 编辑模式必须带 updated_at：没有它服务端会 422（必填）

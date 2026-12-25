@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 
 import pytest
@@ -117,11 +118,11 @@ def test_failed_run_deletes_its_checkpoints(client, auth_headers, make_published
 
 # --------------------------------------------------------------- 2. 编辑器试跑入口
 
-def test_test_run_always_cleans_its_thread(client, auth_headers):
-    """试运行用 test-<uuid> 作 thread_id，成功/中断/失败三种结局都必须清干净。
+def test_test_run_cleans_its_thread_once_it_ends(client, auth_headers):
+    """试运行与正式运行同一口径：成功 / 失败立刻清；停在审核节点的留着检查点，审批跑完后清干净。
 
-    它是唯一"没有外部可见终态"的执行路径：没有运行记录、没有 resume 入口，
-    所以连中断的预览也不该在库里留检查点。
+    2026-12-25 前试运行没有续跑入口，中断也直接清；现在编辑器里可以审批（docs/15 WF-07），清早了就续不上。
+    没人审批的由每日清理回收，见 tests/test_workflow_debug.py。
     """
     run_before = _count_all_checkpoints()
 
@@ -132,6 +133,11 @@ def test_test_run_always_cleans_its_thread(client, auth_headers):
     paused = client.post("/api/v1/workflows/test-run", headers=auth_headers,
                          json={"graph": _review_graph(), "inputs": {"input": "hi"}}).json()
     assert paused["status"] == "awaiting_review", paused
+    assert _count_all_checkpoints() > run_before, "等待审核时检查点必须还在，否则审批一提交就找不到中断点"
+    resumed = client.post(f"/api/v1/workflows/test-run/{paused['run_id']}/resume", headers=auth_headers,
+                          json={"decision": {"decision": "approved"}})
+    assert resumed.status_code == 202, resumed.text
+    _wait_until_finished(client, auth_headers, paused["run_id"])
 
     bad_graph = _start_codes_end()
     bad_graph["nodes"][1]["config"]["code"] = "raise ValueError('pytest 故意失败')"
@@ -139,8 +145,21 @@ def test_test_run_always_cleans_its_thread(client, auth_headers):
                          json={"graph": bad_graph, "inputs": {"input": "hi"}}).json()
     assert failed["status"] == "failed", failed
 
-    # 只比总数：thread_id 是服务端生成的 uuid，用例拿不到；"跑三次不多出任何行"就是这条断言的全部含义
-    assert _count_all_checkpoints() == run_before, "试运行的检查点必须全部清理，否则编辑器点一次就永久多一份"
+    assert _count_all_checkpoints() == run_before, "结束了的试运行必须清掉检查点，否则编辑器点一次就永久多一份"
+
+
+def _wait_until_finished(client, headers, run_id: int) -> None:
+    """后台续跑结束、且检查点已经回收（收尾在前、回收在后，所以再多等一小会儿）。"""
+    for _ in range(100):
+        if client.get(f"/api/v1/runs/{run_id}", headers=headers).json()["status"] == "success" and not _thread_rows(run_id):
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"试运行 {run_id} 没有在 5 秒内跑完并回收检查点")
+
+
+def _thread_rows(run_id: int) -> int:
+    with connect(libpq_dsn(settings.DATABASE_URL), autocommit=True, row_factory=dict_row) as conn:
+        return conn.execute("SELECT count(*) AS n FROM checkpoints WHERE thread_id = %s", (str(run_id),)).fetchone()["n"]
 
 
 def _count_all_checkpoints() -> int:
