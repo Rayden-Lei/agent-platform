@@ -14,10 +14,11 @@ const NO_OUTPUT = ['start', 'end', 'condition', 'loop']
 // 各类节点的输出是什么、有哪些固定字段
 const WHOLE: Record<string, string> = {
   agent: '回答正文', tool: '返回结果', kb_retrieval: '命中的全部片段', code: 'result 的值', http: '响应正文',
-  human_review: '审核结论与意见', parallel: '收到的输入', join: '各分支结果的合集',
+  classifier: '分类结果（编号、名称与模型原话）', human_review: '审核结论与意见', parallel: '收到的输入', join: '各分支结果的合集',
 }
 const FIELDS: Record<string, [string, string][]> = {
   kb_retrieval: [['0.content', '第 1 条片段的正文']],
+  classifier: [['name', '归到的类别名称']],
   human_review: [['decision', '结论（approved / rejected）'], ['comment', '审批意见']],
 }
 

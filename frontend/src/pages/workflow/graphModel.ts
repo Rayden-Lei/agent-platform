@@ -1,6 +1,6 @@
-import { MarkerType } from '@xyflow/react'
+import { MarkerType, type XYPosition } from '@xyflow/react'
 import type { WorkflowGraph } from '../../api'
-import { branchSpec, isErrorBranchNode } from './edgeBranches'
+import { branchSpec } from './edgeBranches'
 import { paletteOf, type FlowEdgeType, type FlowNodeType } from './palette'
 
 // 画布 ↔ 后端 graph 的换算，以及节点编号、名称的生成规则。纯函数，不碰组件状态。
@@ -43,21 +43,28 @@ export function titleProblem(node: FlowNodeType, nodes: FlowNodeType[]): string 
   return nodes.some((n) => n.id !== node.id && n.data.title?.trim() === title) ? `已有别的节点叫「${title}」` : undefined
 }
 
+/** 画布注释（docs/15 WF-20）→ React Flow 节点。垫在流程节点下面，只能拖顶上那条，框里是文字编辑区。 */
+export const noteNode = (note: { id: string; text: string; position?: XYPosition; width?: number; height?: number }): FlowNodeType => ({
+  id: note.id, type: 'note', position: { x: note.position?.x ?? 80, y: note.position?.y ?? 80 },
+  width: note.width ?? 220, height: note.height ?? 110, zIndex: -1, dragHandle: '.note-handle',
+  data: { nodeType: 'note', label: '注释', config: {}, detail: '', text: note.text },
+})
+
 /** 后端 graph → 画布节点与连线：外观按类型从节点库取，摘要由 useNodeDetails 在选项就绪后生成。 */
 export function fromGraph(graph: WorkflowGraph | undefined): { nodes: FlowNodeType[]; edges: FlowEdgeType[] } {
   return {
-    nodes: (graph?.nodes || []).map((n) => ({
+    nodes: [...(graph?.nodes || []).map((n): FlowNodeType => ({
       id: n.id, type: 'flow', position: { x: n.position?.x ?? 80, y: n.position?.y ?? 80 },
       data: { ...paletteOf(n.type), nodeType: n.type, title: n.title || undefined, config: n.config || {}, detail: '' },
-    })),
+    })), ...(graph?.notes || []).map(noteNode)],
     // 连线的 label 对应后端的 when（分支值）
     edges: (graph?.edges || []).map((e, i) => ({ id: 'e' + i, source: e.from, target: e.to, label: e.when || undefined })),
   }
 }
 
-// 哪些节点有分支出口、是哪一组：连线该从哪个出口出来只取决于它。拖动节点时它不变，连线就不必跟着重算
+// 哪些节点有分支出口、各有哪些分支值：连线该从哪个出口出来只取决于它。拖动节点时它不变，连线就不必跟着重算
 export const outletSignature = (nodes: FlowNodeType[]) =>
-  JSON.stringify(nodes.filter((n) => branchSpec(n.data.nodeType, isErrorBranchNode(n))).map((n) => [n.id, n.data.nodeType, isErrorBranchNode(n)]))
+  JSON.stringify(nodes.flatMap((n) => { const spec = branchSpec(n.data); return spec ? [[n.id, spec.options.map((o) => o.value)]] : [] }))
 
 // 连线外观：编辑器与只读预览共用
 export const EDGE_OPTIONS = {
@@ -68,16 +75,16 @@ export const EDGE_OPTIONS = {
 /** 给连线配上出口：分支值只存在 label 里（唯一依据），这里换算成 sourceHandle。
  * 出口旁边已经写了分支名，线上不再重复显示；分支值不在可选范围内的（旧图里拼错的）照原样标出来。 */
 export function withOutlets(edges: FlowEdgeType[], signature: string): FlowEdgeType[] {
-  const specs = new Map((JSON.parse(signature) as [string, string, boolean][]).map(([id, type, errorBranch]) => [id, branchSpec(type, errorBranch)]))
+  const outlets = new Map(JSON.parse(signature) as [string, string[]][])
   return edges.map((e) => {
-    const options = specs.get(e.source)?.options
+    const values = outlets.get(e.source)
     // 来源节点没有分支：把「失败时走失败分支」关掉以后，成功那条线上会留着 ok，不影响执行，不显示
-    if (!options) return e.label === 'ok' ? { ...e, label: undefined } : e
-    const when = typeof e.label === 'string' && e.label ? e.label : options[0].value
-    const known = options.some((o) => o.value === when)
+    if (!values) return e.label === 'ok' ? { ...e, label: undefined } : e
+    const when = typeof e.label === 'string' && e.label ? e.label : values[0]
+    const known = values.includes(when)
     return {
       ...e,
-      sourceHandle: known ? when : options[0].value,
+      sourceHandle: known ? when : values[0],
       label: known ? undefined : e.label,
       ...(when === 'error' || when === 'rejected' ? { style: { ...EDGE_OPTIONS.style, strokeDasharray: '5 4' } } : {}),
     }

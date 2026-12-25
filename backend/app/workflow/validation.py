@@ -6,13 +6,20 @@ build_workflow 也会调用一次兜底（定时任务等没有调用方接 400 
 """
 from collections import defaultdict
 
-# 分支是线性链，只允许这五类节点；condition / loop / human_review / parallel / join 都会改变控制流，不进分支
+from app.workflow import classifier
+
+# 分支是线性链，只允许这五类节点；condition / classifier / loop / human_review / parallel / join 都会改变控制流，不进分支
 BRANCH_ALLOWED_TYPES = {"agent", "tool", "kb_retrieval", "code", "http"}
 
 # 图规模上限：编辑器里画的图远小于这个数。规则大多是"节点 × 连线"的遍历，
 # 不设上限时一个手写的超大请求就能把一次校验（以及保存、发布）跑满 CPU
 MAX_GRAPH_NODES = 500
 MAX_GRAPH_EDGES = 2000
+
+# 画布注释（docs/15 WF-20）：存在 graph.notes 里，与 nodes 分开 —— 执行、校验、节点计数都只读 nodes / edges，
+# 天然看不到它，不用处处记得跳过
+MAX_GRAPH_NOTES = 50
+NOTE_TEXT_MAX = 1000
 
 # 节点名称（docs/15 WF-08）：画布上给人看的名字，存在节点的 title 上，可以不填。图里不重名，变量选择器与报错才指得清是哪一个。
 # 与 run_nodes.node_title 的列宽一致
@@ -194,6 +201,31 @@ def _validate_branch_edges(graph: dict) -> list[str]:
     return errors
 
 
+def _validate_classifiers(graph: dict) -> list[str]:
+    """问题分类节点（docs/15 WF-15）：类别声明写坏了，或连线的分支值对不上类别，保存时就拦。
+
+    分支值是类别编号，每个节点不同，所以不进 BRANCH_VALUES。连线没写分支值也算错：不像条件节点有公认的默认分支，
+    猜成任何一个类别都会悄悄分错。报错里用类别名，编号是系统生成的，人看不懂。
+    """
+    errors: list[str] = []
+    edges = (graph or {}).get("edges") or []
+    for node in (graph or {}).get("nodes") or []:
+        if node.get("type") != "classifier":
+            continue
+        label = node_label(node)
+        problems = classifier.config_errors(node.get("config"))
+        if problems:
+            errors.extend(f"问题分类节点 {label}：{p}" for p in problems)
+            continue
+        names = classifier.branch_names(node.get("config"))
+        got = [str(e.get("when") or "") for e in edges if e.get("from") == node.get("id")]
+        if any(w not in names for w in got):
+            errors.append(f"问题分类节点 {label} 有连线没有指明类别，或指向已经删掉的类别，请重新连")
+        errors.extend(f"问题分类节点 {label} 的「{name}」有 {got.count(value)} 条连线，每个类别只能连一条"
+                      for value, name in names.items() if got.count(value) > 1)
+    return errors
+
+
 def _validate_error_handling(graph: dict) -> list[str]:
     """动作节点的失败处理配置（docs/15 WF-10）：取值越界、类型不对、选了默认输出却没给值都是结构错误。
 
@@ -300,6 +332,23 @@ def graph_shape_errors(graph) -> list[str]:
             errors.append(f"第 {i} 条连线必须是对象")
         elif not (_is_ref(edge.get("from")) and _is_ref(edge.get("to"))):
             errors.append(f"第 {i} 条连线的 from / to 必须是节点 id")
+    return errors + _note_errors(graph.get("notes"))
+
+
+def _note_errors(notes) -> list[str]:
+    """画布注释的形状与上限。它不参与执行，但会原样存库、进每个发布版本的快照，所以也要限住大小。"""
+    if notes is None:
+        return []
+    if not isinstance(notes, list):
+        return ["notes 必须是数组"]
+    if len(notes) > MAX_GRAPH_NOTES:
+        return [f"注释 {len(notes)} 条，超过上限 {MAX_GRAPH_NOTES}"]
+    errors: list[str] = []
+    for i, note in enumerate(notes, start=1):
+        if not isinstance(note, dict) or not isinstance(note.get("id"), str) or not isinstance(note.get("text"), str):
+            errors.append(f"第 {i} 条注释必须有文本类型的 id 与 text")
+        elif len(note["text"]) > NOTE_TEXT_MAX:
+            errors.append(f"第 {i} 条注释超过 {NOTE_TEXT_MAX} 个字")
     return errors
 
 
@@ -329,6 +378,7 @@ def validate_graph(graph: dict) -> list[str]:
     errors.extend(_validate_io_declarations(graph))
     errors.extend(_validate_loop_and_condition_config(graph))
     errors.extend(_validate_branch_edges(graph))
+    errors.extend(_validate_classifiers(graph))
     errors.extend(_validate_error_handling(graph))
     errors.extend(_validate_error_branch_edges(graph))
     errors.extend(_validate_parallel_structure(graph))
@@ -386,6 +436,7 @@ REQUIRED_CONFIG: dict[str, tuple[str, ...]] = {
     "http": ("url",),
     "code": ("code",),
     "condition": ("expression",),
+    "classifier": ("model_id",),
 }
 
 # 这些类型没有必填项（或必填项由别的规则管），列出只是为了读代码时一眼看到全貌
@@ -476,6 +527,9 @@ def check_graph_completeness(graph: dict) -> list[dict]:
             if not has_count and not has_expr:
                 items.append(_item("missing_required", "error",
                                    f"循环节点 {node_label(node)} 没有循环次数也没有循环条件", node_id=nid))
+        if ntype == "classifier":
+            items.extend(_item("missing_required", "error", f"问题分类节点 {node_label(node)} {reason}", node_id=nid)
+                         for reason in classifier.incomplete_reasons(config))
 
     # 非结束节点没有任何出边：流程会在这里结束（可能是画漏了出口）
     for nid, node in nodes.items():
@@ -498,6 +552,16 @@ def check_graph_completeness(graph: dict) -> list[dict]:
                 continue
             items.append(_item("missing_branch", "warning",
                                f"{BRANCH_VALUES[ntype][0]} {node_label(node)} 没有画 {value} 分支，走到该分支时流程结束", node_id=nid))
+
+    # 分类节点没连线的类别合成一条：十个类别一个都没连时不该刷出十一条提示
+    for nid, node in nodes.items():
+        if node.get("type") != "classifier" or not out_edges.get(nid):
+            continue  # 一条线都没有的已经报过 dead_end
+        got = {str(e.get("when") or "") for e in edges if e.get("from") == nid}
+        missed = [name for value, name in classifier.branch_names(node.get("config")).items() if value not in got]
+        if missed:
+            items.append(_item("missing_branch", "warning",
+                               f"问题分类节点 {node_label(node)} 的{'、'.join(f'「{m}」' for m in missed)}没有连线，分到这里时流程结束", node_id=nid))
 
     items.extend(_check_references(nodes, in_edges))
     return items

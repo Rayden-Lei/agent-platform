@@ -1,4 +1,5 @@
-import type { FlowEdgeType, FlowNodeType } from './palette'
+import { branchSpec } from './edgeBranches'
+import { isNote, type FlowEdgeType, type FlowNodeType } from './palette'
 
 // 自动整理：从左到右分层排布。图只有几十个节点，下面四步就够用，不为它引入布局库。
 // 1) 去掉回边（循环的回环线）得到无环图；2) 层号 = 从入口出发的最长路径；3) 层内按上游的位置排序，减少交叉；4) 逐层放置、避免重叠。
@@ -44,9 +45,19 @@ function layersOf(nodes: FlowNodeType[], edges: FlowEdgeType[]): FlowNodeType[][
   return layers
 }
 
-/** 返回每个节点的新位置（左上角坐标）。整张图从 (0, 0) 附近开始，调用方再把视口移过去。 */
-export function autoLayout(nodes: FlowNodeType[], edges: FlowEdgeType[]): Map<string, { x: number; y: number }> {
+/** 注释不参与分层：跟着离它最近的节点平移，整理完还贴在原来说明的地方。 */
+function noteOffset(note: FlowNodeType, nodes: FlowNodeType[], positions: Map<string, { x: number; y: number }>) {
+  const distance = (n: FlowNodeType) => Math.hypot(n.position.x - note.position.x, n.position.y - note.position.y)
+  const near = nodes.reduce((a, b) => (distance(b) < distance(a) ? b : a))
+  const to = positions.get(near.id) ?? near.position
+  return { x: note.position.x + to.x - near.position.x, y: note.position.y + to.y - near.position.y }
+}
+
+/** 返回每个节点与注释的新位置（左上角坐标）。整张图从 (0, 0) 附近开始，调用方再把视口移过去。 */
+export function autoLayout(items: FlowNodeType[], edges: FlowEdgeType[]): Map<string, { x: number; y: number }> {
+  const nodes = items.filter((n) => !isNote(n))
   const links = forwardEdges(nodes, edges)
+  const byId = new Map(nodes.map((n) => [n.id, n]))
   const centers = new Map<string, number>()
   const positions = new Map<string, { x: number; y: number }>()
   let x = 0
@@ -57,7 +68,7 @@ export function autoLayout(nodes: FlowNodeType[], edges: FlowEdgeType[]): Map<st
       if (!sources.length) return [n.id, 0] as const
       const ys = sources.map((e) => {
         const siblings = links.filter((s) => s.source === e.source)
-        const order = branchOrder(siblings).indexOf(e)
+        const order = branchOrder(siblings, byId.get(e.source)).indexOf(e)
         return (centers.get(e.source) ?? 0) + (order - (siblings.length - 1) / 2) * 2
       })
       return [n.id, ys.reduce((a, b) => a + b, 0) / ys.length] as const
@@ -79,12 +90,13 @@ export function autoLayout(nodes: FlowNodeType[], edges: FlowEdgeType[]): Map<st
     })
     x += Math.max(...layer.map((n) => sizeOf(n).width)) + GAP_X
   }
+  if (nodes.length) items.filter(isNote).forEach((note) => positions.set(note.id, noteOffset(note, nodes, positions)))
   return positions
 }
 
 // 分支的上下顺序跟着节点上出口的顺序走
-const BRANCH_ORDER = ['true', 'loop', 'approved', 'ok', 'false', 'exit', 'rejected', 'error']
-function branchOrder(edges: FlowEdgeType[]): FlowEdgeType[] {
-  const rank = (e: FlowEdgeType) => (typeof e.label === 'string' ? BRANCH_ORDER.indexOf(e.label) : -1)
+function branchOrder(edges: FlowEdgeType[], source: FlowNodeType | undefined): FlowEdgeType[] {
+  const outlets = branchSpec(source?.data)?.options.map((o) => o.value) ?? []
+  const rank = (e: FlowEdgeType) => (typeof e.label === 'string' ? outlets.indexOf(e.label) : -1)
   return [...edges].sort((a, b) => rank(a) - rank(b))
 }

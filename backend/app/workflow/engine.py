@@ -37,7 +37,7 @@ from app.tools.langchain_tools import build_tools
 from app.tools.permission import ToolCallContext
 from app.tools.schema import check_tool_args
 from app.core import outbound
-from app.workflow import cancel, error_policy
+from app.workflow import cancel, classifier, error_policy
 from app.workflow.checkpointer import new_saver
 from app.workflow.io_contract import end_outputs
 from app.workflow.safe_eval import ConditionSyntaxError, evaluate
@@ -96,7 +96,7 @@ class WorkflowState(TypedDict, total=False):
     # 每个审核节点的结论（approved / rejected），有驳回分支的审核节点按它路由
     review_decisions: Annotated[dict, _merge_dict]
     node_outputs: Annotated[dict, _merge_dict]
-    # 动作节点的本次结果（ok / error），on_error=branch 的节点靠它走条件边；循环里多次执行以最近一次为准
+    # 节点这一次该走哪个分支：on_error=branch 的动作节点写 ok / error，问题分类节点写类别编号；循环里多次执行以最近一次为准
     node_routes: Annotated[dict, _merge_dict]
     steps: Annotated[list, operator.add]
     # 每个智能体节点按模型累计的 token 用量，收尾时据此折算成本（runs.token_usage / runs.cost）。
@@ -359,8 +359,9 @@ def _make_agent_node(config: dict, run_id: int | None, node_id: str, role: str |
                 # 工作流里没有对话历史可改写，直接以节点输入作查询
                 system_prompt += "\n\n" + kb_context_block(retrieve_all(live.kb_ids, [question], role).citations)
             messages = [SystemMessage(content=system_prompt), HumanMessage(content=question)]
-            content, usage, answered_by = _agent_answer(db, live, ModelCall(model, build_llm(model, live.params)),
-                                                        fallback_call_of(db, model, live.params), skills, messages, run_id)
+            content, usage, answered_by = _answer_with_backup(
+                ModelCall(model, build_llm(model, live.params)), fallback_call_of(db, model, live.params), run_id,
+                lambda call, first_reply: _call_agent_model(db, live, call, skills, messages, run_id, first_reply))
             out = _finalize_node_output(node_id, content, config)
             out["steps"] = [f"agent:{live.name}"]
             if usage:
@@ -387,15 +388,15 @@ class _FirstReply(BaseCallbackHandler):
         self.seen = True
 
 
-def _agent_answer(db, live, primary: ModelCall, backup: ModelCall | None, skills: list, messages: list,
-                  run_id: int | None) -> tuple[Any, dict, ModelConfig]:
-    """智能体节点的一次回答，返回 (正文, 用量, 实际回答的模型)。
+def _answer_with_backup(primary: ModelCall, backup: ModelCall | None, run_id: int | None,
+                        ask: Callable[[ModelCall, _FirstReply], tuple[Any, dict]]) -> tuple[Any, dict, ModelConfig]:
+    """节点里的一次模型回答（智能体、问题分类共用），返回 (正文, 用量, 实际回答的模型)。怎么问由 ask 决定。
 
     备用模型（docs/15 RS-03）与对话同一口径：主模型一次都没答成、且换模型可能有用时切一次，备用也失败就把它的错误抛出去。
     """
     first_reply = _FirstReply()
     try:
-        content, usage = _call_agent_model(db, live, primary, skills, messages, run_id, first_reply)
+        content, usage = ask(primary, first_reply)
         return content, usage, primary.model
     except Exception as e:
         if backup is None or first_reply.seen or not breaker.can_fail_over(e):
@@ -403,16 +404,64 @@ def _agent_answer(db, live, primary: ModelCall, backup: ModelCall | None, skills
         log_switch(primary.model, backup.model, e, run_id)
     if run_id is not None:  # 编辑器试跑没有运行记录
         record_model_switch(run_id, primary.model.id, backup.model.id)
-    content, usage = _call_agent_model(db, live, backup, skills, messages, run_id, _FirstReply())
+    content, usage = ask(backup, _FirstReply())
     return content, usage, backup.model
 
 
 def _call_agent_model(db, live, call: ModelCall, skills: list, messages: list, run_id: int | None, first_reply: _FirstReply) -> tuple[Any, dict]:
     if live.tool_ids or skills:
         return _invoke_with_tools(db, live, call.model, call.llm, skills, messages, run_id, first_reply)
+    return _ask_once(call, messages, run_id)
+
+
+def _ask_once(call: ModelCall, messages: list, run_id: int | None) -> tuple[Any, dict]:
     # 经熔断包装：打开期直接抛 503，节点按失败收尾，错误文本含"熔断中"
     resp = guarded_invoke(call.model, call.llm, messages, purpose="workflow", run_id=run_id)
     return resp.content, usage_of(resp)
+
+
+def _make_classifier_node(config: dict, run_id: int | None, node_id: str, default_ref: str | None = None) -> Callable:
+    """问题分类节点（docs/15 WF-15）：让模型从声明的类别里选一个，选中的编号写进 node_routes 供条件边路由。
+
+    和条件节点一样只管分流，不改"上一个节点的输出"：分完类，下游默认拿到的仍是用户原话。
+    要用分类结果就引用 {{节点编号.name}}；reply 是模型原话，排查"为什么分到其他"时看它。
+    空输入、模型说都不是、回复认不出来都走「其他」；模型调用失败则节点失败 —— 把故障悄悄算成「其他」，只会让人以为分类不准。
+    """
+    model_id = _require_int(config, "model_id")
+    classes = classifier.classes_of(config)
+    instruction = str(config.get("instruction") or "").strip()
+
+    def run(state: WorkflowState) -> dict:
+        input_val = _get_node_input(state, config, default_ref)
+        rn_id = _start_node(run_id, node_id, "classifier", input_val)
+        db = SessionLocal()
+        try:
+            question = classifier.question_text(input_val)
+            out: dict[str, Any] = {}
+            matched, reply = None, ""
+            if question:
+                model = usable_model(db, model_id)
+                messages = classifier.build_messages(classes, instruction, question)
+                content, usage, answered_by = _answer_with_backup(
+                    ModelCall(model, build_llm(model)), fallback_call_of(db, model), run_id,
+                    lambda call, _: _ask_once(call, messages, run_id))
+                reply = classifier.reply_text(content)
+                matched = classifier.match_class(reply, classes)
+                if usage:
+                    out["usage_by_model"] = {str(answered_by.id): usage}
+            route = matched.id if matched else classifier.OTHER
+            name = matched.name if matched else classifier.OTHER_NAME
+            result = {"id": route, "name": name, "reply": reply[:classifier.REPLY_LOG_MAX]}
+            out.update(node_outputs={node_id: result}, node_routes={node_id: route}, steps=[f"classifier:{name}"])
+            _finish_node(rn_id, "success", result)
+            return out
+        except Exception as e:
+            _node_failed(rn_id, run_id, node_id, "classifier", e)
+            raise
+        finally:
+            db.close()
+
+    return run
 
 
 class _ToolLoop:
@@ -844,6 +893,7 @@ NODE_BUILDERS = {
     "agent": _make_agent_node,
     "tool": _make_tool_node,
     "condition": _make_condition_node,
+    "classifier": _make_classifier_node,
     "kb_retrieval": _make_kb_node,
     "code": _make_code_node,
     "http": _make_http_node,
@@ -855,7 +905,7 @@ NODE_BUILDERS = {
 
 
 # 能单独运行的节点（docs/15 WF-07）：输入就是一个值。审核、循环、并行、汇聚离开整张图没有意义
-SINGLE_RUN_TYPES = ("agent", "tool", "kb_retrieval", "code", "http", "condition")
+SINGLE_RUN_TYPES = ("agent", "tool", "kb_retrieval", "code", "http", "condition", "classifier")
 
 
 def standalone_node(node: dict) -> dict:
@@ -889,7 +939,12 @@ def run_single_node(node: dict, value: Any, role: str | None = None) -> dict:
     except Exception as e:  # 节点函数已经打过带堆栈的日志（_node_failed），这里把原因交给调用方显示
         result.update(status="failed", error=str(e)[:1000])
     else:
-        payload = _log_payload(delta["condition_result"] if ntype == "condition" else delta.get("output"))
+        # 条件与分类节点不写 output（它们只分流），结果各在自己的键里
+        if ntype == "condition":
+            shown = delta["condition_result"]
+        else:
+            shown = delta["node_outputs"][nid] if ntype == "classifier" else delta.get("output")
+        payload = _log_payload(shown)
         result.update(output=payload["data"], output_original_length=payload.get("original_length"),
                       token_usage=next(iter((delta.get("usage_by_model") or {}).values()), {}))
     result["duration_ms"] = int((time.monotonic() - started) * 1000)
@@ -988,9 +1043,14 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
             policies[n["id"]] = policy
     branch_ids = {nid for nid, policy in policies.items() if policy.on_error == "branch"}
     error_routes: dict[str, dict[str, str]] = {}
+    # 问题分类节点（docs/15 WF-15）：分支值是类别编号，每个节点各不相同，不在 BRANCH_VALUES 表里
+    classifier_branches = {n["id"]: classifier.branch_names(n.get("config")) for n in nodes if n.get("type") == "classifier"}
+    classifier_routes: dict[str, dict[str, str]] = {}
     for e in edges:
         if e.get("from") in branch_ids:
             error_routes.setdefault(e.get("from"), {})["error" if e.get("when") == "error" else "ok"] = e.get("to")
+        elif e.get("from") in classifier_branches:
+            classifier_routes.setdefault(e.get("from"), {})[str(e.get("when"))] = e.get("to")
 
     g = StateGraph(WorkflowState)
     for n in nodes:
@@ -1022,8 +1082,8 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
 
     for e in edges:
         src, dst = e.get("from"), e.get("to")
-        if src in cond_ids or src in loop_ids or src in branching_reviews or src in branch_ids:
-            # 条件/循环节点、带驳回分支的审核节点、走失败分支的动作节点的边已在上面收集，跳过以免重复连接
+        if src in cond_ids or src in loop_ids or src in branching_reviews or src in branch_ids or src in classifier_branches:
+            # 条件 / 循环 / 分类节点、带驳回分支的审核节点、走失败分支的动作节点的边已在上面收集，跳过以免重复连接
             continue
         if dst in join_ids:
             # 汇聚节点的入边下面按列表一次性连：逐条 add_edge 会让 join 在每条分支完成时各跑一次
@@ -1055,6 +1115,12 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
         # 走失败分支的动作节点：按节点自己写下的结果（ok / error）二选一，没画的那一路流程结束
         g.add_conditional_edges(nid, lambda s, _id=nid: (s.get("node_routes") or {}).get(_id, "ok"),
                                 _error_branch_mapping(error_routes.get(nid, {}), by_id))
+
+    for nid, names in classifier_branches.items():
+        # 分类节点：按选中的类别编号走，没连线的类别流程在这里结束（与 _branch_mapping 同口径）
+        routes = classifier_routes.get(nid, {})
+        mapping: dict[Hashable, str] = {b: routes[b] if routes.get(b) in by_id else END for b in names}
+        g.add_conditional_edges(nid, lambda s, _id=nid: (s.get("node_routes") or {}).get(_id, classifier.OTHER), mapping)
 
     # 把 start/end 节点接到图的入口与出口；同类型多个时全部接入
     for sid in start_ids:

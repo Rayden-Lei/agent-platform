@@ -37,7 +37,7 @@ REPLY_KEYS = ("reply", "answer", "text", "content", "output")
 # 节点类型的中文名。与前端 constants/status.ts 的 NODE_TYPE_LABEL 同一套说法，
 # 但这里是"事件里给人看的节点名"，后端自己产事件就得自己带，不能指望前端反查。
 NODE_LABELS = {
-    "start": "开始", "end": "结束", "agent": "智能体", "tool": "工具", "condition": "条件",
+    "start": "开始", "end": "结束", "agent": "智能体", "tool": "工具", "condition": "条件", "classifier": "问题分类",
     "kb_retrieval": "知识库检索", "code": "代码执行", "http": "HTTP 请求", "loop": "循环",
     "human_review": "人工审核", "parallel": "并行", "join": "汇聚",
 }

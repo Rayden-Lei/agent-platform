@@ -167,6 +167,6 @@ export const roleLabel: Record<string, string> = Object.fromEntries(Object.entri
 
 // 节点类型的中文名（与工作流编辑器节点库一致）
 export const NODE_TYPE_LABEL: Record<string, string> = {
-  start: '开始', end: '结束', agent: '智能体', tool: '工具', condition: '条件', kb_retrieval: '知识库检索',
+  start: '开始', end: '结束', agent: '智能体', tool: '工具', condition: '条件', classifier: '问题分类', kb_retrieval: '知识库检索',
   code: '代码执行', http: 'HTTP 请求', loop: '循环', human_review: '人工审核', parallel: '并行', join: '汇聚',
 }

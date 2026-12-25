@@ -18,7 +18,7 @@ import { lastLog, nodeOutputs, parseJson, pickPath } from './nodeStates'
 // 单独运行一个节点：改完提示词或代码不用把整个流程再跑一遍。输入预填上一次运行时它收到的值，没跑过就自己填。
 // 离开整张图，变量引用没有来源可取，所以每个引用都给一个输入框，提交前换成具体值。
 
-export const SINGLE_RUN_TYPES = ['agent', 'tool', 'kb_retrieval', 'code', 'http', 'condition'] // 与后端 engine.SINGLE_RUN_TYPES 一致
+export const SINGLE_RUN_TYPES = ['agent', 'tool', 'kb_retrieval', 'code', 'http', 'condition', 'classifier'] // 与后端 engine.SINGLE_RUN_TYPES 一致
 
 const isRef = (v: unknown): v is string => typeof v === 'string' && /^\{\{[^{}]+\}\}$/.test(v.trim())
 const asText = (v: unknown) => (v === undefined ? '' : typeof v === 'string' ? v : JSON.stringify(v, null, 2))

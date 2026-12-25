@@ -1,6 +1,7 @@
 import { useState, type RefObject } from 'react'
 import type { ToolParameters } from '../../api'
-import { buildDetail, degreeOf, type DetailNames, type FlowEdgeType, type FlowNodeType } from './palette'
+import { branchSpec } from './edgeBranches'
+import { buildDetail, degreeOf, isNote, type DetailNames, type FlowEdgeType, type FlowNodeType } from './palette'
 import { collectNodeConfig, configToFormValues, type NodeFormValues } from './NodeConfigForm'
 
 // 编辑器的"选中 + 节点配置编辑"逻辑：从 WorkflowEditor 拆出（主文件有 300 行上限）。
@@ -32,8 +33,12 @@ export function useNodeEditing({ edges, setNodes, setEdges, lookupsRef }: Args) 
   // 连线分支值（条件 true/false、循环 loop/exit）的输入框内容，与选中连线的 label 同步
   const [edgeLabel, setEdgeLabel] = useState('')
 
-  // 选中节点并回填表单值。上次改出错的节点回填出错时的原文，不拿旧 config 盖掉没改完的内容
+  const clearSelection = () => { setSelectedNode(null); setSelectedEdge(null) }
+
+  // 选中节点并回填表单值。上次改出错的节点回填出错时的原文，不拿旧 config 盖掉没改完的内容。
+  // 注释直接在画布上改字，没有配置可填：点它等于收起配置面板
   const selectNode = (node: FlowNodeType) => {
+    if (isNote(node)) { clearSelection(); return }
     setSelectedNode(node)
     setSelectedEdge(null)
     setNodeErrorField(node.data.errorField ?? null)
@@ -46,8 +51,6 @@ export function useNodeEditing({ edges, setNodes, setEdges, lookupsRef }: Args) 
     setSelectedNode(null)
     setEdgeLabel(typeof edge.label === 'string' ? edge.label : '')
   }
-
-  const clearSelection = () => { setSelectedNode(null); setSelectedEdge(null) }
 
   // 节点配置随改随写回（此前要点"应用配置"，不点就悄悄丢，docs/15 2.3 第 19 条）。
   // 校验不过：字段标红，节点上记下错误与表单原文，config 保持上一次合法的值，保存与测试运行会被拦下
@@ -66,6 +69,12 @@ export function useNodeEditing({ edges, setNodes, setEdges, lookupsRef }: Args) 
     setNodeErrorField(null)
     const detail = buildDetail(selectedNode.data.nodeType, collected.config, names, degreeOf(nid, edges))
     setNodes((nds) => nds.map((n) => (n.id === nid ? { ...n, data: { ...n.data, config: collected.config, detail, configError: undefined, errorField: undefined, formDraft: undefined } } : n)))
+    if (selectedNode.data.nodeType === 'classifier') {
+      // 删掉一个类别，它的出口没了，那条线也要跟着删，否则保存会被"指向已经删掉的类别"拦下
+      const values = branchSpec({ nodeType: 'classifier', config: collected.config })?.options.map((o) => o.value) ?? []
+      const orphan = (e: FlowEdgeType) => e.source === nid && typeof e.label === 'string' && !values.includes(e.label)
+      setEdges((eds) => (eds.some(orphan) ? eds.filter((e) => !orphan(e)) : eds))
+    }
   }
 
   // 分支值随输入写回连线 label（条件分支为 true/false，循环分支为 loop/exit）

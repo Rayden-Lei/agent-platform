@@ -1,8 +1,10 @@
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
+import type { ModelRow } from '../../api'
 import type { OptionSource } from '../../hooks/useOptionSearch'
 import { REF_CONFIGURABLE } from './palette'
-import { ACTION_NODE_TYPES } from './edgeBranches'
+import { ACTION_NODE_TYPES, type QuestionClass } from './edgeBranches'
+import ClassifierFields from './ClassifierFields'
 import ErrorHandlingFields from './ErrorHandlingFields'
 import RefInput, { ExpressionInput, type RefContext } from './RefInput'
 import type { VarGroup } from './variables'
@@ -22,6 +24,7 @@ export function configToFormValues(config: any) {
     // 出站白名单：逗号分隔文本 ↔ 数组。空表示不允许访问任何地址（服务端同样拒绝）
     allowedHosts: Array.isArray(c.allowed_hosts) ? c.allowed_hosts.join(', ') : '',
     input_ref: c.input_ref, output_field: c.output_field,
+    model_id: c.model_id, classes: (Array.isArray(c.classes) ? c.classes : []) as QuestionClass[],
     // 开始节点：输入变量声明（docs/15 WF-04）；结束节点：输出声明。未声明时为空数组，行为同存量图
     variables: Array.isArray(c.variables) ? c.variables : [],
     outputs: Array.isArray(c.outputs) ? c.outputs : [],
@@ -69,6 +72,11 @@ export function collectNodeConfig(nodeType: string, vals: any, toolParams?: any)
     }
   }
   if (nodeType === 'condition') config = { expression: vals.expression }
+  if (nodeType === 'classifier') {
+    config = { model_id: vals.model_id, classes: vals.classes }
+    if (vals.instruction) config.instruction = vals.instruction
+    if (vals.input_ref) config.input_ref = vals.input_ref
+  }
   if (nodeType === 'kb_retrieval') config = { kb_id: vals.kb_id, top_k: vals.top_k || 4 }
   if (nodeType === 'code') config = { code: vals.code || '' }
   if (nodeType === 'http') {
@@ -131,6 +139,7 @@ interface Props {
   agents: OptionSource<any>
   tools: OptionSource<any>
   kbs: OptionSource<any>
+  models: OptionSource<ModelRow>
   // 当前选中工具的参数声明（tools.config.parameters）：有声明时按字段渲染，没有才退回 JSON 文本框
   toolParams?: any
   // 这个节点能引用的变量，以及条件表达式里能写的变量名（variables.ts）
@@ -148,7 +157,7 @@ function splitHosts(text?: string): string[] {
 
 const HINT = 'text-[12px] leading-relaxed text-muted-foreground'
 
-export default function NodeConfigForm({ nodeType, values, onChange, errorField, agents, tools, kbs, toolParams, refs, expressionVars }: Props) {
+export default function NodeConfigForm({ nodeType, values, onChange, errorField, agents, tools, kbs, models, toolParams, refs, expressionVars }: Props) {
   const bad = (f: string) => errorField === f
   const properties = (toolParams?.properties || {}) as Record<string, { type?: string; description?: string; enum?: string[] }>
   const required = new Set<string>(toolParams?.required || [])
@@ -198,6 +207,7 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
           <ExpressionInput value={values.expression} onChange={(v) => onChange({ expression: v })} placeholder="len(output) > 5" groups={expressionVars} ariaLabel="条件表达式" />
         </Field>
       )}
+      {nodeType === 'classifier' && <ClassifierFields values={values} onChange={onChange} models={models} refs={refs} />}
       {nodeType === 'kb_retrieval' && (<>
         <Field label="选择知识库">
           <Choices value={values.kb_id} options={kbs.items.map((k: any) => ({ value: k.id, label: k.name }))} search={kbs} selectedLabel={kbs.find(values.kb_id)?.name} placeholder="选择知识库" onChange={(v) => onChange({ kb_id: v })} />

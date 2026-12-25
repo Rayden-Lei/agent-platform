@@ -259,6 +259,20 @@ def test_workflow_agent_node_switches_and_bills_the_fallback(client, auth_header
     assert (run["model_id"], run["fallback_from_model_id"], run["cost"]) == (world["backup"]["id"], world["primary"]["id"], 2.0)
 
 
+def test_workflow_classifier_node_switches_and_bills_the_fallback(client, auth_headers, world, stubs):
+    """问题分类节点与智能体节点共用同一套切换与计费。"""
+    stubs[world["primary"]["id"]], stubs[world["backup"]["id"]] = StubModel(script=[_conn_error()]), StubModel(script=["2"])
+    config = {"model_id": world["primary"]["id"], "classes": [{"id": "a", "name": "退款"}, {"id": "b", "name": "物流"}]}
+    nodes = [{"id": "s", "type": "start", "config": {"variables": [{"name": "input", "type": "text", "description": ""}]}},
+             {"id": "k", "type": "classifier", "config": config},
+             {"id": "e", "type": "end", "config": {"outputs": [{"name": "category", "ref": "{{k.name}}"}]}}]
+    edges = [{"from": "s", "to": "k"}, *({"from": "k", "to": "e", "when": w} for w in ("a", "b", "other"))]
+    r = client.post("/api/v1/workflows/test-run", headers=auth_headers, json={"graph": {"nodes": nodes, "edges": edges}, "inputs": {"input": "到哪了"}})
+    assert r.status_code == 200 and r.json()["output"] == {"category": "物流"}, r.text
+    run = client.get(f"/api/v1/runs/{r.json()['run_id']}", headers=auth_headers).json()
+    assert (run["model_id"], run["fallback_from_model_id"], run["cost"]) == (world["backup"]["id"], world["primary"]["id"], 2.0)
+
+
 @pytest.fixture
 def agent_with_tools(client, auth_headers, world):
     """给智能体绑上内置的 current_time（桩要调的就是它），节点才会走工具循环。"""

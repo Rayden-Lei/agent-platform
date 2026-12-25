@@ -6,8 +6,10 @@ import { Input } from '@/components/shadcn/input'
 import NodeConfigForm, { type NodeFormValues } from './NodeConfigForm'
 import { branchSpec } from './edgeBranches'
 import { NODE_TITLE_MAX } from './graphModel'
+import type { FlowNodeData } from './palette'
 import type { RefContext } from './RefInput'
 import type { VarGroup } from './variables'
+import type { ModelRow } from '../../api'
 import type { OptionSource } from '../../hooks/useOptionSearch'
 import Button from '../../components/ui/Button'
 
@@ -16,9 +18,7 @@ import Button from '../../components/ui/Button'
 interface Props {
   selectedNode: any
   selectedEdge: any
-  edgeSourceType?: string
-  // 来源节点配了"失败时走失败分支"（on_error=branch）：连线面板给成功 / 失败两路分支值
-  edgeSourceErrorBranch?: boolean
+  edgeSource?: FlowNodeData // 连线的来源节点：有几个分支由它决定
   nodeTitle: string
   titleProblem?: string // 与别的节点重名
   onTitleChange: (title: string) => void
@@ -32,6 +32,7 @@ interface Props {
   agents: OptionSource<any>
   tools: OptionSource<any>
   kbs: OptionSource<any>
+  models: OptionSource<ModelRow>
   // 当前选中工具的参数声明：有声明时按字段渲染输入项（docs/17），没有才退回 JSON 文本框
   toolParams?: any
   edgeLabel: string
@@ -42,9 +43,9 @@ interface Props {
 const TITLE = 'mb-3 flex items-center gap-1.5 text-[14px] font-semibold'
 
 export default function ConfigPanel(p: Props) {
-  // 来源节点有分支（条件 / 循环 / 审核 / 配了失败分支的动作节点）时连线面板给下拉；
+  // 来源节点有分支（条件 / 分类 / 循环 / 审核 / 配了失败分支的动作节点）时连线面板给下拉；
   // 旧图里拼错的值（如 True）单独提示，免得下拉显示成空白
-  const branch = branchSpec(p.edgeSourceType, !!p.edgeSourceErrorBranch)
+  const branch = branchSpec(p.edgeSource)
   const staleLabel = !!branch && !!p.edgeLabel && !branch.options.some((o) => o.value === p.edgeLabel)
   return (
     <div className="flex min-h-0 flex-col">
@@ -74,6 +75,7 @@ export default function ConfigPanel(p: Props) {
               agents={p.agents}
               tools={p.tools}
               kbs={p.kbs}
+              models={p.models}
               toolParams={p.toolParams}
               refs={p.refs}
               expressionVars={p.expressionVars}
@@ -89,7 +91,7 @@ export default function ConfigPanel(p: Props) {
           </>
         ) : p.selectedEdge ? (
           <>
-            <div className={TITLE}>连线配置 · {branch?.title ?? (p.edgeSourceType === 'parallel' ? '并行分支' : '普通连线')}</div>
+            <div className={TITLE}>连线配置 · {branch?.title ?? (p.edgeSource?.nodeType === 'parallel' ? '并行分支' : '普通连线')}</div>
             {branch ? (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="edge-branch" className="text-[12.5px]">分支值</Label>
@@ -105,7 +107,7 @@ export default function ConfigPanel(p: Props) {
               </div>
             ) : (
               <p className="m-0 text-[13px] text-muted-foreground">
-                {p.edgeSourceType === 'parallel' ? '并行节点的出边不需要分支值，每条出边就是一条并发分支。' : '普通连线按顺序执行，不需要分支值。'}
+                {p.edgeSource?.nodeType === 'parallel' ? '并行节点的出边不需要分支值，每条出边就是一条并发分支。' : '普通连线按顺序执行，不需要分支值。'}
               </p>
             )}
             <div className="mt-3">

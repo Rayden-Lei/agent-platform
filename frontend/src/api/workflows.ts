@@ -3,7 +3,9 @@ import type { RunRow, RunTokenUsage } from './runs'
 
 // ===== 工作流（docs/04 4.9，含测试运行、人工审核恢复、发布版本 FR-075）=====
 // title 是用户给节点起的名字（docs/15 WF-08）：图内不重名、≤32 字，没起名字时不带这个键
-export interface WorkflowGraph { nodes: Array<{ id: string; type: string; title?: string; config: Record<string, unknown>; position?: { x: number; y: number } }>; edges: Array<{ from: string; to: string; when?: string }> }
+// notes 是画布上写给人看的注释，不参与执行；没有注释时不带这个键
+export interface WorkflowNote { id: string; text: string; position?: { x: number; y: number }; width?: number; height?: number }
+export interface WorkflowGraph { nodes: Array<{ id: string; type: string; title?: string; config: Record<string, unknown>; position?: { x: number; y: number } }>; edges: Array<{ from: string; to: string; when?: string }>; notes?: WorkflowNote[] }
 export interface WorkflowRow {
   id: number
   name: string

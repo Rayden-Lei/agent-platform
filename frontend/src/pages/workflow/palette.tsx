@@ -1,11 +1,11 @@
 import type { DragEvent, ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
-import { CirclePlay, CircleStop, Bot, Wrench, GitBranch, BookOpen, Code, Globe, Repeat, UserCheck, Split, Merge } from 'lucide-react'
+import { CirclePlay, CircleStop, Bot, Wrench, GitBranch, BookOpen, Code, Globe, Repeat, UserCheck, Split, Merge, Tags } from 'lucide-react'
 import type { NodeFormValues } from './NodeConfigForm'
 import type { WorkflowGraph, WorkflowVariableDecl } from '../../api'
 
 // 工作流编辑器的节点库常量、节点摘要、画布 ↔ 后端 graph 的序列化。
-// 画布数据与后端契约的映射：节点 {id, type, config, position}，连线 {from, to, when}。
+// 画布数据与后端契约的映射：节点 {id, type, config, position}，连线 {from, to, when}，注释 {id, text, position, width, height}。
 
 export interface PaletteItem {
   type: string
@@ -29,13 +29,17 @@ export interface FlowNodeData extends Record<string, unknown> {
   configError?: string
   errorField?: string
   formDraft?: NodeFormValues
+  text?: string // 只有注释有
 }
 
-// ReactFlow 自定义节点：type 固定为 'flow'，与 FlowNode.tsx 注册的 nodeTypes 键一一对应。
+// ReactFlow 自定义节点：'flow' 是流程里的节点，'note' 是写给人看的注释，与 FlowNode.tsx 注册的 nodeTypes 键一一对应。
 // 画布状态、事件回调都按它取类型，避免把节点推成 never
-export type FlowNodeType = Node<FlowNodeData, 'flow'>
+export type FlowNodeType = Node<FlowNodeData, 'flow' | 'note'>
 
-// 画布连线：label 为条件/循环分支值（true/false、loop/exit），并行出边没有 label
+/** 注释只在画布上：不算流程节点，不能连线，也没有配置面板。 */
+export const isNote = (node: { type?: string }) => node.type === 'note'
+
+// 画布连线：label 为分支值（true/false、loop/exit、类别编号……），并行出边没有 label
 export type FlowEdgeType = Edge
 
 export const PALETTE: PaletteItem[] = [
@@ -46,6 +50,7 @@ export const PALETTE: PaletteItem[] = [
   { type: 'agent', label: '智能体', color: '#1e40af', icon: <Bot />, description: '调用智能体' },
   { type: 'tool', label: '工具', color: '#0e7490', icon: <Wrench />, description: '调用工具' },
   { type: 'condition', label: '条件', color: '#b45309', icon: <GitBranch />, description: '条件分支' },
+  { type: 'classifier', label: '问题分类', color: '#be185d', icon: <Tags />, description: '让模型判断属于哪一类，各走各的分支' },
   { type: 'kb_retrieval', label: '知识库检索', color: '#0d9488', icon: <BookOpen />, description: '检索知识库' },
   { type: 'code', label: '代码执行', color: '#334155', icon: <Code />, description: '执行 Python' },
   { type: 'http', label: 'HTTP 请求', color: '#2563eb', icon: <Globe />, description: '调用接口' },
@@ -75,6 +80,7 @@ export function buildDetail(nodeType: string, config: any, names: DetailNames, d
   if (nodeType === 'agent') return config.agent_id ? named(names.agents, config.agent_id, '智能体') : '未选择智能体'
   if (nodeType === 'tool') return config.tool_name || '未选择工具'
   if (nodeType === 'condition') return config.expression || '未设表达式'
+  if (nodeType === 'classifier') return config.model_id ? `${config.classes?.length ?? 0} 个类别` : '未选择模型'
   if (nodeType === 'kb_retrieval') return config.kb_id ? named(names.kbs, config.kb_id, '知识库') : '未选择知识库'
   if (nodeType === 'code') return String(config.code || '').split('\n').find((line) => line.trim())?.trim() || '未填写代码'
   if (nodeType === 'http') return config.url || '未配置URL'
@@ -91,9 +97,11 @@ export function degreeOf(nodeId: string, edges: FlowEdgeType[]): NodeDegree {
 
 // 把画布序列化成与保存 / 测试运行一致的 graph；边的 label 即后端的 when（并行出边没有 when）
 export function toGraph(nodes: FlowNodeType[], edges: FlowEdgeType[]): WorkflowGraph {
+  const notes = nodes.filter(isNote)
   return {
-    nodes: nodes.map((n) => ({ id: n.id, type: n.data.nodeType, title: n.data.title?.trim() || undefined, config: n.data.config, position: n.position })),
+    nodes: nodes.filter((n) => !isNote(n)).map((n) => ({ id: n.id, type: n.data.nodeType, title: n.data.title?.trim() || undefined, config: n.data.config, position: n.position })),
     edges: edges.map((e) => ({ from: e.source, to: e.target, when: typeof e.label === 'string' ? e.label || undefined : undefined })),
+    ...(notes.length ? { notes: notes.map((n) => ({ id: n.id, text: n.data.text ?? '', position: n.position, width: n.width, height: n.height })) } : {}),
   }
 }
 

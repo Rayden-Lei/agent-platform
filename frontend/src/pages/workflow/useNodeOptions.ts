@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
-import { listAgents, listKBs, listTools, OPTIONS_PAGE, type Page, type PageQuery } from '../../api'
+import { listAgents, listKBs, listModels, listTools, OPTIONS_PAGE, type ModelRow, type Page, type PageQuery } from '../../api'
 import { useOptionSearch } from '../../hooks/useOptionSearch'
 import { errorText } from '../../utils/errors'
 import type { FlowNodeType } from './palette'
@@ -17,10 +17,11 @@ export function useNodeOptions(nodes: FlowNodeType[], selectedToolName?: string)
   const agents = useOptionSearch<any>(listAgents, (a) => a.id, { errorText: '加载智能体失败' })
   const tools = useOptionSearch<any>(listTools, (t) => t.name, { errorText: '加载工具失败' })
   const kbs = useOptionSearch<any>(listKBs, (k) => k.id, { errorText: '加载知识库失败' })
+  const models = useOptionSearch<ModelRow>(listModels, (m) => m.id, { errorText: '加载模型失败' }) // 问题分类节点用；摘要不显示模型名，不进 ready
   const ready = agents.loaded && tools.loaded && kbs.loaded
   const asked = useRef(new Set<string>()) // 补取过的 key：被删掉的对象查不到，不要每次画布变化都再问一遍
 
-  const loadError = agents.error || tools.error || kbs.error
+  const loadError = agents.error || tools.error || kbs.error || models.error
   useEffect(() => { if (loadError) toast.error(loadError) }, [loadError])
 
   const { remote: agentsRemote, find: findAgent, remember: rememberAgents } = agents
@@ -52,5 +53,5 @@ export function useNodeOptions(nodes: FlowNodeType[], selectedToolName?: string)
   }, [selectedToolName, toolsRemote, findTool, rememberTools])
 
   const names = useMemo(() => ({ agents: [...agents.known.values()], kbs: [...kbs.known.values()] }), [agents.known, kbs.known])
-  return { ready, agents, tools, kbs, names }
+  return { ready, agents, tools, kbs, models, names }
 }

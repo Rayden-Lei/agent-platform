@@ -13,7 +13,7 @@ from app.core.audit import record_audit
 from app.core.exceptions import BizError
 from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.db.session import SessionLocal, rows_to_dict
-from app.db.models import Agent, ApiKey, KnowledgeBase, Run, ScheduledJob, Tool, User, Workflow, WorkflowVersion
+from app.db.models import Agent, ApiKey, KnowledgeBase, ModelConfig, Run, ScheduledJob, Tool, User, Workflow, WorkflowVersion
 from app.runtime.workflow_config import SNAPSHOT_FIELDS, load_version_config, normalize_snapshot, resolve_live_config, snapshot_of
 from app.services import api_key_service, dialog_access, run_service
 from app.workflow import cancel as workflow_cancel
@@ -53,7 +53,7 @@ def check_graph(graph: dict) -> None:
 
 
 # 引用 id 的配置键 → 所在节点类型
-REF_NODE_TYPES = {"agent_id": "agent", "kb_id": "kb_retrieval"}
+REF_NODE_TYPES = {"agent_id": "agent", "kb_id": "kb_retrieval", "model_id": "classifier"}
 
 
 def _ref_id(value) -> int | None:
@@ -69,9 +69,9 @@ def _ref_id(value) -> int | None:
 
 
 def _missing_references(db: Session, graph: dict) -> list[dict]:
-    """图里引用的智能体 / 工具 / 知识库是否还在、能不能用（查库，按 id / 名字批量 IN 查一次，不逐节点查）。
+    """图里引用的智能体 / 工具 / 知识库 / 模型是否还在、能不能用（查库，按 id / 名字批量 IN 查一次，不逐节点查）。
 
-    这些引用在图 JSON 里没有外键：智能体 / 知识库被删了、工具被停用了，图里还留着那个 id，
+    这些引用在图 JSON 里没有外键：智能体 / 知识库被删了、工具与模型被停用了，图里还留着那个 id，
     运行到那个节点才失败。发布与试运行要在这里拦下（error，code=missing_reference）。
     """
     nodes = [n for n in (graph or {}).get("nodes") or [] if n.get("id")]
@@ -79,16 +79,18 @@ def _missing_references(db: Session, graph: dict) -> list[dict]:
     kb_ids = {_ref_id((n.get("config") or {}).get("kb_id")) for n in nodes if n.get("type") == "kb_retrieval"} - {None}
     tool_names = {str((n.get("config") or {}).get("tool_name")).strip() for n in nodes
                   if n.get("type") == "tool" and str((n.get("config") or {}).get("tool_name") or "").strip()}
+    model_ids = {_ref_id((n.get("config") or {}).get("model_id")) for n in nodes if n.get("type") == "classifier"} - {None}
 
     found_agents = rows_to_dict(db.query(Agent.id, Agent.status).filter(Agent.id.in_(agent_ids)).all()) if agent_ids else {}
     found_kbs = {row[0] for row in db.query(KnowledgeBase.id).filter(KnowledgeBase.id.in_(kb_ids)).all()} if kb_ids else set()
     found_tools = rows_to_dict(db.query(Tool.name, Tool.is_enabled).filter(Tool.name.in_(tool_names)).all()) if tool_names else {}
+    found_models = rows_to_dict(db.query(ModelConfig.id, ModelConfig.is_enabled).filter(ModelConfig.id.in_(model_ids)).all()) if model_ids else {}
 
     items: list[dict] = []
     for n in nodes:
         config = n.get("config") or {}
         ntype, nid, shown = n.get("type"), n.get("id"), node_label(n)
-        for key, label in (("agent_id", "智能体"), ("kb_id", "知识库检索")):
+        for key, label in (("agent_id", "智能体"), ("kb_id", "知识库检索"), ("model_id", "问题分类")):
             raw = config.get(key) if ntype == REF_NODE_TYPES[key] else None
             if raw not in (None, "") and _ref_id(raw) is None:
                 # 填了却不是 id（如 "abc"）：完整性检查只看"有没有填"会放过，运行时 _require_int 才报错
@@ -116,6 +118,11 @@ def _missing_references(db: Session, graph: dict) -> list[dict]:
             elif name and not found_tools.get(name):
                 items.append({"code": "missing_reference", "level": "error", "node_id": nid,
                               "message": f"工具节点 {shown} 引用的工具「{name}」已停用"})
+        model_id = _ref_id(config.get("model_id")) if ntype == "classifier" else None
+        if model_id is not None and not found_models.get(model_id):
+            reason = "已停用" if model_id in found_models else "不存在"
+            items.append({"code": "missing_reference", "level": "error", "node_id": nid,
+                          "message": f"问题分类节点 {shown} 用的模型 #{model_id} {reason}"})
     return items
 
 

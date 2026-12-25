@@ -4,10 +4,9 @@ import type { XYPosition } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { toast } from 'sonner'
 import { useNavigate, useParams } from 'react-router-dom'
-import { PaletteList, toGraph, type FlowEdgeType, type FlowNodeType } from './workflow/palette'
+import { isNote, PaletteList, toGraph, type FlowEdgeType, type FlowNodeType } from './workflow/palette'
 import CanvasToolbar from './workflow/CanvasToolbar'
 import ConfigPanel from './workflow/ConfigPanel'
-import { isErrorBranchNode } from './workflow/edgeBranches'
 import EditorCanvas from './workflow/EditorCanvas'
 import EditorHeader from './workflow/EditorHeader'
 import { nameOf, titleProblem } from './workflow/graphModel'
@@ -57,7 +56,7 @@ function EditorInner() {
   // （2026-11-29 前参数表单按快照取声明，换工具后仍显示上一个工具的参数，要重新点一下节点才对）
   const selectedToolName = selectedNode?.data.nodeType === 'tool' ? nodeValues.tool_name : undefined
   const options = useNodeOptions(nodes, selectedToolName)
-  const { agents, tools, kbs, names } = options
+  const { agents, tools, kbs, models, names } = options
   useNodeDetails(setNodes, edges, { ready: options.ready, names })
   // 当前选中节点绑定的工具的参数声明：工具节点按声明逐字段渲染参数（docs/17 §3）
   const selectedToolParams = tools.find(selectedToolName)?.config?.parameters
@@ -83,7 +82,7 @@ function EditorInner() {
   }
   // 等新位置渲染、量完尺寸再移视口，否则按旧位置算
   const fitAll = () => window.setTimeout(() => fitView({ maxZoom: 1.2, padding: 0.15, duration: 300 }), 50)
-  const { addNode, onConnect, copySelected, paste, duplicate, arrange } = useCanvasEditing({ nodes, edges, setNodes, setEdges, viewportCenter, selectNode: configureNode, fitAll })
+  const { addNode, addNote, onConnect, copySelected, paste, duplicate, arrange } = useCanvasEditing({ nodes, edges, setNodes, setEdges, viewportCenter, selectNode: configureNode, fitAll })
   // 撤销后右侧面板跟着换成恢复后的内容；选中的节点被撤没了就收起
   const history = useGraphHistory({
     nodes, edges, setNodes, setEdges, loadSeq,
@@ -154,17 +153,11 @@ function EditorInner() {
   const changeTitle = (title: string) => setNodes((prev) => prev.map((n) => (n.id === selectedNode?.id ? { ...n, data: { ...n.data, title: title || undefined } } : n)))
   const refs = { groups: liveNode ? variableGroups(liveNode.id, nodes, edges, debug.outputs) : [], describe: (value: string | undefined) => describeRef(value, nodes) }
 
-  // 连线的来源节点：决定连线配置面板给哪组分支值（条件 / 循环 / 审核 / 配了失败分支的动作节点；
-  // 并行与普通连线没有分支值）
-  const edgeSourceNode = selectedEdge ? nodes.find((n) => n.id === selectedEdge.source) : undefined
-  const edgeSourceType = edgeSourceNode?.data?.nodeType
-
   const configContent = (
     <ConfigPanel
       selectedNode={selectedNode}
       selectedEdge={selectedEdge}
-      edgeSourceType={edgeSourceType ?? undefined}
-      edgeSourceErrorBranch={isErrorBranchNode(edgeSourceNode)}
+      edgeSource={nodes.find((n) => n.id === selectedEdge?.source)?.data}
       nodeTitle={liveNode?.data.title ?? ''}
       titleProblem={liveNode && titleProblem(liveNode, nodes)}
       onTitleChange={changeTitle}
@@ -177,6 +170,7 @@ function EditorInner() {
       agents={agents}
       tools={tools}
       kbs={kbs}
+      models={models}
       toolParams={selectedToolParams}
       edgeLabel={edgeLabel}
       onEdgeLabelChange={changeEdgeLabel}
@@ -209,7 +203,7 @@ function EditorInner() {
       onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} onDrop={onDrop} onDelete={onDeleted}
       onSelectNode={selectNode} onSelectEdge={(edge) => { selectEdge(edge); setPanel('config') }} onPaneClick={clearSelection}
       toolbar={<CanvasToolbar canUndo={history.canUndo} canRedo={history.canRedo} canDuplicate={nodes.some((n) => n.selected)}
-        onUndo={history.undo} onRedo={history.redo} onDuplicate={duplicate} onArrange={arrange} />} />
+        onUndo={history.undo} onRedo={history.redo} onDuplicate={duplicate} onArrange={arrange} onAddNote={addNote} />} />
   )
 
   return (
@@ -263,7 +257,7 @@ function EditorInner() {
 
       <WorkflowPublishModal
         target={showPublish ? {
-          name, draftVersion: publishState.draftVersion, publishedVersion: publishState.publishedVersion, nodeCount: nodes.length,
+          name, draftVersion: publishState.draftVersion, publishedVersion: publishState.publishedVersion, nodeCount: nodes.filter((n) => !isNote(n)).length,
         } : null}
         onClose={() => setShowPublish(false)}
         onPublish={onPublish}

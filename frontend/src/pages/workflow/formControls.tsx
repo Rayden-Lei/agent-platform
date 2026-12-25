@@ -97,13 +97,14 @@ export function Choices({ value, options, onChange, placeholder, search, selecte
 // kind=ref 的字段填的是变量引用，带变量选择器（此时必须给 refs）
 interface DeclField { key: string; placeholder?: string; width?: string; kind?: 'type' | 'ref' }
 
-export function DeclarationList({ label, hint, rows, fields, onChange, refs }: {
+export function DeclarationList({ label, hint, rows, fields, onChange, refs, max }: {
   label: string
   hint: string
   rows: any[]
   fields: DeclField[]
   onChange: (rows: any[]) => void
   refs?: RefContext
+  max?: number // 最多几行，到了就不再给「添加」
 }) {
   const set = (i: number, key: string, value: string) => onChange(rows.map((r, idx) => (idx === i ? { ...r, [key]: value } : r)))
   const remove = (i: number) => onChange(rows.filter((_, idx) => idx !== i))
@@ -111,13 +112,15 @@ export function DeclarationList({ label, hint, rows, fields, onChange, refs }: {
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between">
         <Label className="text-[12.5px]">{label}</Label>
-        <button
-          type="button"
-          className="text-[12px] text-primary hover:underline"
-          onClick={() => onChange([...rows, {}])}
-        >
-          + 添加
-        </button>
+        {(max === undefined || rows.length < max) && (
+          <button
+            type="button"
+            className="text-[12px] text-primary hover:underline"
+            onClick={() => onChange([...rows, {}])}
+          >
+            + 添加
+          </button>
+        )}
       </div>
       {!rows.length && <p className="m-0 text-[12px] leading-relaxed text-muted-foreground">{hint}</p>}
       {rows.map((row, i) => {
