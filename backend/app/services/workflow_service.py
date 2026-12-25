@@ -21,7 +21,7 @@ from app.workflow import runner as workflow_runner
 from app.workflow.checkpointer import delete_thread_safely
 from app.workflow.engine import ReviewRejected, WorkflowState, build_workflow, review_verdict
 from app.workflow.io_contract import build_initial_state, end_outputs, start_variables
-from app.workflow.validation import check_graph_completeness, graph_shape_errors, validate_graph
+from app.workflow.validation import check_graph_completeness, graph_shape_errors, node_label, validate_graph
 
 logger = logging.getLogger(__name__)
 
@@ -76,35 +76,35 @@ def _missing_references(db: Session, graph: dict) -> list[dict]:
     items: list[dict] = []
     for n in nodes:
         config = n.get("config") or {}
-        ntype, nid = n.get("type"), n.get("id")
+        ntype, nid, shown = n.get("type"), n.get("id"), node_label(n)
         for key, label in (("agent_id", "智能体"), ("kb_id", "知识库检索")):
             raw = config.get(key) if ntype == REF_NODE_TYPES[key] else None
             if raw not in (None, "") and _ref_id(raw) is None:
                 # 填了却不是 id（如 "abc"）：完整性检查只看"有没有填"会放过，运行时 _require_int 才报错
                 items.append({"code": "missing_reference", "level": "error", "node_id": nid,
-                              "message": f"{label}节点 {nid} 的 {key}「{raw}」不是有效的 id"})
+                              "message": f"{label}节点 {shown} 的 {key}「{raw}」不是有效的 id"})
         agent_id = _ref_id(config.get("agent_id")) if ntype == "agent" else None
         if agent_id is not None:
             status = found_agents.get(agent_id)
             if status is None:
                 items.append({"code": "missing_reference", "level": "error", "node_id": nid,
-                              "message": f"智能体节点 {nid} 引用的智能体 #{agent_id} 不存在"})
+                              "message": f"智能体节点 {shown} 引用的智能体 #{agent_id} 不存在"})
             elif status != "published":
                 reason = "已下线" if status == "offline" else "未发布"
                 items.append({"code": "missing_reference", "level": "error", "node_id": nid,
-                              "message": f"智能体节点 {nid} 引用的智能体 #{agent_id} {reason}"})
+                              "message": f"智能体节点 {shown} 引用的智能体 #{agent_id} {reason}"})
         kb_id = _ref_id(config.get("kb_id")) if ntype == "kb_retrieval" else None
         if kb_id is not None and kb_id not in found_kbs:
             items.append({"code": "missing_reference", "level": "error", "node_id": nid,
-                          "message": f"知识库检索节点 {nid} 引用的知识库 #{kb_id} 不存在"})
+                          "message": f"知识库检索节点 {shown} 引用的知识库 #{kb_id} 不存在"})
         if ntype == "tool":
             name = str(config.get("tool_name") or "").strip()
             if name and name not in found_tools:
                 items.append({"code": "missing_reference", "level": "error", "node_id": nid,
-                              "message": f"工具节点 {nid} 引用的工具「{name}」不存在"})
+                              "message": f"工具节点 {shown} 引用的工具「{name}」不存在"})
             elif name and not found_tools.get(name):
                 items.append({"code": "missing_reference", "level": "error", "node_id": nid,
-                              "message": f"工具节点 {nid} 引用的工具「{name}」已停用"})
+                              "message": f"工具节点 {shown} 引用的工具「{name}」已停用"})
     return items
 
 

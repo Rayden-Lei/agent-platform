@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
 import type { RemoteSearch } from '../../hooks/useOptionSearch'
+import RefInput, { type RefContext } from './RefInput'
 
 // 节点配置表单的基础控件。从 NodeConfigForm 拆出（2026-11-29，该文件 364 行），写法未改；
 // Choices 新增了服务端搜索（下拉选项超过一页时，docs/09 第 3 节）。
@@ -92,14 +93,16 @@ export function Choices({ value, options, onChange, placeholder, search, selecte
 
 // 声明列表编辑器（开始节点的输入变量、结束节点的输出共用）：
 // 就是一个小型表格，新增 / 删除 / 逐字段编辑；空行的 name 在保存时被过滤掉，不会写进图里。
-interface DeclField { key: string; placeholder?: string; width?: string; kind?: 'type' }
+// kind=ref 的字段填的是变量引用，带变量选择器（此时必须给 refs）
+interface DeclField { key: string; placeholder?: string; width?: string; kind?: 'type' | 'ref' }
 
-export function DeclarationList({ label, hint, rows, fields, onChange }: {
+export function DeclarationList({ label, hint, rows, fields, onChange, refs }: {
   label: string
   hint: string
   rows: any[]
   fields: DeclField[]
   onChange: (rows: any[]) => void
+  refs?: RefContext
 }) {
   const set = (i: number, key: string, value: string) => onChange(rows.map((r, idx) => (idx === i ? { ...r, [key]: value } : r)))
   const remove = (i: number) => onChange(rows.filter((_, idx) => idx !== i))
@@ -119,7 +122,9 @@ export function DeclarationList({ label, hint, rows, fields, onChange }: {
       {rows.map((row, i) => {
         // 面板只有 320px 宽，四个控件排一行会把每个输入框压到 30px 以下（实测只剩"黑""讷"两个残字）。
         // 拆两行：第一行是标识（名字 + 类型 + 删），第二行是补充（默认值 + 说明），都保持可读宽度。
-        const [primary, typeField, ...rest] = fields
+        const primary = fields[0]
+        const typeField = fields.find((f) => f.kind === 'type')
+        const rest = fields.filter((f) => f !== primary && f !== typeField)
         return (
           <div key={i} className="flex flex-col gap-1.5 rounded-md border border-border bg-secondary/40 p-2">
             <div className="flex items-center gap-1.5">
@@ -129,7 +134,7 @@ export function DeclarationList({ label, hint, rows, fields, onChange }: {
                 onChange={(e) => set(i, primary.key, e.target.value)}
                 className="h-7 min-w-0 flex-1 text-[12.5px]"
               />
-              {typeField?.kind === 'type' && (
+              {typeField && (
                 <select
                   value={row[typeField.key] || 'text'}
                   onChange={(e) => set(i, typeField.key, e.target.value)}
@@ -145,7 +150,16 @@ export function DeclarationList({ label, hint, rows, fields, onChange }: {
             </div>
             {rest.length > 0 && (
               <div className="flex items-center gap-1.5">
-                {rest.map((f) => (
+                {rest.map((f) => (f.kind === 'ref' && refs ? (
+                  <RefInput
+                    key={f.key}
+                    value={row[f.key]}
+                    onChange={(v) => set(i, f.key, v)}
+                    placeholder={f.placeholder}
+                    refs={refs}
+                    ariaLabel={`${row[primary.key] || `第 ${i + 1} 个${label}`}的来源`}
+                  />
+                ) : (
                   <Input
                     key={f.key}
                     value={row[f.key] ?? ''}
@@ -153,7 +167,7 @@ export function DeclarationList({ label, hint, rows, fields, onChange }: {
                     onChange={(e) => set(i, f.key, e.target.value)}
                     className="h-7 min-w-0 flex-1 text-[12px]"
                   />
-                ))}
+                )))}
               </div>
             )}
           </div>

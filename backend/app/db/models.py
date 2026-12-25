@@ -669,6 +669,8 @@ class RunNode(Base):
     run_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("runs.id", ondelete="CASCADE"), nullable=False, index=True)
     node_id: Mapped[str] = mapped_column(String(64), nullable=False)
     node_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    # 运行当时的节点名称（docs/15 WF-08）：没起名字或早于这一列的日志为空，页面退回显示编号
+    node_title: Mapped[str | None] = mapped_column(String(32), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     # 第几次尝试（docs/15 WF-10）：配了失败重试的节点每次尝试各留一条日志，从 1 开始；
     # 没有失败处理的节点恒为 1，与加这一列之前完全一致

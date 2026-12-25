@@ -1,36 +1,56 @@
 import { Handle, Position, type NodeProps, type NodeTypes } from '@xyflow/react'
-import type { FlowNodeType } from './palette'
+import { toneOf, type FlowNodeType } from './palette'
+import { branchSpec, isErrorBranchNode } from './edgeBranches'
+import { nameOf } from './graphModel'
 
-// 自定义节点渲染：左侧类型色图标 + 标签/摘要，左右各一个连接点（Handle）。
-// 2026-11-05 改版：图标不再铺实色圆角块（画布上一排彩色方块很吵），改成细线图标 + 类型色；
-// 节点更紧凑（横向 padding 10、纵向 8），一屏能多放两行。选中加粗边框 + 阴影，
-// 配置有误（data.configError）时红框并在摘要处写原因。
+// 自定义节点渲染：左侧类型色图标 + 名称 / 摘要，左边一个入口、右边一个出口。
+// 有分支的节点（条件 / 循环 / 审核 / 配了失败分支的动作节点）下半部分每个分支一行、各有自己的出口：
+// 从哪个出口拉线就是哪个分支，不用连完再去右侧面板选分支值（docs/15 WF-20）。
+// 2026-11-05 改版：图标不再铺实色圆角块（画布上一排彩色方块很吵），改成细线图标 + 类型色。
+// 选中加粗边框 + 阴影，配置有误（data.configError）时红框并在摘要处写原因。
+const handleStyle = (color: string) => ({ width: 9, height: 9, background: 'var(--card)', border: '1.5px solid ' + color })
+
 export function FlowNode({ data, selected }: NodeProps<FlowNodeType>) {
-  const border = data.configError ? '1.5px solid var(--danger)' : selected ? '1.5px solid ' + data.color : '1px solid var(--border)'
+  const color = toneOf(data.color)
+  const border = data.configError ? '1.5px solid var(--danger)' : selected ? '1.5px solid ' + color : '1px solid var(--border-strong)'
+  const outlets = branchSpec(data.nodeType, isErrorBranchNode({ data }))?.options
+  // 开始没有入口、结束没有出口：连接点不显示也不能拉线，但保留下来，旧图里画错的连线仍看得见、删得掉
+  const hidden = { opacity: 0, pointerEvents: 'none' as const }
   return (
     <div
+      title={data.description ? `${data.label}：${data.description}` : data.label}
       style={{
         background: 'var(--card)',
         border,
         borderRadius: 8,
         boxShadow: selected ? '0 4px 14px rgba(15,23,42,0.12)' : '0 1px 3px rgba(15,23,42,0.06)',
-        minWidth: 132,
+        width: 172, // 定宽：随内容变的话，排好的图填完配置就会叠到旁边的节点上
         cursor: 'pointer',
       }}
     >
-      <div className="flex items-center gap-2 px-2.5 py-2">
-        <span className="flex shrink-0 items-center justify-center [&>svg]:size-[15px]" style={{ color: data.color }}>{data.icon}</span>
+      <div className="relative flex items-center gap-2 px-2.5 py-2">
+        <span className="flex shrink-0 items-center justify-center [&>svg]:size-[15px]" style={{ color }}>{data.icon}</span>
         <div className="min-w-0">
-          <div className="text-[12.5px] font-medium leading-tight" style={{ color: 'var(--fg)' }}>{data.label}</div>
+          <div className="truncate text-[12.5px] font-medium leading-tight" style={{ color: 'var(--fg)' }}>{nameOf({ data })}</div>
           {(data.configError || data.detail) && (
-            <div className="mt-0.5 truncate text-[11px]" style={{ color: data.configError ? 'var(--danger)' : 'var(--fg-subtle)', maxWidth: 130 }}>
+            <div className="mt-0.5 truncate text-[11px]" style={{ color: data.configError ? 'var(--danger)' : 'var(--fg-subtle)' }}>
               {data.configError || data.detail}
             </div>
           )}
         </div>
+        <Handle type="target" position={Position.Left} isConnectable={data.nodeType !== 'start'} style={{ ...handleStyle(color), ...(data.nodeType === 'start' ? hidden : {}) }} />
+        {!outlets && <Handle type="source" position={Position.Right} isConnectable={data.nodeType !== 'end'} style={{ ...handleStyle(color), ...(data.nodeType === 'end' ? hidden : {}) }} />}
       </div>
-      <Handle type="target" position={Position.Left} style={{ width: 8, height: 8, background: 'var(--card)', border: '1.5px solid ' + data.color }} />
-      <Handle type="source" position={Position.Right} style={{ width: 8, height: 8, background: 'var(--card)', border: '1.5px solid ' + data.color }} />
+      {outlets && (
+        <div className="border-t border-border py-0.5">
+          {outlets.map((o) => (
+            <div key={o.value} className="relative flex h-[22px] items-center justify-end pl-6 pr-3 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
+              {o.outlet}
+              <Handle type="source" id={o.value} position={Position.Right} style={handleStyle(color)} />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

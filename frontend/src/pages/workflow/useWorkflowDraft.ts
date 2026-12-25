@@ -3,7 +3,8 @@ import { useEdgesState, useNodesState } from '@xyflow/react'
 import { getWorkflow, type WorkflowGraph } from '../../api'
 import { useUnsaved } from '../../store/unsaved'
 import { errorText } from '../../utils/errors'
-import { buildDetail, degreeOf, paletteOf, toGraph, type FlowEdgeType, type FlowNodeType } from './palette'
+import { fromGraph } from './graphModel'
+import { buildDetail, degreeOf, toGraph, type DetailNames, type FlowEdgeType, type FlowNodeType } from './palette'
 
 const NEW_NAME = '未命名工作流'
 
@@ -35,24 +36,21 @@ export function useWorkflowDraft(id: string | undefined) {
   // 重新加载的计数：保存遇到 409（被别人改过）后，用户选择"重新加载"就把它 +1，
   // 触发下面的加载 effect 重跑，把库里的最新草稿拉回来（放弃本地修改）。
   const [reloadKey, setReloadKey] = useState(0)
+  // 每从服务端加载完一次就 +1：撤销历史据此清空（加载不是编辑，不能撤销回空画布）
+  const [loadSeq, setLoadSeq] = useState(0)
 
   useEffect(() => {
     if (isNew) {
       baseline.current = JSON.stringify({ name: NEW_NAME, description: '', graph: toGraph([], []) })
       return
     }
-    // 后端 graph → ReactFlow 结构：节点按 type 从 PALETTE 取外观，config 挂在 data 上供配置面板回填；
-    // 摘要先留空，由下方派生摘要的 effect 在选项就绪后统一生成
     getWorkflow(Number(id)).then((wf) => {
       setName(wf.name)
       setDescription(wf.description || '')
-      const ns: FlowNodeType[] = (wf.graph?.nodes || []).map((n) => (
-        { id: n.id, type: 'flow', position: { x: n.position?.x ?? 80, y: n.position?.y ?? 80 }, data: { ...paletteOf(n.type), nodeType: n.type, config: n.config || {}, detail: '' } }
-      ))
-      // 边 label 对应后端连线的 when 字段（条件分支的值）
-      const es: FlowEdgeType[] = (wf.graph?.edges || []).map((e, i) => ({ id: 'e' + i, source: e.from, target: e.to, label: e.when || undefined }))
+      const { nodes: ns, edges: es } = fromGraph(wf.graph)
       setNodes(ns)
       setEdges(es)
+      setLoadSeq((n) => n + 1)
       baseline.current = JSON.stringify({ name: wf.name, description: wf.description || '', graph: toGraph(ns, es) })
       setPublishState({ publishedVersion: wf.published_version, hasUnpublished: wf.has_unpublished_changes, draftVersion: wf.version })
       setStamp({ updatedAt: wf.updated_at })
@@ -82,7 +80,7 @@ export function useWorkflowDraft(id: string | undefined) {
   return {
     isNew, name, setName, description, setDescription,
     nodes, setNodes, onNodesChange, edges, setEdges, onEdgesChange,
-    publishState, setPublishState, loadError, markSaved, stamp, setStamp, reload,
+    publishState, setPublishState, loadError, markSaved, stamp, setStamp, reload, loadSeq,
   }
 }
 
@@ -93,21 +91,21 @@ export function useWorkflowDraft(id: string | undefined) {
 export function useNodeDetails(
   setNodes: (update: (prev: FlowNodeType[]) => FlowNodeType[]) => void,
   edges: FlowEdgeType[],
-  lookups: { ready: boolean; agents: any[]; tools: any[] },
+  lookups: { ready: boolean; names: DetailNames },
 ) {
-  const { ready, agents, tools } = lookups
+  const { ready, names } = lookups
   useEffect(() => {
     setNodes((prev) => {
       let changed = false
       const next = prev.map((n) => {
         const byEdges = n.data.nodeType === 'parallel' || n.data.nodeType === 'join'
         if (!ready && !byEdges) return n
-        const detail = buildDetail(n.data.nodeType, n.data.config, agents, tools, degreeOf(n.id, edges))
+        const detail = buildDetail(n.data.nodeType, n.data.config, names, degreeOf(n.id, edges))
         if (detail === n.data.detail) return n
         changed = true
         return { ...n, data: { ...n.data, detail } }
       })
       return changed ? next : prev
     })
-  }, [ready, agents, tools, edges, setNodes])
+  }, [ready, names, edges, setNodes])
 }

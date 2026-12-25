@@ -24,6 +24,7 @@ from app.runtime.workflow_config import load_version_config, resolve_live_config
 from app.services import chat_turn, workflow_service
 from app.services.conversation_service import KIND_WORKFLOW, Caller
 from app.workflow.io_contract import build_initial_state, start_variables
+from app.workflow.validation import node_title
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,8 @@ def node_step(graph: dict, node_id: str, delta: dict) -> dict:
     node_type = node.get("type") or ""
     label = NODE_LABELS.get(node_type, node_type or "节点")
     detail = _node_detail(node_type, node.get("config") or {})
-    name = f"{label}·{detail}" if detail else label
+    # 画图的人起了名字就用名字（docs/15 WF-08），"查订单"比"工具·http_query_order"好懂
+    name = node_title(node) or (f"{label}·{detail}" if detail else label)
     raw = delta if isinstance(delta, str) else json.dumps(delta, ensure_ascii=False, default=str)
     return {"label": name, "preview": raw[:settings.CHAT_TOOL_RESULT_MAX_CHARS], "status": "done", "line": label}
 

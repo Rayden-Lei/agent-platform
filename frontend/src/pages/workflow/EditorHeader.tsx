@@ -29,8 +29,9 @@ interface Props {
 
 export default function EditorHeader(p: Props) {
   return (
-    <div className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5">
-      <div className="flex min-w-0 items-center gap-2">
+    // 手机上一行放不下：名称一行、按钮一行（此前按钮盖住返回与节点库入口，点不到）
+    <div className="mb-3 flex shrink-0 items-center justify-between gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-3.5 py-2.5 max-md:flex-wrap">
+      <div className="flex min-w-0 items-center gap-2 max-md:w-full">
         <Button variant="secondary" size="sm" icon={<ArrowLeft />} onClick={p.onBack}>
           {p.isMobile ? null : '返回'}
         </Button>
@@ -40,8 +41,7 @@ export default function EditorHeader(p: Props) {
           onChange={(e) => p.onNameChange(e.target.value)}
           placeholder="工作流名称"
           aria-label="工作流名称"
-          className="h-8 text-[13.5px]"
-          style={{ width: p.isMobile ? 130 : 220 }}
+          className="h-8 min-w-0 text-[13.5px] max-md:flex-1 md:w-[220px]"
         />
         {!p.isMobile && (
           <Input

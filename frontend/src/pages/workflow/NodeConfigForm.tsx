@@ -4,6 +4,8 @@ import type { OptionSource } from '../../hooks/useOptionSearch'
 import { REF_CONFIGURABLE } from './palette'
 import { ACTION_NODE_TYPES } from './edgeBranches'
 import ErrorHandlingFields from './ErrorHandlingFields'
+import RefInput, { ExpressionInput, type RefContext } from './RefInput'
+import type { VarGroup } from './variables'
 import { Choices, DeclarationList, Field, NumberInput, TextArea } from './formControls'
 
 // 节点配置表单：按节点类型渲染控件；config ↔ 表单值的双向转换也放在这里，
@@ -131,6 +133,9 @@ interface Props {
   kbs: OptionSource<any>
   // 当前选中工具的参数声明（tools.config.parameters）：有声明时按字段渲染，没有才退回 JSON 文本框
   toolParams?: any
+  // 这个节点能引用的变量，以及条件表达式里能写的变量名（variables.ts）
+  refs: RefContext
+  expressionVars: VarGroup[]
 }
 
 /** 逗号/换行分隔的白名单文本 → 数组。空项丢掉，避免 ["", ""] 这种脏数据进 config。 */
@@ -143,7 +148,7 @@ function splitHosts(text?: string): string[] {
 
 const HINT = 'text-[12px] leading-relaxed text-muted-foreground'
 
-export default function NodeConfigForm({ nodeType, values, onChange, errorField, agents, tools, kbs, toolParams }: Props) {
+export default function NodeConfigForm({ nodeType, values, onChange, errorField, agents, tools, kbs, toolParams, refs, expressionVars }: Props) {
   const bad = (f: string) => errorField === f
   const properties = (toolParams?.properties || {}) as Record<string, { type?: string; description?: string; enum?: string[] }>
   const required = new Set<string>(toolParams?.required || [])
@@ -171,15 +176,16 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
                 <div className="text-[12px] text-muted-foreground">
                   {name}{required.has(name) ? '（必填）' : ''}{prop.type && prop.type !== 'string' ? ` · ${prop.type}` : ''}
                 </div>
-                <Input
-                  value={values.argValues?.[name] ?? ''}
-                  onChange={(e) => onChange({ argValues: { ...(values.argValues || {}), [name]: e.target.value } })}
-                  placeholder={prop.description ? `${prop.description}；可写 {{start.变量名}} 引用` : '可写 {{start.变量名}} 或 {{node_id.data}} 引用上游'}
-                  className="h-8 text-[12.5px]"
+                <RefInput
+                  value={values.argValues?.[name]}
+                  onChange={(v) => onChange({ argValues: { ...(values.argValues || {}), [name]: v } })}
+                  placeholder={prop.description || '填固定值，或点右侧选变量'}
+                  refs={refs}
+                  ariaLabel={`参数 ${name}`}
                 />
               </div>
             ))}
-            <p className={`m-0 ${HINT}`}>整格写 {'{{start.变量名}}'} 表示取该变量的值；留空即不传这个参数。</p>
+            <p className={`m-0 ${HINT}`}>可以填固定值，也可以选一个变量；留空即不传这个参数。</p>
           </div>
         ) : (
           <Field label="参数(JSON,可选)" error={bad('argsStr')}>
@@ -188,7 +194,9 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
         )}
       </>)}
       {nodeType === 'condition' && (
-        <Field label="条件表达式"><Input value={values.expression ?? ''} onChange={(e) => onChange({ expression: e.target.value })} placeholder="len(input) > 5" className="h-8 text-[12.5px]" /></Field>
+        <Field label="条件表达式">
+          <ExpressionInput value={values.expression} onChange={(v) => onChange({ expression: v })} placeholder="len(output) > 5" groups={expressionVars} ariaLabel="条件表达式" />
+        </Field>
       )}
       {nodeType === 'kb_retrieval' && (<>
         <Field label="选择知识库">
@@ -221,13 +229,17 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
       </>)}
       {nodeType === 'loop' && (<>
         <Field label="循环次数"><NumberInput value={values.count} min={1} max={100} onChange={(v) => onChange({ count: v })} /></Field>
-        <Field label="循环条件(可选,优先于次数)"><Input value={values.expression ?? ''} onChange={(e) => onChange({ expression: e.target.value })} placeholder="如 len(output) < 10" className="h-8 text-[12.5px]" /></Field>
+        <Field label="循环条件(可选,优先于次数)">
+          <ExpressionInput value={values.expression} onChange={(v) => onChange({ expression: v })} placeholder="如 loop_index < 5" groups={expressionVars} ariaLabel="循环条件" />
+        </Field>
       </>)}
       {nodeType === 'human_review' && (
         <Field label="审核说明"><Input value={values.instruction ?? ''} onChange={(e) => onChange({ instruction: e.target.value })} placeholder="请人工确认后通过" className="h-8 text-[12.5px]" /></Field>
       )}
       {REF_CONFIGURABLE.includes(nodeType) && (<>
-        <Field label="输入引用(可选)"><Input value={values.input_ref ?? ''} onChange={(e) => onChange({ input_ref: e.target.value })} placeholder="留空=上游输出；如 {{input}} 或 {{node_xxx.字段}}；并行分支内不能用 {{output}}" className="h-8 text-[12.5px]" /></Field>
+        <Field label="输入(可选)">
+          <RefInput value={values.input_ref} onChange={(v) => onChange({ input_ref: v })} placeholder="留空 = 上一个节点的输出" refs={refs} ariaLabel="输入" />
+        </Field>
         <Field label="输出字段(可选)"><Input value={values.output_field ?? ''} onChange={(e) => onChange({ output_field: e.target.value })} placeholder="留空=完整输出；如 data.items" className="h-8 text-[12.5px]" /></Field>
       </>)}
       {ACTION_NODE_TYPES.includes(nodeType) && (
@@ -259,8 +271,9 @@ export default function NodeConfigForm({ nodeType, values, onChange, errorField,
           rows={values.outputs || []}
           fields={[
             { key: 'name', placeholder: '输出名，如 answer', width: '34%' },
-            { key: 'ref', placeholder: '引用，如 {{node_1}} 或 {{node_1.data}}' },
+            { key: 'ref', kind: 'ref', placeholder: '点右侧选变量' },
           ]}
+          refs={refs}
           onChange={(rows) => onChange({ outputs: rows })}
         />
       )}

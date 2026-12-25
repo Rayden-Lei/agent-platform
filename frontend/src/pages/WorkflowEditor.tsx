@@ -1,34 +1,41 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls, MiniMap, addEdge, useReactFlow } from '@xyflow/react'
-import type { Connection, XYPosition } from '@xyflow/react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls, MiniMap, useReactFlow } from '@xyflow/react'
+import type { XYPosition } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { toast } from 'sonner'
 import { useNavigate, useParams } from 'react-router-dom'
 import { testRunWorkflow } from '../api'
-import { PaletteList, paletteOf, startVariablesOf, toGraph, type FlowEdgeType, type FlowNodeType } from './workflow/palette'
+import { PaletteList, startVariablesOf, toGraph, type FlowEdgeType, type FlowNodeType } from './workflow/palette'
 import { nodeTypes } from './workflow/FlowNode'
+import CanvasToolbar from './workflow/CanvasToolbar'
 import ConfigPanel from './workflow/ConfigPanel'
-import { isErrorBranchNode, nextBranchLabel } from './workflow/edgeBranches'
+import { isErrorBranchNode } from './workflow/edgeBranches'
 import EditorHeader from './workflow/EditorHeader'
-import { DeleteNodesModal, useDeleteConfirm } from './workflow/DeleteNodesConfirm'
+import { EDGE_OPTIONS, nameOf, outletSignature, titleProblem, withOutlets } from './workflow/graphModel'
+import { describeRef, expressionGroups, variableGroups } from './workflow/variables'
+import { useCanvasEditing } from './workflow/useCanvasEditing'
+import { useCanvasShortcuts } from './workflow/useCanvasShortcuts'
+import { useGraphHistory } from './workflow/useGraphHistory'
 import { useNodeOptions } from './workflow/useNodeOptions'
 import { useNodeDetails, useWorkflowDraft } from './workflow/useWorkflowDraft'
 import { useSaveAndPublish } from './workflow/useSaveAndPublish'
 import { useChecklistPanel } from './workflow/useChecklistPanel'
 import { useNodeEditing, emptyLookups, type NodeLookups } from './workflow/useNodeEditing'
 import { reportInvalidNode } from './workflow/locate'
-import ChecklistPanel from './workflow/ChecklistPanel'
+import EditorSheets from './workflow/EditorSheets'
 import { useGuardedNavigate } from '../hooks/useGuardedNavigate'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/shadcn/sheet'
+import { useIsMobile } from '../hooks/useIsMobile'
 import Button from '../components/ui/Button'
 import ErrorState from '../components/common/ErrorState'
 import WorkflowPublishModal from '../components/workflows/WorkflowPublishModal'
 
+const DELETE_KEYS = ['Backspace', 'Delete'] // 放在组件外：每次渲染换新数组，React Flow 会反复解绑重绑按键
+
 // 工作流画布编辑器（基于 @xyflow/react）：左侧节点库拖拽或点击建节点，中间画布连线编排，
 // 右侧为节点/连线配置面板（改动即写回）；支持测试运行与保存（新建/更新）。
-// 节点库常量与序列化在 ./workflow/palette，节点外观在 ./workflow/FlowNode，配置表单在 ./workflow/NodeConfigForm，右侧面板在 ./workflow/ConfigPanel；
-// 草稿加载与未保存标记在 ./workflow/useWorkflowDraft，保存与发布在 ./workflow/useSaveAndPublish，
-// 下拉数据在 ./workflow/useNodeOptions，顶栏与删除确认各自一个文件。
+// 节点库常量与序列化在 ./workflow/palette、./workflow/graphModel，节点外观在 ./workflow/FlowNode，配置表单在 ./workflow/NodeConfigForm，
+// 右侧面板在 ./workflow/ConfigPanel；草稿加载与未保存标记在 ./workflow/useWorkflowDraft，保存与发布在 ./workflow/useSaveAndPublish，
+// 添加 / 连线 / 复制粘贴 / 自动整理在 ./workflow/useCanvasEditing，撤销重做在 ./workflow/useGraphHistory，下拉数据在 ./workflow/useNodeOptions。
 function EditorInner() {
   const navigate = useNavigate()
   const { id } = useParams()
@@ -36,7 +43,7 @@ function EditorInner() {
   const {
     isNew, name, setName, description, setDescription,
     nodes, setNodes, onNodesChange, edges, setEdges, onEdgesChange,
-    publishState, setPublishState, loadError, markSaved, stamp, setStamp, reload,
+    publishState, setPublishState, loadError, markSaved, stamp, setStamp, reload, loadSeq,
   } = useWorkflowDraft(id)
   // 算节点摘要 / 收集工具参数要用的下拉数据：由编辑器持有 ref，每渲染后写入最新值
   // （选中状态来自 useNodeEditing，用 ref 才不会形成循环依赖）
@@ -50,28 +57,19 @@ function EditorInner() {
   // （2026-11-29 前参数表单按快照取声明，换工具后仍显示上一个工具的参数，要重新点一下节点才对）
   const selectedToolName = selectedNode?.data.nodeType === 'tool' ? nodeValues.tool_name : undefined
   const options = useNodeOptions(nodes, selectedToolName)
-  const { agents, tools, kbs, agentList } = options
-  useNodeDetails(setNodes, edges, { ready: options.ready, agents: agentList, tools: tools.items })
+  const { agents, tools, kbs, names } = options
+  useNodeDetails(setNodes, edges, { ready: options.ready, names })
   // 当前选中节点绑定的工具的参数声明：工具节点按声明逐字段渲染参数（docs/17 §3）
   const selectedToolParams = tools.find(selectedToolName)?.config?.parameters
-  lookupsRef.current = { agentList, tools: tools.items, toolParams: selectedToolParams }
+  lookupsRef.current = { names, toolParams: selectedToolParams }
   // 测试运行状态：按开始节点声明填的入参 / 结果 / 请求中标记（docs/15 WF-04：不再手写 JSON 字典）
   const [testInputs, setTestInputs] = useState<Record<string, unknown>>({})
   const [testResult, setTestResult] = useState<any>(null)
   const [testing, setTesting] = useState(false)
   const [showPalette, setShowPalette] = useState(false)
-  const deletion = useDeleteConfirm()
   const canvasRef = useRef<HTMLDivElement>(null)
-  const { screenToFlowPosition, deleteElements, fitView, getNode } = useReactFlow()
-  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 768)
-
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)')
-    const onChange = () => setIsMobile(mq.matches)
-    onChange()
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [])
+  const { screenToFlowPosition, deleteElements, fitView } = useReactFlow()
+  const isMobile = useIsMobile()
 
   // 新建节点：拖放时用落点坐标；点击节点库条目不带坐标，放到当前视口中心
   // （触屏上拖不了，移动端只能点击，docs/15 WF-01）
@@ -83,30 +81,42 @@ function EditorInner() {
     const offset = (nodes.length % 5) * 24
     return { x: c.x - 75 + offset, y: c.y - 25 + offset }
   }
-  const addNode = (type: string, position?: XYPosition) => {
-    const palette = paletteOf(type)
-    if (!palette) return
-    const pos = position ?? viewportCenter()
-    setNodes((nds) => nds.concat({ id: 'node_' + Date.now(), type: 'flow', position: pos, data: { ...palette, nodeType: type, config: {}, detail: '' } }))
-  }
+  // 等新位置渲染、量完尺寸再移视口，否则按旧位置算
+  const fitAll = () => window.setTimeout(() => fitView({ maxZoom: 1.2, padding: 0.15, duration: 300 }), 50)
+  const { addNode, onConnect, copySelected, paste, duplicate, arrange } = useCanvasEditing({ nodes, edges, setNodes, setEdges, viewportCenter, selectNode, fitAll })
+  // 撤销后右侧面板跟着换成恢复后的内容；选中的节点被撤没了就收起
+  const history = useGraphHistory({
+    nodes, edges, setNodes, setEdges, loadSeq,
+    onRestore: (restored) => {
+      const current = restored.find((n) => n.id === selectedNode?.id)
+      if (current) selectNode(current)
+      else clearSelection()
+    },
+  })
   // 拖拽建节点：dragstart 时把节点类型写入 dataTransfer，drop 时把鼠标坐标换算成画布坐标作为初始位置
   const onDragStart = (event: any, type: string) => { event.dataTransfer.setData('application/reactflow', type); event.dataTransfer.effectAllowed = 'move' }
   const onDrop = (event: any) => {
     event.preventDefault()
     addNode(event.dataTransfer.getData('application/reactflow'), screenToFlowPosition({ x: event.clientX, y: event.clientY }))
   }
-  // 从节点拖线到另一节点：来源是条件 / 循环 / 审核节点、或配了失败分支的动作节点时自动填第一个还没用过的分支值（edgeBranches.ts）
-  const onConnect = useCallback((conn: Connection) => setEdges((eds) => addEdge<FlowEdgeType>(
-    { ...conn, label: nextBranchLabel(getNode(conn.source)?.data?.nodeType as string | undefined, conn.source, eds, isErrorBranchNode(getNode(conn.source))) }, eds)), [setEdges, getNode])
 
   const onNodeClick = (_: React.MouseEvent, node: FlowNodeType) => selectNode(node)
-  const onEdgeClick = (_: React.MouseEvent, edge: FlowEdgeType) => selectEdge(edge)
+  // 画布上的连线是配过出口的副本（分支名写在出口旁、线上不重复），配置面板要拿原来那条
+  const onEdgeClick = (_: React.MouseEvent, edge: FlowEdgeType) => { const own = edges.find((e) => e.id === edge.id); if (own) selectEdge(own) }
   const onPaneClick = () => clearSelection()
+  const outlets = outletSignature(nodes)
+  const canvasEdges = useMemo(() => withOutlets(edges, outlets), [edges, outlets])
 
-  // 删除后清掉指向已删元素的选中，否则右侧面板还停在已删的节点上（Backspace 删除此前就有这个问题）
+  // 删除后清掉指向已删元素的选中，否则右侧面板还停在已删的节点上（Backspace 删除此前就有这个问题）。
+  // 误删靠撤销找回（2026-12-25 起；之前没有撤销，删节点前要弹窗确认）
+  const undoRef = useRef(history.undo)
+  useEffect(() => { undoRef.current = history.undo })
   const onDeleted = ({ nodes: ns, edges: es }: { nodes: FlowNodeType[]; edges: FlowEdgeType[] }) => {
     if (selectedNode && ns.some((n) => n.id === selectedNode.id)) clearSelection()
     if (selectedEdge && es.some((e) => e.id === selectedEdge.id)) clearSelection()
+    if (ns.length) {
+      toast(ns.length === 1 ? `已删除「${nameOf(ns[0])}」` : `已删除 ${ns.length} 个节点`, { action: { label: '撤销', onClick: () => undoRef.current() } })
+    }
   }
   const deleteSelected = () => deleteElements({ nodes: selectedNode ? [{ id: selectedNode.id }] : [], edges: selectedEdge ? [{ id: selectedEdge.id }] : [] })
 
@@ -142,6 +152,12 @@ function EditorInner() {
 
   // 开始节点声明的输入变量：测试运行区按它生成输入框
   const startVariables = useMemo(() => startVariablesOf(nodes), [nodes])
+  useCanvasShortcuts({ undo: history.undo, redo: history.redo, copy: copySelected, paste, duplicate, save: onSave })
+
+  // 名称与可引用的变量要看画布的当前内容；selectedNode 是点选那一刻的快照
+  const liveNode = nodes.find((n) => n.id === selectedNode?.id)
+  const changeTitle = (title: string) => setNodes((prev) => prev.map((n) => (n.id === selectedNode?.id ? { ...n, data: { ...n.data, title: title || undefined } } : n)))
+  const refs = { groups: liveNode ? variableGroups(liveNode.id, nodes, edges) : [], describe: (value: string | undefined) => describeRef(value, nodes) }
 
   // 连线的来源节点：决定连线配置面板给哪组分支值（条件 / 循环 / 审核 / 配了失败分支的动作节点；
   // 并行与普通连线没有分支值）
@@ -154,7 +170,12 @@ function EditorInner() {
       selectedEdge={selectedEdge}
       edgeSourceType={edgeSourceType ?? undefined}
       edgeSourceErrorBranch={isErrorBranchNode(edgeSourceNode)}
-      nodeError={nodes.find((n) => n.id === selectedNode?.id)?.data.configError as string | undefined}
+      nodeTitle={liveNode?.data.title ?? ''}
+      titleProblem={liveNode && titleProblem(liveNode, nodes)}
+      onTitleChange={changeTitle}
+      refs={refs}
+      expressionVars={liveNode ? expressionGroups(nodes, liveNode.data.nodeType) : []}
+      nodeError={liveNode?.data.configError}
       nodeValues={nodeValues}
       onNodeChange={onNodeChange}
       nodeErrorField={nodeErrorField}
@@ -188,12 +209,13 @@ function EditorInner() {
   // 新建时开着它，拖进第一个节点画布会放大居中到这一个节点上
   const canvas = (
     <div ref={canvasRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border bg-[var(--bg-soft-2)]">
-      <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
-        onNodeClick={onNodeClick} onEdgeClick={onEdgeClick} onPaneClick={onPaneClick} onDrop={onDrop}
-        onBeforeDelete={deletion.confirmDelete} onDelete={onDeleted}
+      <ReactFlow nodes={nodes} edges={canvasEdges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
+        onNodeClick={onNodeClick} onEdgeClick={onEdgeClick} onPaneClick={onPaneClick} onDrop={onDrop} onDelete={onDeleted}
         onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' }} nodeTypes={nodeTypes} fitView={!isNew}
-        defaultEdgeOptions={{ style: { stroke: 'var(--border-strong)', strokeWidth: 1.5 }, markerEnd: { type: 'arrowclosed', color: 'var(--border-strong)' } }}>
+        minZoom={0.2} fitViewOptions={{ maxZoom: 1.2, padding: 0.15 }} deleteKeyCode={DELETE_KEYS} defaultEdgeOptions={EDGE_OPTIONS}>
         <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} color="var(--border)" />
+        <CanvasToolbar canUndo={history.canUndo} canRedo={history.canRedo} canDuplicate={nodes.some((n) => n.selected)}
+          onUndo={history.undo} onRedo={history.redo} onDuplicate={duplicate} onArrange={arrange} />
         <Controls />
         {!isMobile && <MiniMap pannable zoomable />}
       </ReactFlow>
@@ -241,40 +263,20 @@ function EditorInner() {
         </div>
       )}
 
-      <Sheet open={isMobile && showPalette} onOpenChange={(open) => { if (!open) setShowPalette(false) }}>
-        <SheetContent side="left" className="w-[220px] p-4">
-          <SheetHeader className="p-0"><SheetTitle className="text-[14px]">节点库</SheetTitle></SheetHeader>
-          <div className="mt-3">
-            <PaletteList onDragStart={onDragStart} onAdd={(t) => { addNode(t); setShowPalette(false) }} />
-          </div>
-        </SheetContent>
-      </Sheet>
-
-      <Sheet open={isMobile && !!(selectedNode || selectedEdge)} onOpenChange={(open) => { if (!open) clearSelection() }}>
-        <SheetContent side="bottom" className="h-[75%] p-4">
-          <SheetHeader className="p-0">
-            <SheetTitle className="text-[14px]">{selectedNode ? '节点配置 · ' + selectedNode.data.label : selectedEdge ? '连线配置' : '配置'}</SheetTitle>
-          </SheetHeader>
-          <div className="mt-3 overflow-auto">{configContent}</div>
-        </SheetContent>
-      </Sheet>
-
-      <Sheet open={checklistOpen} onOpenChange={setChecklistOpen}>
-        <SheetContent side="right" className="w-[380px] p-4">
-          <SheetHeader className="p-0">
-            <SheetTitle className="text-[14px]">检查清单</SheetTitle>
-          </SheetHeader>
-          <div className="mt-3 min-h-0 flex-1 overflow-auto">
-            <ChecklistPanel
-              errors={checklist.errors}
-              warnings={checklist.warnings}
-              error={checklist.error}
-              loading={checklist.loading}
-              onLocate={locateNode}
-            />
-          </div>
-        </SheetContent>
-      </Sheet>
+      <EditorSheets
+        isMobile={isMobile}
+        showPalette={showPalette}
+        onClosePalette={() => setShowPalette(false)}
+        onDragStart={onDragStart}
+        onAdd={(t) => addNode(t)}
+        configTitle={liveNode ? nameOf(liveNode) : selectedEdge ? '连线配置' : null}
+        config={configContent}
+        onCloseConfig={clearSelection}
+        checklistOpen={checklistOpen}
+        onChecklistOpenChange={setChecklistOpen}
+        checklist={{ errors: checklist.errors, warnings: checklist.warnings, error: checklist.error, loading: checklist.loading }}
+        onLocate={locateNode}
+      />
 
       <WorkflowPublishModal
         target={showPublish ? {
@@ -283,8 +285,6 @@ function EditorInner() {
         onClose={() => setShowPublish(false)}
         onPublish={onPublish}
       />
-
-      <DeleteNodesModal pending={deletion.pending} onSettle={deletion.settle} />
     </div>
   )
 }

@@ -6,7 +6,7 @@ import { errorText } from '../../utils/errors'
 import type { FlowNodeType } from './palette'
 
 // 节点配置面板下拉的数据源：智能体 / 工具 / 知识库各取第一页（100 条），超过一页时下拉改服务端按名称搜（docs/09 第 3 节）。
-// ready 表示三者第一页都已返回（失败也算，避免摘要一直不出）；agentList 是拿到过的全部智能体，给节点摘要查名称用。
+// ready 表示三者第一页都已返回（失败也算，避免摘要一直不出）；names 是拿到过的全部智能体与知识库，给节点摘要查名称用。
 //
 // 画布上已有节点引用的对象可能不在第一页里，不补的话摘要显示"未选择智能体"、下拉显示成一个 #id：
 // - 智能体 / 知识库：按 ids 一次补取（每类一次请求，不逐个查）；只在 remote 时补 —— 不 remote 说明第一页就是全部，
@@ -51,6 +51,6 @@ export function useNodeOptions(nodes: FlowNodeType[], selectedToolName?: string)
       .catch((e) => toast.error(errorText(e, '加载工具参数声明失败')))
   }, [selectedToolName, toolsRemote, findTool, rememberTools])
 
-  const agentList = useMemo(() => [...agents.known.values()], [agents.known])
-  return { ready, agents, tools, kbs, agentList }
+  const names = useMemo(() => ({ agents: [...agents.known.values()], kbs: [...kbs.known.values()] }), [agents.known, kbs.known])
+  return { ready, agents, tools, kbs, names }
 }

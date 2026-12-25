@@ -63,7 +63,7 @@ export default function ErrorHandlingFields({ nodeType, values, onChange, errorF
       )}
       <p className={`m-0 ${HINT}`}>
         只有超时、连接失败与上游 5xx 会重试（按间隔逐次重试）；业务错误、代码报错不重试。
-        {onError === 'branch' && ' 失败分支用连线面板的「失败分支（error）」画；并行分支内的节点不支持。'}
+        {onError === 'branch' && ' 节点右侧会多出「成功」「失败」两个出口，从「失败」拉线到失败时要走的节点；并行分支内的节点不支持。'}
       </p>
     </div>
   )

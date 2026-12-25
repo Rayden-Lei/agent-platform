@@ -39,6 +39,7 @@ export interface RunRow {
 export interface RunNodeRow {
   id: number
   node_id: string
+  node_title: string | null // 运行当时的节点名称；没起名字或 2026-12-25 之前的日志为空
   node_type: string
   status: string
   attempt: number // 第几次尝试：配了失败重试的节点每次尝试各一条日志，从 1 开始

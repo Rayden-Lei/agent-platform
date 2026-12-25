@@ -5,6 +5,7 @@ import operator
 import warnings
 from collections import defaultdict
 from collections.abc import Hashable
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Annotated, Any, Callable, TypedDict
 
@@ -39,7 +40,9 @@ from app.workflow import cancel, error_policy
 from app.workflow.checkpointer import new_saver
 from app.workflow.io_contract import end_outputs
 from app.workflow.safe_eval import ConditionSyntaxError, evaluate
-from app.workflow.validation import BRANCH_VALUES, branch_predecessors, edge_branch, join_predecessors, validate_graph
+from app.workflow.validation import (
+    BRANCH_VALUES, branch_predecessors, edge_branch, join_predecessors, node_label, node_title, validate_graph,
+)
 
 # 工具循环与对话执行器（services/chat_runner）用同一个 create_react_agent；它在 LangGraph 1.x 标了弃用，
 # 迁到 langchain.agents.create_agent 要两处一起改，届时再去掉这条（与 chat_runner 同一条过滤）
@@ -153,7 +156,12 @@ def _require_str(config: dict, key: str) -> str:
     return value
 
 
-def _guarded(run_id: int | None, fn: Callable) -> Callable:
+# 正在执行的节点叫什么：_guarded 在进入节点前写入，_start_node 落节点日志时读。
+# 走 contextvars 而不是给十几个节点工厂各加一个参数：名称只有写日志用得到，与 error_policy 的尝试序号同一写法
+_node_title_var: ContextVar[str | None] = ContextVar("wf_node_title", default=None)
+
+
+def _guarded(run_id: int | None, fn: Callable, title: str | None = None) -> Callable:
     """节点执行前查一次取消标记（docs/15 WF-05）：命中直接抛 RunCancelled，不写任何节点日志。
 
     包装放在**节点函数之外**，而不是塞进 _start_node：节点函数都是
@@ -163,7 +171,11 @@ def _guarded(run_id: int | None, fn: Callable) -> Callable:
     """
     def run(state: WorkflowState) -> dict:
         cancel.raise_if_cancelled(run_id)
-        return fn(state)
+        token = _node_title_var.set(title)
+        try:
+            return fn(state)
+        finally:
+            _node_title_var.reset(token)
     return run
 
 
@@ -193,7 +205,7 @@ def _start_node(run_id: int | None, node_id: str, node_type: str, input_data: An
     db = SessionLocal()
     try:
         rn = RunNode(
-            run_id=run_id, node_id=node_id, node_type=node_type, status="running",
+            run_id=run_id, node_id=node_id, node_type=node_type, node_title=_node_title_var.get(), status="running",
             attempt=error_policy.current_attempt(),
             input=_log_payload(input_data),
             started_at=datetime.now(timezone.utc),
@@ -928,7 +940,7 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
     # 改成"成功 / 失败"两路的条件边（失败分支 when=error）
     policies: dict[str, error_policy.ErrorPolicy] = {}
     for n in nodes:
-        policy = error_policy.parse_error_handling(n.get("type"), n.get("config") or {}, n["id"])
+        policy = error_policy.parse_error_handling(n.get("type"), n.get("config") or {}, node_label(n))
         if policy is not None:
             policies[n["id"]] = policy
     branch_ids = {nid for nid, policy in policies.items() if policy.on_error == "branch"}
@@ -963,7 +975,7 @@ def build_workflow(graph_data: dict, run_id: int | None = None, role: str | None
                 node_fn, policy=policy, node_type=ntype, node_id=nid, run_id=run_id,
                 mark_exception=_mark_node_exception)
         # 每个节点都套一层取消检查（WF-05）：命中后不再写节点日志、不再往下跑。
-        g.add_node(nid, _guarded(run_id, node_fn))
+        g.add_node(nid, _guarded(run_id, node_fn, node_title(n)))
 
     for e in edges:
         src, dst = e.get("from"), e.get("to")

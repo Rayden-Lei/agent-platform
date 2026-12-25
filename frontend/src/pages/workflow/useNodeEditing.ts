@@ -1,6 +1,6 @@
 import { useState, type RefObject } from 'react'
-import type { AgentRow, ToolParameters, ToolRow } from '../../api'
-import { buildDetail, degreeOf, type FlowEdgeType, type FlowNodeType } from './palette'
+import type { ToolParameters } from '../../api'
+import { buildDetail, degreeOf, type DetailNames, type FlowEdgeType, type FlowNodeType } from './palette'
 import { collectNodeConfig, configToFormValues, type NodeFormValues } from './NodeConfigForm'
 
 // 编辑器的"选中 + 节点配置编辑"逻辑：从 WorkflowEditor 拆出（主文件有 300 行上限）。
@@ -11,8 +11,7 @@ import { collectNodeConfig, configToFormValues, type NodeFormValues } from './No
 // 工具的参数声明依赖"当前选中的工具"，而选中状态又来自本 hook —— 存在循环依赖，
 // 所以由编辑器持有这个 ref 并在每次渲染后写入最新值，本 hook 只读不算。
 export interface NodeLookups {
-  agentList: AgentRow[]
-  tools: ToolRow[]
+  names: DetailNames
   toolParams: ToolParameters | undefined
 }
 
@@ -57,7 +56,7 @@ export function useNodeEditing({ edges, setNodes, setEdges, lookupsRef }: Args) 
     const next = { ...nodeValues, ...patch }
     setNodeValues(next)
     const nid = selectedNode.id
-    const { agentList, tools, toolParams } = lookupsRef.current
+    const { names, toolParams } = lookupsRef.current
     const collected = collectNodeConfig(selectedNode.data.nodeType, next, selectedNode.data.nodeType === 'tool' ? toolParams : undefined)
     if ('error' in collected) {
       setNodeErrorField(collected.field)
@@ -65,7 +64,7 @@ export function useNodeEditing({ edges, setNodes, setEdges, lookupsRef }: Args) 
       return
     }
     setNodeErrorField(null)
-    const detail = buildDetail(selectedNode.data.nodeType, collected.config, agentList, tools, degreeOf(nid, edges))
+    const detail = buildDetail(selectedNode.data.nodeType, collected.config, names, degreeOf(nid, edges))
     setNodes((nds) => nds.map((n) => (n.id === nid ? { ...n, data: { ...n.data, config: collected.config, detail, configError: undefined, errorField: undefined, formDraft: undefined } } : n)))
   }
 
@@ -82,4 +81,4 @@ export function useNodeEditing({ edges, setNodes, setEdges, lookupsRef }: Args) 
 }
 
 // 编辑器持有的 lookups ref 的初始值（编辑器在每次渲染后写入最新值）
-export const emptyLookups: NodeLookups = { agentList: [], tools: [], toolParams: undefined }
+export const emptyLookups: NodeLookups = { names: { agents: [], kbs: [] }, toolParams: undefined }

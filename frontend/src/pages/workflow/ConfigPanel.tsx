@@ -2,8 +2,12 @@ import { Play, Trash2 } from 'lucide-react'
 import Notice from '../../components/common/Notice'
 import { Label } from '@/components/shadcn/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
+import { Input } from '@/components/shadcn/input'
 import NodeConfigForm, { type NodeFormValues } from './NodeConfigForm'
 import { branchSpec } from './edgeBranches'
+import { NODE_TITLE_MAX } from './graphModel'
+import type { RefContext } from './RefInput'
+import type { VarGroup } from './variables'
 import VariableFormFields from '../../components/workflows/VariableFormFields'
 import type { WorkflowVariableDecl } from '../../api'
 import type { OptionSource } from '../../hooks/useOptionSearch'
@@ -18,6 +22,11 @@ interface Props {
   edgeSourceType?: string
   // 来源节点配了"失败时走失败分支"（on_error=branch）：连线面板给成功 / 失败两路分支值
   edgeSourceErrorBranch?: boolean
+  nodeTitle: string
+  titleProblem?: string // 与别的节点重名
+  onTitleChange: (title: string) => void
+  refs: RefContext
+  expressionVars: VarGroup[]
   nodeError?: string // 当前节点表单校验不过的原因（不写回节点、保存会被拦）
   nodeValues: NodeFormValues
   onNodeChange: (patch: Partial<NodeFormValues>) => void
@@ -52,6 +61,20 @@ export default function ConfigPanel(p: Props) {
         {p.selectedNode ? (
           <>
             <div className={TITLE}>节点配置 · {p.selectedNode.data.label}</div>
+            {/* 名称用在画布、变量列表、检查清单与运行记录里；清空就退回显示类型名 */}
+            <div className="mb-3 flex flex-col gap-1.5">
+              <Label htmlFor="node-title" className="text-[12.5px]">名称</Label>
+              <Input
+                id="node-title"
+                value={p.nodeTitle}
+                maxLength={NODE_TITLE_MAX}
+                placeholder={p.selectedNode.data.label}
+                aria-invalid={!!p.titleProblem}
+                onChange={(e) => p.onTitleChange(e.target.value)}
+                className="h-8 text-[12.5px]"
+              />
+              {p.titleProblem && <p className="m-0 text-[11.5px] text-destructive">{p.titleProblem}，保存会被拦下</p>}
+            </div>
             <NodeConfigForm
               nodeType={p.selectedNode.data.nodeType}
               values={p.nodeValues}
@@ -61,6 +84,8 @@ export default function ConfigPanel(p: Props) {
               tools={p.tools}
               kbs={p.kbs}
               toolParams={p.toolParams}
+              refs={p.refs}
+              expressionVars={p.expressionVars}
             />
             {p.nodeError && (
               <div className="mt-2">

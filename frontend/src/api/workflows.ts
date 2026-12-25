@@ -2,7 +2,8 @@ import { batchAction, del, get, post, put, type Page, type PageQuery } from './c
 import type { RunRow } from './runs'
 
 // ===== 工作流（docs/04 4.9，含测试运行、人工审核恢复、发布版本 FR-075）=====
-export interface WorkflowGraph { nodes: Array<{ id: string; type: string; config: Record<string, unknown>; position?: { x: number; y: number } }>; edges: Array<{ from: string; to: string; when?: string }> }
+// title 是用户给节点起的名字（docs/15 WF-08）：图内不重名、≤32 字，没起名字时不带这个键
+export interface WorkflowGraph { nodes: Array<{ id: string; type: string; title?: string; config: Record<string, unknown>; position?: { x: number; y: number } }>; edges: Array<{ from: string; to: string; when?: string }> }
 export interface WorkflowRow {
   id: number
   name: string

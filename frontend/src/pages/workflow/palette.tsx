@@ -19,6 +19,7 @@ export interface PaletteItem {
 // 表单校验不过时把原因与表单原文也挂在这里（画布上标红，保存与测试运行被拦下）。
 export interface FlowNodeData extends Record<string, unknown> {
   nodeType: string
+  title?: string // 用户起的名字（docs/15 WF-08），图内不重名；存量图没有，界面退回显示 label
   config: Record<string, any>
   detail: string
   label?: string
@@ -56,6 +57,9 @@ export const PALETTE: PaletteItem[] = [
 
 export const paletteOf = (type: string) => PALETTE.find((p) => p.type === type)
 
+// 类型色按浅色底挑的，直接用在深色主题上会糊成一团；掺一点正文色，浅底变深、深底变亮，两边都看得清
+export const toneOf = (color?: string) => (color ? `color-mix(in oklab, ${color} 72%, var(--fg))` : 'var(--fg-muted)')
+
 // 支持 input_ref / output_field 通用配置的节点类型；join 只有 output_field，parallel / start / end 无配置
 export const REF_CONFIGURABLE = ['agent', 'tool', 'kb_retrieval', 'code', 'http', 'human_review', 'loop', 'condition']
 
@@ -63,21 +67,19 @@ export interface NodeDegree { inbound: number; outbound: number }
 
 // 生成节点摘要文案：根据节点类型与已保存的 config 提炼一行说明（如智能体名/URL/循环次数），
 // 让画布上不开配置面板也能看出每个节点在干什么；并行 / 汇聚的摘要来自连线数量
-// tools 形参保留：调用方按同一签名传参（agent 摘要用 agents 查名，工具摘要直接读 config.tool_name）
-export function buildDetail(nodeType: string, config: any, agents: any[], _tools: any[], degree?: NodeDegree): string {
-  if (nodeType === 'agent') {
-    if (!config.agent_id) return '未选择智能体'
-    // 选了但查不到名称（已删除，或不在已加载的选项里）：显示编号，别说成"未选择"
-    const a = agents.find((x: any) => x.id === config.agent_id)
-    return a ? a.name : `智能体 #${config.agent_id}`
-  }
+// 智能体与知识库按编号查名称；选了但查不到（已删除，或不在已加载的选项里）显示编号，别说成"未选择"
+export interface DetailNames { agents: { id: number; name: string }[]; kbs: { id: number; name: string }[] }
+const named = (rows: { id: number; name: string }[], id: number, what: string) => rows.find((r) => r.id === id)?.name ?? `${what} #${id}`
+
+export function buildDetail(nodeType: string, config: any, names: DetailNames, degree?: NodeDegree): string {
+  if (nodeType === 'agent') return config.agent_id ? named(names.agents, config.agent_id, '智能体') : '未选择智能体'
   if (nodeType === 'tool') return config.tool_name || '未选择工具'
   if (nodeType === 'condition') return config.expression || '未设表达式'
-  if (nodeType === 'kb_retrieval') return config.kb_id ? '知识库检索' : '未选择知识库'
-  if (nodeType === 'code') return '代码执行'
+  if (nodeType === 'kb_retrieval') return config.kb_id ? named(names.kbs, config.kb_id, '知识库') : '未选择知识库'
+  if (nodeType === 'code') return String(config.code || '').split('\n').find((line) => line.trim())?.trim() || '未填写代码'
   if (nodeType === 'http') return config.url || '未配置URL'
   if (nodeType === 'loop') return config.expression ? '条件循环' : '循环 ' + (config.count || 1) + ' 次'
-  if (nodeType === 'human_review') return config.instruction || '人工审核'
+  if (nodeType === 'human_review') return config.instruction || ''
   if (nodeType === 'parallel') return (degree?.outbound || 0) + ' 条分支'
   if (nodeType === 'join') return (degree?.inbound || 0) + ' 条入边'
   return ''
@@ -90,7 +92,7 @@ export function degreeOf(nodeId: string, edges: FlowEdgeType[]): NodeDegree {
 // 把画布序列化成与保存 / 测试运行一致的 graph；边的 label 即后端的 when（并行出边没有 when）
 export function toGraph(nodes: FlowNodeType[], edges: FlowEdgeType[]): WorkflowGraph {
   return {
-    nodes: nodes.map((n) => ({ id: n.id, type: n.data.nodeType, config: n.data.config, position: n.position })),
+    nodes: nodes.map((n) => ({ id: n.id, type: n.data.nodeType, title: n.data.title?.trim() || undefined, config: n.data.config, position: n.position })),
     edges: edges.map((e) => ({ from: e.source, to: e.target, when: typeof e.label === 'string' ? e.label || undefined : undefined })),
   }
 }
@@ -130,7 +132,7 @@ export function PaletteList({ onDragStart, onAdd }: { onDragStart: (event: DragE
           className="flex cursor-grab items-center gap-2 rounded-md px-2 py-[5px] text-[12.5px] transition-colors hover:bg-accent active:cursor-grabbing"
           style={{ color: 'var(--fg-muted)' }}
         >
-          <span className="flex size-[15px] shrink-0 items-center justify-center [&>svg]:size-[14px]" style={{ color: p.color }}>{p.icon}</span>
+          <span className="flex size-[15px] shrink-0 items-center justify-center [&>svg]:size-[14px]" style={{ color: toneOf(p.color) }}>{p.icon}</span>
           <span className="truncate">{p.label}</span>
         </div>
       ))}
