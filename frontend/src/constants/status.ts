@@ -78,6 +78,7 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
     update_access: { label: '改访问权限', color: 'volcano' },
     delete: { label: '删除', color: 'red' },
     upload: { label: '上传', color: 'blue' },
+    import: { label: '导入', color: 'blue' },
     reprocess: { label: '重新解析', color: 'orange' },
     // 按用户在导入向导里配的分段规则处理待处理文档（docs/15 KB-05）
     process: { label: '设置分段并处理', color: 'orange' },

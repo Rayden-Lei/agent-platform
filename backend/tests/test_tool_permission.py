@@ -8,7 +8,7 @@ import pytest
 
 from app.core.exceptions import BizError
 from app.db.models import Tool
-from app.services.tool_service import _check_allowed_hosts
+from app.services.tool_service import check_allowed_hosts
 from app.tools.executor import execute_tool
 from app.tools.permission import ToolCallContext, check
 
@@ -84,13 +84,13 @@ def test_denied_call_does_not_reach_network():
 
 
 def test_allowlist_shape_validation():
-    _check_allowed_hosts({"allowed_hosts": ["api.example.com"]}, "http")  # 正常不抛
-    _check_allowed_hosts({}, "http")
+    check_allowed_hosts({"allowed_hosts": ["api.example.com"]}, "http")  # 正常不抛
+    check_allowed_hosts({}, "http")
     with pytest.raises(BizError):
-        _check_allowed_hosts({"allowed_hosts": ["https://api.example.com"]}, "http")
+        check_allowed_hosts({"allowed_hosts": ["https://api.example.com"]}, "http")
     with pytest.raises(BizError):
-        _check_allowed_hosts({"allowed_hosts": ["api.example.com:8080"]}, "http")
+        check_allowed_hosts({"allowed_hosts": ["api.example.com:8080"]}, "http")
     with pytest.raises(BizError):
-        _check_allowed_hosts({"allowed_hosts": ["api.example.com"]}, "builtin")
+        check_allowed_hosts({"allowed_hosts": ["api.example.com"]}, "builtin")
     with pytest.raises(BizError):
-        _check_allowed_hosts({"allowed_hosts": [f"h{i}.example.com" for i in range(21)]}, "http")
+        check_allowed_hosts({"allowed_hosts": [f"h{i}.example.com" for i in range(21)]}, "http")

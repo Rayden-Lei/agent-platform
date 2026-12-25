@@ -7,36 +7,34 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/shadcn/textarea'
 import Drawer from '../ui/Drawer'
 import Button from '../ui/Button'
-import { createTool, updateTool, type ToolAuthType, type ToolConfig, type ToolConfigField, type ToolInput, type ToolRow } from '../../api'
+import { createTool, updateTool, type ToolConfig, type ToolConfigField, type ToolInput, type ToolRow } from '../../api'
 import { statusOptions } from '../../constants/status'
-import ToolParamsEditor, { rowsFromSchema, schemaFromRows, type ParamRow } from './ToolParamsEditor'
+import ToolAuthFields, { authError, authFrom, authPayload, EMPTY_AUTH, type AuthValues } from './ToolAuthFields'
+import ToolGroupInput from './ToolGroupInput'
+import ToolParamsEditor from './ToolParamsEditor'
+import { configFromRows, rowsFromConfig, type ParamRow } from './toolParams'
 import { errorText } from '../../utils/errors'
 
 // 工具新增 / 编辑：HTTP 工具的方法 / 地址 / 请求头结构化录入，参数声明用表格；builtin 类型 config 恒为空对象。
 // 凭据走"鉴权"区（docs/15 RS-06）：加密托管、保存后任何地方都不回显；编辑时留空表示沿用，勾选"清除"才删除。
 // 字段多、HTTP 工具还要展开一整段请求配置 → 用抽屉（整高、正文滚动、按钮常驻），不用弹窗。
-interface Props { open: boolean; editing: ToolRow | null; onClose: () => void; onSaved: () => void }
-interface FormValues {
+interface Props { open: boolean; editing: ToolRow | null; groups: string[]; onClose: () => void; onSaved: () => void }
+interface FormValues extends AuthValues {
   name: string; description: string; type: 'builtin' | 'http'; timeout: number; method: string; url: string; headersStr: string; params: ParamRow[]
-  allowedHosts: string
-  authType: ToolAuthType; authLocation: 'header' | 'query'; authName: string; secret: string; clearSecret: boolean
+  allowedHosts: string; groupName: string
   // 内置工具自己的配置（config_fields 声明的那些）。secret 类的值不进这里——
   // 它走上面统一的 secret/clearSecret 通道，加密后存 tools.secret_enc
   configValues: Record<string, string | number>
 }
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
-const AUTH_TYPES = [
-  { value: 'none', label: '不需要' }, { value: 'bearer', label: 'Bearer Token（Authorization 头）' },
-  { value: 'api_key', label: 'API Key（自定义请求头或查询参数）' }, { value: 'basic', label: 'Basic（用户名:密码）' },
-]
 const EMPTY: FormValues = {
   // 内置工具平台已登记好，手动新增的几乎都是 HTTP
-  name: '', description: '', type: 'http', timeout: 30, method: 'POST', url: '', headersStr: '', params: [], allowedHosts: '',
-  authType: 'none', authLocation: 'header', authName: '', secret: '', clearSecret: false,
+  name: '', description: '', type: 'http', timeout: 30, method: 'POST', url: '', headersStr: '', params: [], allowedHosts: '', groupName: '',
+  ...EMPTY_AUTH,
   configValues: {},
 }
 
-export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
+export default function ToolForm({ open, editing, groups, onClose, onSaved }: Props) {
   const [values, setValues] = useState<FormValues>(EMPTY)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -49,7 +47,7 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
     if (!open) return
     setError(null)
     if (!editing) { setValues(EMPTY); return }
-    const { parameters, url, method, headers, allowed_hosts, config_fields, ...restConfig } = editing.config || {}
+    const { url, method, headers, allowed_hosts, config_fields, ...restConfig } = editing.config || {}
     // 内置工具的配置项：按声明取值（声明里的 default 兜底）；secret 类不取当前值（读不回来）
     const configValues: Record<string, string | number> = {}
     for (const f of config_fields || []) {
@@ -63,11 +61,9 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
       name: editing.name, description: editing.description,
       type: editing.type === 'mcp' ? 'http' : editing.type, timeout: editing.timeout, method: (method || 'POST').toUpperCase(),
       url: url ?? '', headersStr: headers && Object.keys(headers).length ? JSON.stringify(headers, null, 2) : '',
-      params: rowsFromSchema(parameters), allowedHosts: (allowed_hosts || []).join('\n'),
+      params: rowsFromConfig(editing.config), allowedHosts: (allowed_hosts || []).join('\n'), groupName: editing.group_name ?? '',
       // 内置工具的凭据单独管理（存 secret_enc），不占"鉴权"区，否则会被当成 HTTP 工具的鉴权配置
-      authType: (config_fields || []).some((f) => f.kind === 'secret') ? 'none' : (editing.auth?.type ?? 'none'),
-      authLocation: editing.auth?.location === 'query' ? 'query' : 'header',
-      authName: editing.auth?.name ?? '', secret: '', clearSecret: false,
+      ...((config_fields || []).some((f) => f.kind === 'secret') ? EMPTY_AUTH : authFrom(editing.auth)),
       configValues,
     })
   }, [open, editing])
@@ -82,9 +78,7 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
     if (!v.url.trim()) return '请输入请求地址'
     if (!/^https?:\/\/\S+$/i.test(v.url.trim())) return '请输入合法的 URL'
     if (!v.allowedHosts.trim()) return 'HTTP 工具必须填写目标地址白名单'
-    if (v.authType === 'api_key' && !v.authName.trim()) return '请填写参数名'
-    if (v.authType !== 'none' && !hasSecret && !v.secret.trim()) return '请填写凭据'
-    return null
+    return authError(v, hasSecret)
   }
 
   const onSubmit = async () => {
@@ -98,11 +92,11 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
         if (typeof headers !== 'object' || Array.isArray(headers)) { setError('请求头必须是 JSON 对象'); return }
       }
       // 保留 config 里前端不认识的键（后端扩展字段），只覆盖结构化录入的几项
-      const { parameters: _p, url: _u, method: _m, headers: _h, allowed_hosts: _a, ...rest } = editing?.config || {}
+      const { parameters: _p, degraded_params: _d, url: _u, method: _m, headers: _h, allowed_hosts: _a, ...rest } = editing?.config || {}
       // 白名单每行一个主机名（也接受逗号）。清空时删掉这个键而不是写空数组：接口上两者都表示"不限制"，
       // 但缺失更干净，也避免以后收紧语义时把"用户明确清空"和"从没配过"混成同一种状态（docs/16 P3a 过渡期）
       const hosts = (values.allowedHosts || '').split(/[\n,]/).map((h) => h.trim()).filter(Boolean)
-      config = { ...rest, method: values.method, url: values.url, headers, parameters: schemaFromRows(values.params || []), ...(hosts.length ? { allowed_hosts: hosts } : {}) }
+      config = { ...rest, method: values.method, url: values.url, headers, ...configFromRows(values.params), ...(hosts.length ? { allowed_hosts: hosts } : {}) }
     }
     if (values.type === 'builtin' && fields.length) {
       // 内置工具的配置写回 config：只覆盖声明里列出的键，保留后端其它字段；
@@ -123,12 +117,12 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
       config = prev as ToolConfig
     }
     const authType = values.type === 'http' ? values.authType : 'none'
-    const auth = authType === 'api_key' ? { type: authType, location: values.authLocation, name: values.authName } : { type: authType }
+    const auth = authPayload({ ...values, authType })
     // 内置工具的密钥（如 web_search 的 API Key）也存 secret_enc，但不经"鉴权"区：
     // auth 恒为 none，secret 只在该工具有 secret 类配置项时才发送
     const builtinSecret = hasBuiltinSecret && values.secret ? { secret: values.secret } : {}
     const payload: ToolInput = {
-      name: values.name, description: values.description, type: values.type, config, timeout: values.timeout, auth,
+      name: values.name, description: values.description, type: values.type, config, timeout: values.timeout, auth, group_name: values.groupName.trim() || null,
       ...(authType !== 'none' && values.secret ? { secret: values.secret } : {}),
       ...builtinSecret,
       clear_secret: hasBuiltinSecret ? !!values.clearSecret : (authType === 'none' || !!values.clearSecret),
@@ -173,8 +167,9 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
           <Textarea id="tool-desc" rows={2} value={values.description} onChange={(e) => set('description', e.target.value)} placeholder="模型据此判断何时调用，写清用途与输入输出" className="resize-y text-[13px]" />
         </div>
 
-        <div className="flex gap-3">
-          <div className="flex flex-1 flex-col gap-1.5">
+        <div className="flex flex-wrap gap-3">
+          <ToolGroupInput value={values.groupName} groups={groups} onChange={(v) => set('groupName', v)} />
+          <div className="flex min-w-[140px] flex-1 flex-col gap-1.5">
             <Label htmlFor="tool-type">类型</Label>
             <Select value={values.type} disabled={!!editing} onValueChange={(v) => set('type', v as 'builtin' | 'http')}>
               <SelectTrigger id="tool-type" className="w-full"><SelectValue /></SelectTrigger>
@@ -274,83 +269,16 @@ export default function ToolForm({ open, editing, onClose, onSaved }: Props) {
               <p className="m-0 text-[12px] text-muted-foreground">只放非敏感的请求头；Authorization、Token、Key 这类凭据在下方鉴权里配置（写进这里保存会被拒绝）</p>
             </div>
 
-            <ToolAuthFields
-              values={values}
-              set={set}
-              hasSecret={hasSecret}
-            />
+            <ToolAuthFields values={values} onChange={(patch) => setValues((s) => ({ ...s, ...patch }))} hasSecret={hasSecret} />
 
             <div className="flex flex-col gap-1.5">
               <Label>参数声明（模型按此以结构化参数调用）</Label>
+              <p className="m-0 text-[12px] text-muted-foreground">位置选「自动放置」时，GET 放查询参数，其他方法放请求体；路径参数要在请求地址里写成 {'{名字}'}</p>
               <ToolParamsEditor value={values.params} onChange={(rows) => set('params', rows)} />
             </div>
           </>
         )}
       </div>
     </Drawer>
-  )
-}
-
-// 鉴权区：api_key 要选位置与参数名；凭据用密码框，已配置时留空表示沿用（服务端同样校验：选了方式却没有凭据 400）
-function ToolAuthFields({ values, set, hasSecret }: {
-  values: FormValues
-  set: <K extends keyof FormValues>(key: K, v: FormValues[K]) => void
-  hasSecret: boolean
-}) {
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border px-3 py-3">
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="tool-auth-type">鉴权</Label>
-        <Select value={values.authType} onValueChange={(v) => set('authType', v as ToolAuthType)}>
-          <SelectTrigger id="tool-auth-type" className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {AUTH_TYPES.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      </div>
-
-      {values.authType !== 'none' && (
-        <>
-          {values.authType === 'api_key' && (
-            <div className="flex gap-3">
-              <div className="flex w-[140px] flex-col gap-1.5">
-                <Label htmlFor="tool-auth-location">位置</Label>
-                <Select value={values.authLocation} onValueChange={(v) => set('authLocation', v as 'header' | 'query')}>
-                  <SelectTrigger id="tool-auth-location" className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="header">请求头</SelectItem>
-                    <SelectItem value="query">查询参数</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex flex-1 flex-col gap-1.5">
-                <Label htmlFor="tool-auth-name">参数名</Label>
-                <Input id="tool-auth-name" value={values.authName} onChange={(e) => set('authName', e.target.value)} placeholder="X-API-Key" />
-              </div>
-            </div>
-          )}
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="tool-secret">凭据</Label>
-            <Input
-              id="tool-secret"
-              type="password"
-              autoComplete="new-password"
-              value={values.secret}
-              onChange={(e) => set('secret', e.target.value)}
-              placeholder={hasSecret ? '已配置，留空不修改' : values.authType === 'basic' ? '用户名:密码' : '粘贴 Token / Key'}
-            />
-            <p className="m-0 text-[12px] text-muted-foreground">加密保存，之后任何页面与接口都不回显；调用时按上面的方式带上</p>
-          </div>
-
-          {hasSecret && (
-            <div className="flex items-center gap-2">
-              <Checkbox id="tool-clear-secret" checked={values.clearSecret} onCheckedChange={(v) => set('clearSecret', v === true)} />
-              <Label htmlFor="tool-clear-secret" className="text-[13px] font-normal">清除已保存的凭据</Label>
-            </div>
-          )}
-        </>
-      )}
-    </div>
   )
 }

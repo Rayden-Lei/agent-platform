@@ -47,7 +47,7 @@ function RecentCalls({ tool, onOpen }: { tool: ToolRow; onOpen: () => void }) {
 // 工具列表列定义：名称打开抽屉，描述在名称下面；未声明参数的 HTTP 工具模型只能空参调用，标黄提醒。
 export function buildToolColumns({ canManage, onOpen, onOpenCalls, onToggle, onTest, onEdit, onDelete }: Options): DataColumn<ToolRow>[] {
   return [
-    { key: 'name', header: '名称', sortable: true, primary: true, minWidth: 260, cell: (r) => <NameCell name={r.name} onOpen={() => onOpen(r)} description={r.description} /> },
+    { key: 'name', header: '名称', sortable: true, primary: true, minWidth: 260, cell: (r) => <NameCell name={r.name} onOpen={() => onOpen(r)} description={r.description} after={r.group_name && <Badge title={`分组：${r.group_name}`}>{r.group_name}</Badge>} /> },
     {
       key: 'type', header: '类型', width: 180, sortable: true,
       cell: (r) => (

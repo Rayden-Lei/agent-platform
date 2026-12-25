@@ -1,6 +1,7 @@
+import { useMemo } from 'react'
 import { toast } from 'sonner'
 import { Copy } from 'lucide-react'
-import { getTool, type ToolProperty, type ToolRow } from '../../api'
+import { getTool, type ToolRow } from '../../api'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import Button from '../ui/Button'
 import Badge from '../ui/Badge'
@@ -9,7 +10,7 @@ import ErrorState from '../common/ErrorState'
 import ResourceLink from '../common/ResourceLink'
 import StatusTag from '../common/StatusTag'
 import TimeCell from '../common/TimeCell'
-import { TYPE_OPTIONS } from './ToolParamsEditor'
+import { LOCATION_LABEL, PARAM_TYPE_LABEL, rowsFromConfig } from './toolParams'
 
 // 工具抽屉的「详情」页签：请求配置、鉴权（只显示方式与是否已配置，凭据不回显）、参数声明表、绑定它的智能体。
 // 请求头里已不允许放凭据（保存时 422），所以直接显示值
@@ -28,8 +29,7 @@ function authText(tool: ToolRow) {
 
 export default function ToolInfo({ tool }: { tool: ToolRow }) {
   const detail = useAsyncData(() => getTool(tool.id), [tool.id], { errorText: '加载工具详情失败' })
-  const params = tool.config?.parameters
-  const rows = Object.entries(params?.properties || {}).map(([name, p]: [string, ToolProperty]) => ({ name, ...p, required: (params?.required || []).includes(name) }))
+  const rows = useMemo(() => rowsFromConfig(tool.config), [tool.config])
   const headerNames = Object.keys(tool.config?.headers || {})
   const copyUrl = (url: string) => navigator.clipboard?.writeText(url).then(() => toast.success('已复制'))
 
@@ -38,6 +38,7 @@ export default function ToolInfo({ tool }: { tool: ToolRow }) {
       <InfoList>
         <InfoItem label="类型"><StatusTag domain="toolType" value={tool.type} /></InfoItem>
         <InfoItem label="状态"><StatusTag domain="enabled" value={tool.is_enabled} /></InfoItem>
+        {tool.group_name && <InfoItem label="分组" wide>{tool.group_name}</InfoItem>}
         <InfoItem label="描述" wide>{tool.description}</InfoItem>
         {tool.type === 'mcp' && (
           <>
@@ -105,20 +106,26 @@ export default function ToolInfo({ tool }: { tool: ToolRow }) {
                 <thead className="bg-secondary">
                   <tr>
                     <th className="w-[160px] px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">参数</th>
-                    <th className="w-[90px] px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">类型</th>
+                    <th className="w-[100px] px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">类型与位置</th>
                     <th className="px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">说明</th>
                     <th className="w-[200px] px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">枚举</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((r) => (
-                    <tr key={r.name} className="border-t border-border">
-                      <td className="px-2 py-1.5">{r.name}{r.required && <span className="text-destructive"> *</span>}</td>
-                      <td className="px-2 py-1.5">{TYPE_OPTIONS.find((o) => o.value === r.type)?.label ?? r.type}</td>
+                    <tr key={r.key} className="border-t border-border align-top">
+                      <td className="px-2 py-1.5 break-all">
+                        {r.name}{r.required && <span className="text-destructive"> *</span>}
+                        {r.remoteName && <span className="block text-[12px] text-muted-foreground">发送为 {r.remoteName}</span>}
+                      </td>
+                      <td className="px-2 py-1.5">
+                        {PARAM_TYPE_LABEL[r.type]}
+                        {r.location && <span className="block text-[12px] text-muted-foreground">{LOCATION_LABEL[r.location]}</span>}
+                      </td>
                       <td className="px-2 py-1.5">{r.description || '-'}</td>
                       <td className="px-2 py-1.5">
-                        {r.enum?.length
-                          ? <span className="flex flex-wrap gap-1">{r.enum.map((x) => <Badge key={x}>{x}</Badge>)}</span>
+                        {r.enumText
+                          ? <span className="flex flex-wrap gap-1">{r.enumText.split(',').map((x) => <Badge key={x}>{x}</Badge>)}</span>
                           : '-'}
                       </td>
                     </tr>

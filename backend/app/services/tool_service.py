@@ -1,3 +1,4 @@
+from sqlalchemy import func, or_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -18,7 +19,7 @@ SORTABLE = {"id": Tool.id, "name": Tool.name, "type": Tool.type, "timeout": Tool
 # 请求头键名含这些词就当作凭据（docs/15 RS-06）：凭据要走鉴权配置加密托管，不能放在会原样回传的 config.headers 里
 SECRET_HEADER_MARKERS = ("authorization", "cookie", "token", "key", "secret")
 # 进审计"改了哪些字段"的对比项；凭据单独记"已更换 / 已清除"，不进对比
-_AUDITED_FIELDS = ("name", "description", "type", "config", "timeout", "auth")
+_AUDITED_FIELDS = ("name", "description", "type", "config", "timeout", "auth", "group_name")
 
 
 def secret_header_keys(headers: dict | None) -> list[str]:
@@ -65,6 +66,7 @@ def _to_dict(t: Tool, agents_count: int = 0, creator: str | None = None, server_
         "config": _config_out(t), "timeout": t.timeout, "is_enabled": t.is_enabled, "agents_count": agents_count,
         "auth": _auth_out(t), "created_by": t.created_by, "created_by_username": creator,
         "mcp_server_id": t.mcp_server_id, "remote_name": t.remote_name, "mcp_server_name": server_name,
+        "group_name": t.group_name,
         "updated_at": t.updated_at.isoformat() if t.updated_at else None,
     }
 
@@ -106,9 +108,14 @@ def _check_auth(data, has_secret_after: bool) -> None:
         if kind != "none":
             raise BizError(400, "MCP 工具的地址与凭据在「MCP 连接器」里配置，工具本身不需要鉴权方式")
         return
+    check_http_auth(kind, has_secret_after, data.secret)
+
+
+def check_http_auth(kind: str, has_secret_after: bool, secret: str | None) -> None:
+    """HTTP 工具的鉴权方式与凭据要么都有、要么都没有。表单保存与导入接口文档共用。"""
     if kind != "none" and not has_secret_after:
         raise BizError(400, f"鉴权方式为 {kind}，请填写凭据")
-    if kind == "none" and data.secret:
+    if kind == "none" and secret:
         raise BizError(400, "没有选择鉴权方式，凭据不会被使用；请先选择鉴权方式")
 
 
@@ -133,7 +140,7 @@ def ensure_builtin_tools(db: Session) -> int:
 MAX_ALLOWED_HOSTS = 20
 
 
-def _check_allowed_hosts(config: dict | None, tool_type: str) -> None:
+def check_allowed_hosts(config: dict | None, tool_type: str) -> None:
     """allowed_hosts 只对 HTTP 工具生效（docs/16 P3a）：存主机名，不带协议、端口与路径，执行时按域名后缀匹配。
     不填或空数组表示过渡期的"放行但每次留日志"，见 tools/permission.check。"""
     hosts = (config or {}).get("allowed_hosts")
@@ -175,12 +182,21 @@ def _agents_count_by_tool(db: Session, tool_ids: set[int]) -> dict[int, int]:
     return counts
 
 
-def list_tools(db: Session, params: PageParams, q: str | None = None, tool_type: str | None = None, is_enabled: bool | None = None, sort: SortParams | None = None) -> dict:
-    """分页列出工具：q 名称模糊，可按类型、启用状态过滤，白名单排序；附引用它的智能体数，
+def list_groups(db: Session) -> list[dict]:
+    """用过的工具分组与各自的工具数，按名字排序。分组没有单独的表，删光组里的工具它就自然消失。"""
+    rows = db.query(Tool.group_name, func.count(Tool.id)).filter(Tool.group_name.isnot(None)).group_by(Tool.group_name).order_by(Tool.group_name).all()
+    return [{"name": name, "count": count} for name, count in rows]
+
+
+def list_tools(db: Session, params: PageParams, q: str | None = None, tool_type: str | None = None, is_enabled: bool | None = None,
+               sort: SortParams | None = None, group_name: str | None = None) -> dict:
+    """分页列出工具：q 在名称与描述里模糊找，可按类型、启用状态、分组过滤，白名单排序；附引用它的智能体数，
     以及近 7 天的调用数与其中没成功的次数（失败 + 被拒绝，docs/15 RS-09）。"""
     query = db.query(Tool)
     if q:
-        query = query.filter(Tool.name.ilike(f"%{q}%"))
+        query = query.filter(or_(Tool.name.ilike(f"%{q}%"), Tool.description.ilike(f"%{q}%")))
+    if group_name:
+        query = query.filter(Tool.group_name == group_name)
     if tool_type:
         query = query.filter(Tool.type == tool_type)
     if is_enabled is not None:
@@ -220,10 +236,11 @@ def create_tool(db: Session, data, user: User) -> dict:
     """新建工具（type 决定执行方式，config 为各类型工具的参数配置）。凭据加密后存 secret_enc；写审计 create。"""
     _check_auth(data, bool(data.secret))
     _check_builtin_name(data)
-    _check_allowed_hosts(data.config, data.type)
+    check_allowed_hosts(data.config, data.type)
     _check_name_taken(db, data.name)
     t = Tool(name=data.name, description=data.description, type=data.type, config=data.config, timeout=data.timeout,
-             auth=data.auth.stored(), secret_enc=encrypt_secret(data.secret) if data.secret else None, created_by=user.id)
+             auth=data.auth.stored(), secret_enc=encrypt_secret(data.secret) if data.secret else None,
+             group_name=data.group_name, created_by=user.id)
     db.add(t)
     db.commit()
     db.refresh(t)
@@ -260,7 +277,7 @@ def update_tool(db: Session, tool_id: int, data, user: User) -> dict:
         raise BizError(400, "MCP 工具由「MCP 连接器」同步生成，不能在这里编辑；改地址与凭据请改服务器，更新参数请重新同步")
     had_secret = bool(t.secret_enc)
     _check_auth(data, bool(data.secret) or (had_secret and not data.clear_secret))
-    _check_allowed_hosts(data.config, data.type)
+    check_allowed_hosts(data.config, data.type)
     if data.name != t.name or data.type != t.type:
         _check_builtin_name(data)
     if data.name != t.name:
@@ -272,6 +289,7 @@ def update_tool(db: Session, tool_id: int, data, user: User) -> dict:
     t.config = data.config
     t.timeout = data.timeout
     t.auth = data.auth.stored()
+    t.group_name = data.group_name
     secret_change = None
     if data.secret:
         t.secret_enc, secret_change = encrypt_secret(data.secret), "已更换"

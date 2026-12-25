@@ -8,6 +8,8 @@ python-jose[cryptography]
 bcrypt
 python-multipart
 httpx
+# 读接口文档（docs/15 RS-07）。此前靠 uvicorn[standard] 间接带进来，自己用了就要自己声明
+PyYAML==6.0.3
 psycopg2-binary
 pgvector
 cryptography

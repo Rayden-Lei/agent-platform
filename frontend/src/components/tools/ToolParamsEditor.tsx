@@ -3,133 +3,81 @@ import { Checkbox } from '@/components/shadcn/checkbox'
 import { Input } from '@/components/shadcn/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/shadcn/select'
 import Button from '../ui/Button'
-import type { ToolParameters, ToolPropertyType } from '../../api'
+import type { ToolParamLocation } from '../../api'
+import { emptyRow, LOCATION_LABEL, PARAM_TYPE_LABEL, type ParamRow, type ParamRowType } from './toolParams'
 
-// HTTP 工具参数声明编辑器（FR-030）：以表格编辑 config.parameters（docs/03 4.2 的 JSON Schema 子集）。
-// 表格行是编辑态（enum 用逗号分隔文本），对外通过 rowsFromSchema / schemaFromRows 与 schema 互转；
-// 合法性由后端 422 兜底，这里只做"名称非空"这类体验性提示。
-// 表格是页内小表，用原生 table（同 VariablesEditor），不引分页表格组件。
+// HTTP 工具参数声明编辑器（FR-030）：编辑 config.parameters（docs/03 4.2 的 JSON Schema 子集）。
+// 每个参数两行：第一行是名称、类型、位置、必填，第二行是说明、枚举、对方接口里的名字。
+// 一行放八列在抽屉里每列都太窄，手机上更没法填。合法性由后端 422 兜底，这里只做"名称非空"这类提示。
 
-export interface ParamRow {
-  key: number
-  name: string
-  type: ToolPropertyType
-  required: boolean
-  description: string
-  enumText: string
-}
-
-export const TYPE_OPTIONS: { value: ToolPropertyType; label: string }[] = [
-  { value: 'string', label: '字符串' },
-  { value: 'number', label: '数值' },
-  { value: 'integer', label: '整数' },
-  { value: 'boolean', label: '布尔' },
-]
-
-let nextKey = 1
-
-export function rowsFromSchema(schema?: ToolParameters | null): ParamRow[] {
-  if (!schema?.properties) return []
-  const required = new Set(schema.required || [])
-  return Object.entries(schema.properties).map(([name, prop]) => ({
-    key: nextKey++,
-    name,
-    type: prop.type,
-    required: required.has(name),
-    description: prop.description || '',
-    enumText: (prop.enum || []).join(','),
-  }))
-}
-
-export function schemaFromRows(rows: ParamRow[]): ToolParameters {
-  const properties: ToolParameters['properties'] = {}
-  const required: string[] = []
-  for (const row of rows) {
-    const name = row.name.trim()
-    if (!name) continue // 空行直接忽略，不当成错误
-    const enumValues = row.type === 'string' ? row.enumText.split(',').map((s) => s.trim()).filter(Boolean) : []
-    properties[name] = { type: row.type, description: row.description.trim(), ...(enumValues.length ? { enum: enumValues } : {}) }
-    if (row.required) required.push(name)
-  }
-  return { type: 'object', properties, required }
-}
+// 下拉里表示"自动"的哨兵值：Radix Select 不允许空字符串作为 value
+const AUTO = 'auto'
+const MAX_PARAMS = 20
 
 interface Props {
-  value?: ParamRow[]
-  onChange?: (rows: ParamRow[]) => void
+  value: ParamRow[]
+  onChange: (rows: ParamRow[]) => void
 }
 
-export default function ToolParamsEditor({ value = [], onChange }: Props) {
-  const update = (key: number, patch: Partial<ParamRow>) => onChange?.(value.map((r) => (r.key === key ? { ...r, ...patch } : r)))
-  const remove = (key: number) => onChange?.(value.filter((r) => r.key !== key))
-  const add = () => onChange?.([...value, { key: nextKey++, name: '', type: 'string', required: false, description: '', enumText: '' }])
+export default function ToolParamsEditor({ value, onChange }: Props) {
+  const update = (key: number, patch: Partial<ParamRow>) => onChange(value.map((r) => (r.key === key ? { ...r, ...patch } : r)))
 
   return (
     <div className="flex flex-col gap-2">
       <div className="overflow-hidden rounded-lg border border-border">
-        <table className="w-full border-collapse text-[13px]">
-          <thead className="bg-secondary">
-            <tr>
-              <th className="w-[140px] px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">名称</th>
-              <th className="w-[104px] px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">类型</th>
-              <th className="w-[56px] px-2 py-1.5 text-center text-[12px] font-medium text-muted-foreground">必填</th>
-              <th className="px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">描述</th>
-              <th className="w-[150px] px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground">枚举值</th>
-              <th className="w-[40px]" />
-            </tr>
-          </thead>
-          <tbody>
-            {value.length === 0 && (
-              <tr>
-                <td colSpan={6} className="px-2 py-4 text-center text-[12.5px] text-muted-foreground">
-                  未声明参数：模型只能以空参数调用该工具
-                </td>
-              </tr>
-            )}
-            {value.map((r) => (
-              <tr key={r.key} className="border-t border-border">
-                <td className="px-2 py-1.5">
-                  <Input
-                    value={r.name}
-                    placeholder="如 city"
-                    aria-invalid={!r.name.trim()}
-                    className="h-7 text-[12.5px] aria-invalid:border-destructive"
-                    onChange={(e) => update(r.key, { name: e.target.value })}
-                  />
-                </td>
-                <td className="px-2 py-1.5">
-                  <Select
-                    // 改成非字符串类型时清掉枚举值：后端不接受非 string 的 enum
-                    value={r.type}
-                    onValueChange={(v) => update(r.key, { type: v as ToolPropertyType, enumText: v === 'string' ? r.enumText : '' })}
-                  >
-                    <SelectTrigger size="sm" className="w-full text-[12.5px]"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {TYPE_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </td>
-                <td className="px-2 py-1.5 text-center">
-                  <Checkbox checked={r.required} onCheckedChange={(v) => update(r.key, { required: v === true })} />
-                </td>
-                <td className="px-2 py-1.5">
-                  <Input value={r.description} placeholder="给模型看的参数含义" className="h-7 text-[12.5px]" onChange={(e) => update(r.key, { description: e.target.value })} />
-                </td>
-                <td className="px-2 py-1.5">
-                  <Input value={r.enumText} disabled={r.type !== 'string'} placeholder="逗号分隔，仅字符串" className="h-7 text-[12.5px]" onChange={(e) => update(r.key, { enumText: e.target.value })} />
-                </td>
-                <td className="px-1 py-1.5">
-                  <Button size="sm" variant="ghost" aria-label="删除该参数" onClick={() => remove(r.key)}>
-                    <Trash2 className="size-3.5 text-destructive" />
-                  </Button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {value.length === 0 && (
+          <p className="m-0 px-3 py-4 text-center text-[12.5px] text-muted-foreground">未声明参数：模型只能以空参数调用该工具</p>
+        )}
+        {value.map((r, i) => (
+          <ParamItem key={r.key} row={r} first={i === 0} onChange={(patch) => update(r.key, patch)} onRemove={() => onChange(value.filter((x) => x.key !== r.key))} />
+        ))}
       </div>
       <div>
-        <Button size="sm" variant="secondary" icon={<Plus />} disabled={value.length >= 20} onClick={add}>添加参数</Button>
+        <Button size="sm" variant="secondary" icon={<Plus />} disabled={value.length >= MAX_PARAMS} onClick={() => onChange([...value, emptyRow()])}>添加参数</Button>
+      </div>
+    </div>
+  )
+}
+
+function ParamItem({ row, first, onChange, onRemove }: { row: ParamRow; first: boolean; onChange: (patch: Partial<ParamRow>) => void; onRemove: () => void }) {
+  const field = 'h-8 text-[12.5px]'
+  return (
+    <div className={`flex flex-col gap-2 px-3 py-2.5 ${first ? '' : 'border-t border-border'}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          value={row.name} aria-label="参数名" placeholder="参数名，如 city" aria-invalid={!row.name.trim()}
+          className={`${field} min-w-[150px] flex-1 font-mono aria-invalid:border-destructive`}
+          onChange={(e) => onChange({ name: e.target.value })}
+        />
+        {/* 改成非字符串类型时清掉枚举值：后端不接受非 string 的 enum */}
+        <Select value={row.type} onValueChange={(v) => onChange({ type: v as ParamRowType, enumText: v === 'string' ? row.enumText : '' })}>
+          <SelectTrigger size="sm" className="w-[116px] text-[12.5px]" aria-label="类型"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {Object.entries(PARAM_TYPE_LABEL).map(([v, label]) => <SelectItem key={v} value={v}>{label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {/* 路径参数一定是必填：地址里的占位符没有值就发不出去 */}
+        <Select value={row.location || AUTO} onValueChange={(v) => onChange({ location: v === AUTO ? '' : v as ToolParamLocation, ...(v === 'path' ? { required: true } : {}) })}>
+          <SelectTrigger size="sm" className="w-[124px] text-[12.5px]" aria-label="位置"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUTO}>自动放置</SelectItem>
+            {Object.entries(LOCATION_LABEL).map(([v, label]) => <SelectItem key={v} value={v}>{label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <label className="flex h-8 items-center gap-1.5 text-[12.5px] text-muted-foreground">
+          <Checkbox checked={row.required} disabled={row.location === 'path'} onCheckedChange={(v) => onChange({ required: v === true })} />
+          必填
+        </label>
+        <Button size="sm" variant="ghost" aria-label="删除该参数" onClick={onRemove}><Trash2 className="size-3.5 text-destructive" /></Button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Input value={row.description} aria-label="说明" placeholder="给模型看的参数含义" className={`${field} min-w-[200px] flex-[2]`} onChange={(e) => onChange({ description: e.target.value })} />
+        {row.type === 'string' && (
+          <Input value={row.enumText} aria-label="枚举值" placeholder="可选值，逗号分隔" className={`${field} min-w-[130px] flex-1`} onChange={(e) => onChange({ enumText: e.target.value })} />
+        )}
+        {row.location !== 'whole_body' && (
+          <Input value={row.remoteName} aria-label="对方接口里的名字" placeholder="对方接口里的名字，默认相同" className={`${field} min-w-[130px] flex-1`} onChange={(e) => onChange({ remoteName: e.target.value })} />
+        )}
       </div>
     </div>
   )

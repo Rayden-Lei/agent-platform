@@ -26,7 +26,7 @@ from app.db.models import McpServer, Tool, User
 from app.db.session import rows_to_dict
 from app.mcp import client
 from app.services.tool_service import secret_header_keys
-from app.tools.schema import MAX_PROPERTIES, PROPERTY_NAME_RE, ToolParameters
+from app.tools.schema import MAX_PROPERTIES, ToolParameters, param_name_error, restore_degraded
 
 logger = logging.getLogger(__name__)
 
@@ -273,8 +273,8 @@ def _to_tool_parameters(schema: dict) -> tuple[dict, list[str], list[str]]:
         if len(properties) >= MAX_PROPERTIES:
             notes.append(f"参数超过 {MAX_PROPERTIES} 个，多余的已忽略")
             break
-        if not PROPERTY_NAME_RE.match(str(name)):
-            notes.append(f"参数名 {name!r} 不合法（需匹配 ^[A-Za-z_][A-Za-z0-9_]*$），已忽略")
+        if reason := param_name_error(str(name)):
+            notes.append(f"{reason}（已忽略）")
             continue
         if not isinstance(raw, dict):
             continue
@@ -466,27 +466,7 @@ def build_call_args(tool: Tool, arguments: dict) -> dict:
     normalized, error = validate_args(parameters, arguments)
     if error:
         raise ValueError(f"参数校验失败：{error}")
-    return _restore_degraded(tool, normalized)
-
-
-def _restore_degraded(tool: Tool, args: dict) -> dict:
-    """把降级成字符串的参数按 JSON 解析回原结构。解析失败保留原样并记日志（让远端去判错）。"""
-    import json
-
-    degraded = [n for n in ((tool.config or {}).get("degraded_params") or []) if n in args]
-    if not degraded:
-        return args
-    out = dict(args)
-    for name in degraded:
-        value = out[name]
-        if not isinstance(value, str):
-            continue
-        try:
-            out[name] = json.loads(value)
-        except json.JSONDecodeError:
-            # 不是 JSON 就原样发：远端可能本来就要一个普通字符串
-            logger.info("MCP 工具 %s 的参数 %s 不是合法 JSON，按原样转发", tool.name, name)
-    return out
+    return restore_degraded(tool, normalized)
 
 
 def enable_tools(db: Session, server_id: int, enabled: bool, user: User) -> dict:

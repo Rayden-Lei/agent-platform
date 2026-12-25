@@ -207,6 +207,8 @@ class Tool(Base):
     # （否则会破坏已有智能体的 tool_ids 引用），由服务层在删除时统一停用。
     mcp_server_id: Mapped[int | None] = mapped_column(BigInteger)
     remote_name: Mapped[str | None] = mapped_column(String(128))
+    # 分组（docs/15 RS-07）：导入接口文档时默认取文档标题，也能在工具表单里手填；空表示未分组
+    group_name: Mapped[str | None] = mapped_column(String(64))
     created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

@@ -15,7 +15,9 @@ from app.db.models import Tool
 from app.services.middleware import ToolPermissionMiddleware, run_acting
 from app.tools import call_log
 from app.tools.builtin import BUILTIN_TOOLS, BuiltinTool
+from app.tools.http_request import build_request
 from app.tools.permission import ToolCallContext
+from app.tools.schema import parse_parameters, restore_degraded
 
 # 单次工具返回的字符上限：一条结果会进模型上下文并落库，不设限时对方返回几十 MB
 # 就能把这轮对话和数据库一起撑爆（内置 http_request 早就有 max_bytes，这里补齐）
@@ -101,7 +103,7 @@ async def execute_builtin(name: str, args: dict, tool: Tool | None = None) -> di
 async def _execute_http(tool: Tool, args: dict) -> dict:
     """按工具配置调用外部 HTTP 接口。**不做闸门判定**——调用方必须是 execute_tool（已过中间件）。
 
-    - method=GET：参数走 query；其他方法：参数作为 JSON body
+    - 参数按声明里的位置放进路径 / 查询参数 / 请求头 / 请求体；没写位置的，GET 走 query，其他方法作为 JSON body
     - 响应优先按 JSON 解析返回；非 JSON（纯文本/HTML）按 {"result": 文本} 返回
     - 网络/HTTP 错误不抛出，返回 {"error": ...} 并记日志，交由上层（工作流/Agent）继续处理
     """
@@ -116,16 +118,21 @@ async def _execute_http(tool: Tool, args: dict) -> dict:
     except BizError:
         logger.warning("HTTP 工具凭据无法解密 tool=%s auth=%s", tool.name, (tool.auth or {}).get("type"))
         return {"error": "工具凭据无法解密（加密密钥可能已更换），请在工具页重新填写凭据"}
-    headers = {**(cfg.get("headers") or {}), **auth_headers}
+    try:
+        parts = build_request(method, url, parse_parameters(cfg), restore_degraded(tool, args))
+    except ValueError as e:  # 参数值不能用在地址里，或库里的声明不合法（ValidationError 也是 ValueError）
+        logger.warning("HTTP 工具请求拼装失败 tool=%s：%s", tool.name, e)
+        return {"error": f"参数无法用于请求：{e}"}
+    headers = _merge_headers(cfg.get("headers") or {}, parts.headers, auth_headers)
     try:
         # trust_env 按目标地址算：管理员可以把工具指向 127.0.0.1 上的内网服务，
         # 而 macOS 上系统代理（Clash）即使没有 proxy 环境变量也会被 httpx 读到，
         # 那种调用会被代理拦成 502（表现为"目标服务挂了"，但地址完全正确）。
         async with http_util.async_client(url, timeout) as client:
-            if method == "GET":
-                resp = await client.get(url, params={**args, **auth_params}, headers=headers)
-            else:
-                resp = await client.request(method, url, params=auth_params or None, json=args, headers=headers)
+            body_kwargs = {"json": parts.body} if parts.has_body else {}
+            # 自己并查询参数，不用 params=：httpx 收到 params 会把地址里自带的那些（?v=1）整个换掉（2026-12-25 前就是这么丢的）
+            target = httpx.URL(parts.url).copy_merge_params({**parts.query, **auth_params})
+            resp = await client.request(method, target, headers=headers, **body_kwargs)
             resp.raise_for_status()
             # 返回体上限：一条工具结果会进模型上下文与落库，不设限时对方返回几十 MB 就能
             # 把这轮对话和数据库一起撑爆。超限按字符截断并明确告知模型"还有更多"。
@@ -222,6 +229,15 @@ def _auth_parts(tool: Tool) -> tuple[dict, dict, str | None]:
     if auth.get("location") == "query":
         return {}, {auth.get("name") or "api_key": secret}, secret
     return {auth.get("name") or "X-API-Key": secret}, {}, secret
+
+
+def _merge_headers(*layers: dict) -> dict:
+    """合并请求头，后面的盖掉前面的。请求头不分大小写，按原样合并会让同一个头以两种写法各发一份。"""
+    merged: dict = {}
+    for layer in layers:
+        names = {str(k).lower() for k in layer}
+        merged = {k: v for k, v in merged.items() if str(k).lower() not in names} | layer
+    return merged
 
 
 def _scrub(text: str, secret: str | None) -> str:
