@@ -1,7 +1,9 @@
+import asyncio
 import base64
 import inspect
 import json
 import logging
+from collections.abc import Callable
 from urllib.parse import quote
 
 import httpx
@@ -11,6 +13,7 @@ from app.core.exceptions import BizError
 from app.core.security import decrypt_secret
 from app.db.models import Tool
 from app.services.middleware import ToolPermissionMiddleware, run_acting
+from app.tools import call_log
 from app.tools.builtin import BUILTIN_TOOLS, BuiltinTool
 from app.tools.permission import ToolCallContext
 
@@ -33,9 +36,19 @@ async def execute_tool(tool: Tool, arguments: dict, ctx: ToolCallContext | None 
     - 其他（http）：按 tool.config 调用外部 HTTP 接口
     返回统一 dict（{"result": ...} 或 {"error": ...}），调用方不感知底层差异；本函数为 async。
     ctx 是调用来源与留痕信息；不传时按未知来源处理（白名单判定照走）。
+    每次调用（含被闸门拒绝、中途取消的）都在 tool_calls 留一行（docs/15 RS-09）。
     """
     call = ctx or ToolCallContext(tool=tool, source="unknown")
-    return await run_acting([ToolPermissionMiddleware()], call, lambda: _dispatch(tool, arguments))
+    recorder = call_log.CallRecorder(call, arguments, _scrubber(tool))
+    try:
+        result = await run_acting([ToolPermissionMiddleware()], call, lambda: _dispatch(tool, arguments))
+    except BaseException as e:
+        # 用户中途停止对话时这里收到的是取消信号，不能再等写库，交给线程池自己写完
+        reason = "调用被中断" if isinstance(e, asyncio.CancelledError) else f"{type(e).__name__}: {e}"
+        asyncio.get_running_loop().run_in_executor(None, call_log.save, recorder.abort(reason))
+        raise
+    await asyncio.to_thread(call_log.save, recorder.finish(result))
+    return result
 
 
 async def _dispatch(tool: Tool, arguments: dict) -> dict:
@@ -216,3 +229,16 @@ def _scrub(text: str, secret: str | None) -> str:
     if not secret:
         return text
     return text.replace(secret, "***").replace(quote(secret, safe=""), "***")
+
+
+def _scrubber(tool: Tool) -> Callable[[str], str]:
+    """给留痕用的打码函数：换掉这个工具的凭据，连同 Basic 鉴权实际发出去的 base64 写法。
+    凭据解不开时原样返回 —— 那种工具发不出请求，结果里也就不会有凭据。"""
+    if not tool.secret_enc:
+        return lambda text: text
+    try:
+        secret = decrypt_secret(tool.secret_enc)
+    except BizError:
+        return lambda text: text
+    encoded = base64.b64encode(secret.encode("utf-8")).decode("ascii")
+    return lambda text: _scrub(_scrub(text, secret), encoded)

@@ -47,6 +47,9 @@ export interface ToolRow {
   created_by: number | null
   created_by_username: string | null
   updated_at: string | null
+  /** 近 7 天调用数与其中没成功的次数（失败 + 被拦截），不计测试与调试；只有列表接口带 */
+  calls_7d?: number
+  calls_7d_failed?: number
 }
 // secret 不传 = 沿用已有凭据；clear_secret 为真清除
 export type ToolInput = Pick<ToolRow, 'name' | 'description' | 'type' | 'config' | 'timeout'> & { auth: ToolAuth; secret?: string; clear_secret?: boolean }
@@ -59,5 +62,23 @@ export const updateTool = (id: number, data: ToolInput) => put<ToolRow>(`/tools/
 export const deleteTool = (id: number) => del(`/tools/${id}`)
 export const toggleTool = (id: number) => post<{ id: number; is_enabled: boolean }>(`/tools/${id}/toggle`)
 export const batchTools = (ids: number[], action: 'enable' | 'disable' | 'delete') => batchAction('/tools', ids, action)
+// 工具调用记录（docs/15 RS-09）：参数、结果、错误各截到约 2000 字且已打码。
+// content_hidden 为真表示没有权限看这次对话的内容（D-14），此时三项都是 null
+export interface ToolCallRow {
+  id: number
+  tool_id: number | null
+  tool_name: string
+  source: 'chat' | 'api_key' | 'share' | 'debug' | 'workflow' | 'schedule' | 'admin_test'
+  run_id: number | null
+  agent_id: number | null
+  status: 'success' | 'failed' | 'denied'
+  arguments: string | null
+  result: string | null
+  error: string | null
+  duration_ms: number
+  started_at: string
+  content_hidden: boolean
+}
+export const listToolCalls = (params?: PageQuery) => get<Page<ToolCallRow>>('/tool-calls', params)
 // HTTP 工具的 args 先按参数声明校验，不合法 400 "参数校验失败：..." 且不发起调用
 export const testTool = (id: number, data: { args: Record<string, unknown> }) => post<{ code: number; message: string; data: { result: unknown } }>(`/tools/${id}/test`, data)

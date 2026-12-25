@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     DATA_RETENTION_ENABLED: bool = True
     # 调用日志是排查依据，留久一点；审计日志要满足合规追溯，也更久
     LLM_LOG_RETENTION_DAYS: int = 30
+    # 工具调用记录单行只有几 KB，留满一个季度，看得出工具是不是越来越慢、越来越容易失败
+    TOOL_CALL_RETENTION_DAYS: int = 90
     AUDIT_LOG_RETENTION_DAYS: int = 180
     # 卡住运行的处置阈值（docs/15 OP-10）：超过这么多分钟仍是 running 的运行视为"卡住"
     # （进程被杀后没收尾的幽灵记录），允许人工置为 failed 并回收检查点。

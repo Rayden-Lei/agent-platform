@@ -7,6 +7,7 @@ from app.core.pagination import PageParams, SortParams, apply_sort, paginate
 from app.core.security import encrypt_secret
 from app.db.session import rows_to_dict
 from app.db.models import Agent, AgentVersion, Tool, User
+from app.services import tool_call_service
 from app.tools.builtin import BUILTIN_TOOLS
 from app.tools.tool_config import TOOL_CONFIG_FIELDS
 from app.tools.executor import execute_tool
@@ -175,7 +176,8 @@ def _agents_count_by_tool(db: Session, tool_ids: set[int]) -> dict[int, int]:
 
 
 def list_tools(db: Session, params: PageParams, q: str | None = None, tool_type: str | None = None, is_enabled: bool | None = None, sort: SortParams | None = None) -> dict:
-    """分页列出工具：q 名称模糊，可按类型、启用状态过滤，白名单排序；附引用它的智能体数。"""
+    """分页列出工具：q 名称模糊，可按类型、启用状态过滤，白名单排序；附引用它的智能体数，
+    以及近 7 天的调用数与其中没成功的次数（失败 + 被拒绝，docs/15 RS-09）。"""
     query = db.query(Tool)
     if q:
         query = query.filter(Tool.name.ilike(f"%{q}%"))
@@ -187,11 +189,14 @@ def list_tools(db: Session, params: PageParams, q: str | None = None, tool_type:
     counts = _agents_count_by_tool(db, {t.id for t in page["items"]})
     creators = _creators(db, page["items"])
     servers = _server_names(db, page["items"])
-    page["items"] = [
-        _to_dict(t, counts.get(t.id, 0), creators.get(t.created_by),
-                 servers.get(t.mcp_server_id) if t.mcp_server_id else None)
-        for t in page["items"]
-    ]
+    recent = tool_call_service.recent_counts(db, {t.id for t in page["items"]})
+    items = []
+    for t in page["items"]:
+        calls, not_ok = recent.get(t.id, (0, 0))
+        server_name = servers.get(t.mcp_server_id) if t.mcp_server_id else None
+        items.append({**_to_dict(t, counts.get(t.id, 0), creators.get(t.created_by), server_name),
+                      "calls_7d": calls, "calls_7d_failed": not_ok})
+    page["items"] = items
     return page
 
 

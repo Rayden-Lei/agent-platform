@@ -12,6 +12,7 @@ import RunReplay from '../components/runs/RunReplay'
 import RunOwner from '../components/runs/RunOwner'
 import NodeLogTable from '../components/runs/NodeLogTable'
 import RunLlmCalls from '../components/runs/RunLlmCalls'
+import ToolCallList from '../components/tools/ToolCallList'
 import Button from '../components/ui/Button'
 import ReviewDialog from '../components/runs/ReviewDialog'
 import { useReview } from '../components/runs/useReview'
@@ -86,6 +87,7 @@ export default function RunDetail() {
         ) },
         // 上游视角的报文：调用链说"这一步做了什么"，这里说"上游实际收到与返回了什么"
         { key: 'llm-calls', label: '模型调用', children: <RunLlmCalls runId={run.id} /> },
+        { key: 'tool-calls', label: '工具调用', children: <ToolCallList by="run" filters={{ run_id: run.id }} empty="这次运行没有调用工具" /> },
         {
           key: 'tokens', label: 'Token 与成本', children: (
             <div className="flex flex-col gap-3">

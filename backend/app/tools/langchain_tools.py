@@ -12,7 +12,7 @@ from app.db.models import Tool
 from app.services import skill_resource
 from app.services.skill_resource import SCRIPT_SUFFIXES
 from app.tools.builtin import BUILTIN_TOOLS
-from app.tools.executor import execute_builtin, execute_tool
+from app.tools.executor import execute_tool
 from app.tools.permission import ToolCallContext
 from app.tools.schema import ToolParameters, build_args_model, format_validation_error, parse_parameters
 
@@ -137,10 +137,11 @@ def _build_http_tool(t: Tool, ctx: ToolCallContext | None = None):
     )
 
 
-def _build_builtin(t: Tool):
+def _build_builtin(t: Tool, ctx: ToolCallContext | None = None):
     """把一行内置工具包装成 LangChain StructuredTool。实现与参数声明取自 tools/builtin.py，与工具页展示、工作流执行的是同一份；
     给模型看的说明用工具行自己的（工具页能改），没填才用目录里的。
     名字不在目录里返回 None（库里残留了已删掉的工具名时不至于让整轮装配炸掉）。
+    ctx 与 HTTP 工具的一样：执行走 execute_tool，判定与留痕才不会漏掉内置工具（docs/15 RS-09）。
     """
     spec = BUILTIN_TOOLS.get(t.name)
     if spec is None:
@@ -148,8 +149,7 @@ def _build_builtin(t: Tool):
         return None
 
     async def _run(**kwargs) -> str:
-        # 工具行一并传下去，配置与凭据从它身上取（配置属于工具，不属于系统）
-        result = await execute_builtin(t.name, {k: v for k, v in kwargs.items() if v is not None}, t)
+        result = await execute_tool(t, {k: v for k, v in kwargs.items() if v is not None}, ctx)
         return json.dumps(result, ensure_ascii=False)
 
     return StructuredTool.from_function(
@@ -179,14 +179,15 @@ def build_tools(tool_dbs: list, *, source: str = "chat", agent_id: int | None = 
         if not t.is_enabled:
             # 停用的工具仍绑在智能体上，但不暴露给模型（工具页的启停开关靠这里生效）
             continue
+        ctx = ToolCallContext(tool=t, source=source, agent_id=agent_id, run_id=run_id)
         if t.type == "builtin":
-            wrapped = _build_builtin(t)
+            wrapped = _build_builtin(t, ctx)
             if wrapped is not None:
                 tools.append(wrapped)
             continue
         # HTTP 与 MCP 共用同一个包装：两者的差别只在 execute_tool 的分发分支里，
         # 参数声明、闸门、留痕都一样（docs/17 §5.2 选了"并入 tools 表"正是为了这个）
-        tools.append(_build_http_tool(t, ToolCallContext(tool=t, source=source, agent_id=agent_id, run_id=run_id)))
+        tools.append(_build_http_tool(t, ctx))
     if skills:
         tools.append(_build_load_skill(skills))
         # 只有真的登记了 .py 资源的技能才给执行工具：一个永远返回「脚本不存在」的工具只会诱导模型乱试

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import type { ToolRow } from '../../api'
 import type { DataColumn } from '../table/DataTable'
 import RowActions from '../table/RowActions'
-import { CodeCell, CountCell, NameCell } from '../table/cells'
+import { CodeCell, CountCell, NameCell, StackCell } from '../table/cells'
 import Badge from '../ui/Badge'
 import EnableSwitch from '../common/EnableSwitch'
 import StatusTag from '../common/StatusTag'
@@ -11,6 +11,7 @@ import StatusTag from '../common/StatusTag'
 interface Options {
   canManage: boolean
   onOpen: (tool: ToolRow) => void
+  onOpenCalls: (tool: ToolRow) => void
   onToggle: (tool: ToolRow) => Promise<unknown>
   onTest: (tool: ToolRow) => void
   onEdit: (tool: ToolRow) => void
@@ -31,8 +32,20 @@ function RequestCell({ tool }: { tool: ToolRow }) {
   )
 }
 
+// 近 7 天调用次数，有没成功的在下面标红；点开直接看调用记录
+function RecentCalls({ tool, onOpen }: { tool: ToolRow; onOpen: () => void }) {
+  if (!tool.calls_7d) return <CountCell count={0} title="近 7 天没有正式调用" />
+  return (
+    <StackCell sub={tool.calls_7d_failed ? <span className="text-destructive">{tool.calls_7d_failed} 次未成功</span> : undefined}>
+      <button type="button" title="查看调用记录" className="tabular-nums text-primary hover:underline" onClick={(e) => { e.stopPropagation(); onOpen() }}>
+        {tool.calls_7d.toLocaleString()}
+      </button>
+    </StackCell>
+  )
+}
+
 // 工具列表列定义：名称打开抽屉，描述在名称下面；未声明参数的 HTTP 工具模型只能空参调用，标黄提醒。
-export function buildToolColumns({ canManage, onOpen, onToggle, onTest, onEdit, onDelete }: Options): DataColumn<ToolRow>[] {
+export function buildToolColumns({ canManage, onOpen, onOpenCalls, onToggle, onTest, onEdit, onDelete }: Options): DataColumn<ToolRow>[] {
   return [
     { key: 'name', header: '名称', sortable: true, primary: true, minWidth: 260, cell: (r) => <NameCell name={r.name} onOpen={() => onOpen(r)} description={r.description} /> },
     {
@@ -54,6 +67,7 @@ export function buildToolColumns({ canManage, onOpen, onToggle, onTest, onEdit, 
     { key: 'request', header: '请求', minWidth: 220, hideOnMobile: true, cell: (r) => <RequestCell tool={r} /> },
     { key: 'timeout', header: '超时', width: 70, align: 'right', hideOnMobile: true, cell: (r) => <span className="tabular-nums">{r.timeout} s</span> },
     { key: 'agents_count', header: '智能体', width: 78, align: 'right', hideOnMobile: true, cell: (r) => <CountCell count={r.agents_count} to={`/agents?tool_id=${r.id}`} /> },
+    { key: 'calls_7d', header: '近 7 天', width: 96, align: 'right', hideOnMobile: true, cell: (r) => <RecentCalls tool={r} onOpen={() => onOpenCalls(r)} /> },
     { key: 'status', header: '启用', width: 70, cell: (r) => <EnableSwitch checked={r.is_enabled} disabled={!canManage} onToggle={() => onToggle(r)} /> },
     {
       key: 'actions', header: '操作', width: 126, pinRight: true,

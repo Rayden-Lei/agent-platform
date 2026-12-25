@@ -7,7 +7,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import (agents, alert_webhooks, alerts, api_keys, audit, auth, chat, conversation_logs, conversations, embedding_models, kb,
                         llm_calls, mcp_servers, models,
-                        prompt_templates, public_shares, runs, schedules, shares, skills, stats, system, tools, users,
+                        prompt_templates, public_shares, runs, schedules, shares, skills, stats, system, tool_calls, tools, users,
                         workflows)
 
 api_router = APIRouter()
@@ -24,6 +24,7 @@ api_router.include_router(conversation_logs.router)
 api_router.include_router(workflows.router)
 api_router.include_router(kb.router)
 api_router.include_router(tools.router)
+api_router.include_router(tool_calls.router)
 api_router.include_router(mcp_servers.router)
 api_router.include_router(llm_calls.router)
 api_router.include_router(runs.router)

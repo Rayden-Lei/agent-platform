@@ -88,3 +88,9 @@ export const getAgentUsage = (params?: PageQuery) => get<{ days: number; items: 
 // 智能体运营分析（docs/15 OP-07）：活跃 / 新增用户、会话轮数、满意度、首字耗时与来源拆分
 export const getAgentEngagement = (agentId: number, days: number) => get<AgentEngagement>(`/stats/agents/${agentId}/engagement`, { days })
 export const getWorkflowUsage = (params?: PageQuery) => get<{ days: number; items: WorkflowUsageRow[] }>('/stats/workflows', params)
+// 按工具的用量（docs/15 RS-09）：测试与调试不计入；窗口内没有调用的工具不在 items 里
+export interface ToolUsageRow {
+  tool_id: number; tool_name: string; calls: number; failed: number; denied: number; success_rate: number
+  avg_duration_ms: number; p95_duration_ms: number; last_called_at: string
+}
+export const getToolUsage = (params?: PageQuery) => get<{ days: number; items: ToolUsageRow[] }>('/stats/tools', params)

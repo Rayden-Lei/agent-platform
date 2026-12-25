@@ -2,7 +2,7 @@
 // running/processing 蓝，failed 红）。筛选下拉与标签同源，页面里不许再各写一份映射。
 export type StatusDomain =
   | 'run' | 'runType' | 'runSource' | 'agent' | 'workflow' | 'document' | 'enabled' | 'role'
-  | 'toolType' | 'auditAction' | 'auditResource' | 'breaker' | 'nodeStatus' | 'provider' | 'visibility' | 'thinking'
+  | 'toolType' | 'toolCall' | 'toolCallSource' | 'auditAction' | 'auditResource' | 'breaker' | 'nodeStatus' | 'provider' | 'visibility' | 'thinking'
   | 'chunkSource' | 'scheduleFire' | 'alertSeverity' | 'conversationChannel' | 'conversationKind'
 
 export interface StatusMeta { label: string; color: string }
@@ -58,6 +58,18 @@ export const STATUS: Record<StatusDomain, Record<string, StatusMeta>> = {
   role: { admin: { label: '管理员', color: 'red' }, developer: { label: '开发者', color: 'blue' }, caller: { label: '调用者', color: 'default' } },
   // MCP 工具（docs/17 §5）是从外部服务器同步来的，与内置、HTTP 并列成第三种来源
   toolType: { builtin: { label: '内置', color: 'blue' }, http: { label: 'HTTP', color: 'green' }, mcp: { label: 'MCP', color: 'purple' } },
+  // 一次工具调用的结果（docs/15 RS-09）：拒绝是平台的执行闸门拦下的，不是工具本身坏了，所以与失败分开
+  toolCall: { success: { label: '成功', color: 'success' }, failed: { label: '失败', color: 'error' }, denied: { label: '已拦截', color: 'warning' } },
+  // 谁在调这个工具：与运行来源同名的取值沿用同一颜色，另外多出工作流节点与工具页测试两种
+  toolCallSource: {
+    chat: { label: '对话', color: 'blue' },
+    api_key: { label: 'API Key', color: 'purple' },
+    share: { label: '分享访客', color: 'magenta' },
+    workflow: { label: '工作流', color: 'geekblue' },
+    schedule: { label: '定时任务', color: 'cyan' },
+    debug: { label: '调试', color: 'orange' },
+    admin_test: { label: '工具页测试', color: 'default' },
+  },
   auditAction: {
     login: { label: '登录', color: 'green' },
     login_failed: { label: '登录失败', color: 'red' },

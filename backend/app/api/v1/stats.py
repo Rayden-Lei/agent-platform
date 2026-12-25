@@ -1,4 +1,4 @@
-"""运营统计路由：工作台概览、按天趋势、按模型 / 智能体 / 工作流聚合。
+"""运营统计路由：工作台概览、按天趋势、按模型 / 智能体 / 工作流 / 工具聚合。
 
 全部只读，admin / developer 可访问；数据在数据库侧聚合，时间窗按 REPORT_TIMEZONE 切天。
 """
@@ -12,7 +12,7 @@ from app.config import settings
 from app.core.deps import require_roles
 from app.db.models import User
 from app.db.session import get_db
-from app.services import stats_service
+from app.services import stats_service, tool_call_service
 from app.services.dialog_access import viewer_of
 
 router = APIRouter(prefix="/stats", tags=["stats"])
@@ -91,3 +91,9 @@ def agent_engagement(agent_id: int, days: int = Depends(_days), db: Session = De
 def workflows_usage(days: int = Depends(_days), workflow_id: int | None = Query(None), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
     """按工作流聚合的运行指标与最近运行时间。"""
     return stats_service.workflow_usage(db, days, workflow_id)
+
+
+@router.get("/tools")
+def tools_usage(days: int = Depends(_days), tool_id: int | None = Query(None), db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "developer"))):
+    """按工具聚合的调用数、失败与拒绝、成功率、平均与 P95 耗时、最近一次调用（docs/15 RS-09）；工具页测试与调试不计入。"""
+    return tool_call_service.tool_usage(db, days, tool_id)

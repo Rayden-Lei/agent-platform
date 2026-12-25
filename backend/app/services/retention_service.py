@@ -176,9 +176,9 @@ def _purge_checkpoints(db, terminal_cutoff: datetime, review_cutoff: datetime) -
 
 
 def purge_expired() -> dict[str, int]:
-    """按配置的保留期清理 llm_calls、audit_logs、定时任务触发记录、站内告警、没发送的对话附件与工作流检查点。返回各项处理条数（缺省表示没到期）。
+    """按配置的保留期清理 llm_calls、tool_calls、audit_logs、定时任务触发记录、站内告警、没发送的对话附件与工作流检查点。返回各项处理条数（缺省表示没到期）。
 
-    返回键：llm_calls / audit_logs / schedule_fires / alert_events / chat_attachments（没发送的附件）是删除的行数；workflow_checkpoints 是回收了检查点的 thread 数
+    返回键：llm_calls / tool_calls / audit_logs / schedule_fires / alert_events / chat_attachments（没发送的附件）是删除的行数；workflow_checkpoints 是回收了检查点的 thread 数
     （终态运行 + 查不到记录的试运行）；expired_awaiting_review 是超期未审批、被一并收尾为 failed 的运行数。
 
     由调度器每日调用一次；也可以手工跑（脚本或运维）。异常向上抛，
@@ -190,6 +190,7 @@ def purge_expired() -> dict[str, int]:
 
     now = datetime.now(timezone.utc)
     llm_cutoff = now - timedelta(days=settings.LLM_LOG_RETENTION_DAYS)
+    tool_cutoff = now - timedelta(days=settings.TOOL_CALL_RETENTION_DAYS)
     audit_cutoff = now - timedelta(days=settings.AUDIT_LOG_RETENTION_DAYS)
     # 定时任务每次触发一条（成功 / 失败 / 跳过 / 错过），量大且只是排查窗口，同样按保留期清
     fire_cutoff = now - timedelta(days=settings.SCHEDULE_FIRE_RETENTION_DAYS)
@@ -207,6 +208,9 @@ def purge_expired() -> dict[str, int]:
         removed = _purge_all(db, "llm_calls", "started_at", llm_cutoff)
         if removed:
             deleted["llm_calls"] = removed
+        removed = _purge_all(db, "tool_calls", "started_at", tool_cutoff)
+        if removed:
+            deleted["tool_calls"] = removed
         removed = _purge_all(db, "audit_logs", "created_at", audit_cutoff)
         if removed:
             deleted["audit_logs"] = removed
@@ -230,8 +234,8 @@ def purge_expired() -> dict[str, int]:
             deleted["expired_awaiting_review"] = expired
         if deleted:
             logger.info(
-                "数据保留清理完成：%s（llm_calls>%d 天，audit_logs>%d 天，schedule_fires>%d 天，alert_events>%d 天，终态运行检查点>%d 小时，超期待审批运行>%d 天）",
-                deleted, settings.LLM_LOG_RETENTION_DAYS, settings.AUDIT_LOG_RETENTION_DAYS,
+                "数据保留清理完成：%s（llm_calls>%d 天，tool_calls>%d 天，audit_logs>%d 天，schedule_fires>%d 天，alert_events>%d 天，终态运行检查点>%d 小时，超期待审批运行>%d 天）",
+                deleted, settings.LLM_LOG_RETENTION_DAYS, settings.TOOL_CALL_RETENTION_DAYS, settings.AUDIT_LOG_RETENTION_DAYS,
                 settings.SCHEDULE_FIRE_RETENTION_DAYS, alert_service.ALERT_RETENTION_DAYS,
                 settings.CHECKPOINT_TERMINAL_GRACE_HOURS, settings.CHECKPOINT_AWAITING_REVIEW_RETENTION_DAYS)
         return deleted

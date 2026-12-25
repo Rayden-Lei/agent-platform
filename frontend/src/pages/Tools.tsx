@@ -18,7 +18,7 @@ import BatchActionBar from '../components/common/BatchActionBar'
 import BatchResultModal from '../components/common/BatchResultModal'
 import ToolForm from '../components/tools/ToolForm'
 import ToolTestModal from '../components/tools/ToolTestModal'
-import ToolDrawer from '../components/tools/ToolDrawer'
+import ToolDrawer, { type ToolTab } from '../components/tools/ToolDrawer'
 import { buildToolColumns } from '../components/tools/toolColumns'
 import DataTable from '../components/table/DataTable'
 import Button from '../components/ui/Button'
@@ -36,15 +36,18 @@ export default function Tools() {
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<ToolRow | null>(null)
   const [current, setCurrent] = useState<ToolRow | null>(null)
+  const [tab, setTab] = useState<ToolTab>('detail')
   const [testing, setTesting] = useState<ToolRow | null>(null)
+  const [testCount, setTestCount] = useState(0)
   const list = usePagedList<ToolRow>(listTools, { filters, selectable: canManage, syncUrl: true, emptyText: <EmptyState description="还没有工具。内置工具由服务提供，HTTP 工具把任意接口声明成模型可调用的能力。" action={canManage ? { label: '新增工具', onClick: () => { setEditing(null); setFormOpen(true) } } : undefined} /> })
   const batch = useBatchAction(() => { list.clearSelection(); list.reload() })
-  useOpenParam((id) => { const row = list.items.find((t) => t.id === id); if (row) setCurrent(row); else getTool(id).then(setCurrent).catch((e) => toast.error(errorText(e, '工具不存在'))) })
+  const open = (t: ToolRow, at: ToolTab = 'detail') => { setTab(at); setCurrent(t) }
+  useOpenParam((id) => { const row = list.items.find((t) => t.id === id); if (row) open(row); else getTool(id).then((t) => open(t)).catch((e) => toast.error(errorText(e, '工具不存在'))) })
 
   const onToggle = async (t: ToolRow) => { await toggleTool(t.id); list.reload() }
   const onDelete = async (t: ToolRow) => { try { await deleteTool(t.id); list.reload() } catch (e) { toast.error(errorText(e, '删除失败')) } }
   const onEdit = (t: ToolRow) => { setEditing(t); setFormOpen(true) }
-  const columns = useMemo(() => buildToolColumns({ canManage, onOpen: setCurrent, onToggle, onTest: setTesting, onEdit, onDelete }), [canManage]) // eslint-disable-line react-hooks/exhaustive-deps
+  const columns = useMemo(() => buildToolColumns({ canManage, onOpen: open, onOpenCalls: (t) => open(t, 'calls'), onToggle, onTest: setTesting, onEdit, onDelete }), [canManage]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <ListPage
@@ -94,8 +97,8 @@ export default function Tools() {
         onSelectionChange={list.setSelectedKeys}
       />
       <ToolForm open={formOpen} editing={editing} onClose={() => setFormOpen(false)} onSaved={() => { list.reload(); setCurrent(null) }} />
-      <ToolTestModal tool={testing} onClose={() => setTesting(null)} />
-      <ToolDrawer tool={current} canManage={canManage} onClose={() => setCurrent(null)} onTest={setTesting} onEdit={onEdit} />
+      <ToolTestModal tool={testing} onClose={() => { setTesting(null); setTestCount((n) => n + 1) }} />
+      <ToolDrawer tool={current} initialTab={tab} testCount={testCount} canManage={canManage} onClose={() => setCurrent(null)} onTest={setTesting} onEdit={onEdit} />
       <BatchResultModal result={batch.result} onClose={batch.closeResult} nameOf={(id) => list.items.find((t) => t.id === id)?.name} />
     </ListPage>
   )

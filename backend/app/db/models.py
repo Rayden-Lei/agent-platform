@@ -755,6 +755,35 @@ class LlmCall(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
 
 
+class ToolCall(Base):
+    """一次工具调用（docs/15 RS-09）：谁在什么时候调了哪个工具、传了什么、回了什么、花了多久。
+
+    由 tools/call_log.py 写入，参数、结果、错误都打过码并各截到约 2000 字。
+    tool_name 是调用当时的名字：工具可能改名或删除，记录要能独立看懂。不设外键，理由与 llm_calls 相同。
+    run_id 为空表示不在一次运行里（工具页测试）。
+    """
+
+    __tablename__ = "tool_calls"
+    # 三个索引都只在这里声明，列上不要再加 index=True（重名会让空库建表失败，见 LlmCall.started_at 的说明）
+    __table_args__ = (
+        Index("ix_tool_calls_tool_id_id", "tool_id", "id"),
+        Index("ix_tool_calls_run_id_id", "run_id", "id"),
+        Index("ix_tool_calls_started_at", "started_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tool_id: Mapped[int | None] = mapped_column(BigInteger)
+    tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)  # 取值见 tools/permission.py 的 SOURCES
+    run_id: Mapped[int | None] = mapped_column(BigInteger)
+    agent_id: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # success / failed / denied（被执行闸门拦下）
+    arguments: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    started_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
+
+
 class AlertEvent(Base):
     """一条站内告警（docs/15 OP-11）：按「规则 + 对象」唯一，同一对象重复触发只累加次数、不刷屏。
 
