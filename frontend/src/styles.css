@@ -291,7 +291,8 @@ html, body, #root {
     background: var(--bg-elev);
     border: 1px solid var(--border-strong);
   }
-  .filter-bar-fields { order: 3; width: 100%; gap: 8px; }
+  /* 占满一行要写 flex-basis，只写 width 压不过宽屏规则里的 flex: 1 1 0（筛选项会挤在右侧叠成一列） */
+  .filter-bar-fields { order: 3; flex: 0 0 100%; gap: 8px; }
   .filter-bar-fields-collapsed { display: none; }
   /* 窄屏筛选项：下拉框、日期等保持各自宽度顺排换行，搜索框吃掉所在行的剩余宽度（2026-12-14 改）。
      原来是"搜索框独占一行 + 其余两列平分"：搜索框被自己的 220px 上限卡住撑不满一行，
